@@ -529,13 +529,11 @@ pub(crate) async fn related(
         return original;
     }
     // The guard can have refused a ledger target or an owner further along the path.
+    let current = table;
     let (table, owner, id) = if let Some(record) = &protected {
         let Ok(Some(target)) = crate::catalog::repo::tables::find_visible(
             &mut **tx, &record.profile_name, &record.table_name,
         ).await else { return restricted(original.code()) };
-        if site == CheckSite::Current && target.table_definition_id == table {
-            return original;
-        }
         (target.table_definition_id, record.table_name.as_str(), Some(record.id))
     } else {
         (table, owner, id)
@@ -546,6 +544,17 @@ pub(crate) async fn related(
         };
     if protected.is_some() && role.is_none() && actor.is_some_and(|id| !id.is_nil()) {
         return restricted(original.code());
+    }
+    if let Some(record) = &protected {
+        if let Some(role) = role.as_deref() {
+            if !matches!(readable_table_definitions(&mut **tx, role, &[table]).await, Ok(ids) if ids.contains(&table)) {
+                return restricted(original.code());
+            }
+            if !crate::tables_data::protection::visible_reason(tx, role, table, record.id).await.unwrap_or(false) {
+                return common::grpc_error::with_protected_record(restricted(original.code()), record);
+            }
+        }
+        if site == CheckSite::Current && table == current { return original; }
     }
     match named(tx, role.as_deref(), table, owner, id, &original).await {
         Ok(status) => status,

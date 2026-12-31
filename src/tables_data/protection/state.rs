@@ -40,7 +40,7 @@ pub(super) async fn active(db: &mut PgConnection, schema: i64) -> Result<Vec<Unl
     .map_err(internal)
 }
 
-pub(super) async fn ancestors(db: &mut PgConnection, mut key: Key) -> Result<Vec<Key>, Status> {
+pub(in crate::tables_data) async fn ancestors(db: &mut PgConnection, mut key: Key) -> Result<Vec<Key>, Status> {
     let mut keys = Vec::new();
     loop {
         let (table, id) = key;
@@ -104,12 +104,7 @@ impl Review {
         }) {
             return None;
         }
-        self.rows.iter().rev().copied().find(|&(table, row)| {
-            self.reasons.iter().any(|r| {
-                (r.lock.table_definition_id, r.lock.row_id) == (table, row)
-                    && r.owner.policy().1 == Outcome::Unlock
-            })
-        })
+        self.highest.filter(|_| self.reasons.iter().any(|r| r.owner.policy().1 == Outcome::Unlock))
     }
 }
 
@@ -224,12 +219,20 @@ async fn event(
     Ok(())
 }
 
-async fn open_tree(
+pub(super) struct Tree {
+    root: Key,
+    schema: i64,
+    groups: BTreeMap<i64, Vec<i64>>,
+    ids: Vec<i64>,
+    reasons: Vec<Value>,
+}
+
+// The same code must still cover every lock about to be switched off, including siblings.
+pub(super) async fn prepare(
     tx: &mut Transaction<'_, Postgres>,
-    review: &Review,
-    actor: Uuid,
-) -> Result<(), Status> {
-    let root = review.root().ok_or_else(refused)?;
+    review: &mut Review,
+) -> Result<Option<Tree>, Status> {
+    let Some(root) = review.root() else { return Ok(None) };
     let schema = table_source::load(&mut **tx, root.0).await?.schema_id;
     let keys = tree(tx, schema, root).await?;
     if active(tx, schema)
@@ -237,7 +240,7 @@ async fn open_tree(
         .iter()
         .any(|u| keys.contains(&u.root()) || review.rows.contains(&u.root()))
     {
-        return Err(stale());
+        return Ok(None);
     }
     let mut groups = BTreeMap::<i64, Vec<i64>>::new();
     for &(table, row) in &keys {
@@ -249,9 +252,13 @@ async fn open_tree(
         for lock in row_locks::locks_for_rows(tx, schema, table, rows).await? {
             let owner = Owner::parse(tx, &lock).await?;
             let (cause, outcome) = owner.policy();
+            serde_json::to_writer(&mut review.fingerprint, &(
+                table, lock.row_id, lock.id, lock.locked_at.to_string(), &lock.locked_columns,
+                cause as i32, outcome as i32, owner.source(),
+            )).map_err(internal)?;
             if outcome != Outcome::Unlock {
                 if lock.lock_level != RowLockLevel::Columns {
-                    return Err(refused());
+                    return Ok(None);
                 }
                 continue;
             }
@@ -268,8 +275,17 @@ async fn open_tree(
         }
     }
     if ids.is_empty() {
-        return Err(refused());
+        return Ok(None);
     }
+    Ok(Some(Tree { root, schema, groups, ids, reasons }))
+}
+
+async fn open_tree(
+    tx: &mut Transaction<'_, Postgres>,
+    tree: Tree,
+    actor: Uuid,
+) -> Result<(), Status> {
+    let Tree { root, schema, groups, ids, reasons } = tree;
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO record_unlocks (schema_id, table_definition_id, row_id, unlocked_by)
          VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING RETURNING id",
@@ -370,17 +386,12 @@ async fn response(
     actor: Uuid,
     record: ProtectedRecord,
 ) -> Result<RecordStatus, Status> {
-    record_status::get_record_status(
-        db,
-        role,
-        actor,
-        GetTableDataRequest {
-            profile_name: record.profile_name,
-            table_name: record.table_name,
-            id: record.id,
-        },
-    )
-    .await
+    let request = GetTableDataRequest {
+        profile_name: record.profile_name,
+        table_name: record.table_name,
+        id: record.id,
+    };
+    write_transaction::retry(|| record_status::get_record_status(db, role, actor, request.clone())).await
 }
 
 pub(in crate::tables_data) async fn unlock(
@@ -402,12 +413,13 @@ pub(in crate::tables_data) async fn unlock(
         for action in [action::READ, action::UPDATE] {
             rbac::authorize_catalogue_on(&mut tx, &role, table, action).await?;
         }
-        let review = Review::load(&mut tx, &role, (table, record.id), true).await?;
+        let mut review = Review::load(&mut tx, &role, (table, record.id), true).await?;
+        let tree = prepare(&mut tx, &mut review).await?.ok_or_else(stale)?;
         review.verify(actor, &record.profile_name, &confirmation)?;
         if input.expected_revision != review.revision {
             return Err(stale());
         }
-        open_tree(&mut tx, &review, actor).await?;
+        open_tree(&mut tx, tree, actor).await?;
         tx.commit().await.map_err(internal)
     })
     .await?;
@@ -485,29 +497,3 @@ pub(crate) async fn start_expiry(db: DatabaseContext) -> tokio::task::JoinHandle
     })
 }
 
-pub(in crate::tables_data) async fn reconnectable(
-    db: &mut PgConnection,
-    schema: i64,
-    table: i64,
-    ids: &[i64],
-) -> Result<Vec<i64>, Status> {
-    let open = active(db, schema).await?;
-    if open.is_empty() { return Ok(ids.to_vec()); }
-    let mut result = Vec::new();
-    for &id in ids {
-        let path = ancestors(db, (table, id)).await?;
-        if !open.iter().any(|u| path.contains(&u.root())) {
-            result.push(id);
-        }
-    }
-    Ok(result)
-}
-
-pub(in crate::tables_data) async fn temporarily_open(
-    db: &mut PgConnection,
-    schema: i64,
-    table: i64,
-    id: i64,
-) -> Result<bool, Status> {
-    Ok(reconnectable(db, schema, table, &[id]).await?.is_empty())
-}

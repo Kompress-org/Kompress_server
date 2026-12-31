@@ -128,8 +128,10 @@ async fn unlocking_a_line_opens_the_locked_tree_until_relocked(pool: sqlx::PgPoo
     let (api, actor) = user(&f).await;
     let root = f.invoice("A").await;
     let line = f.insert("line", vec![("invoice", link(root)), ("amount", eur("1"))]).await;
-    lock(&f, "line", line, "manual", "freeze", None).await;
     lock(&f, "invoice", root, "manual", "freeze", None).await;
+    let old = unlock_request(&f, &api, actor, "invoice", root).await;
+    lock(&f, "line", line, "manual", "freeze", None).await;
+    stale(api.unlock_record(request(actor, old)).await.unwrap_err());
     let frozen = holds(&f).await;
     let input = unlock_request(&f, &api, actor, "line", line).await;
     let mut wrong = input.clone();
@@ -707,4 +709,59 @@ async fn a_column_lock_rejects_reuse_of_the_code_after_relock(pool: sqlx::PgPool
     api.unlock_record(request(actor, input.clone())).await.unwrap();
     api.relock_record(request(actor, record("offer", id))).await.unwrap();
     stale(api.unlock_record(request(actor, input)).await.unwrap_err());
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn an_in_flight_save_finishes_before_relock_and_a_late_save_gets_the_record(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.priced_lines().await;
+    let (api, actor) = user(&f).await;
+    let order = f.invoice("A").await;
+    lock(&f, "invoice", order, "manual", "freeze", None).await;
+    unlock(&f, &api, actor, "invoice", order).await;
+    let mut batch = f.batch().await;
+    batch.update(edit(&f, "invoice", order, vec![("number", text("B"))]).await, actor, "UTC", None)
+        .await.unwrap();
+    let relock = api.relock_record(request(actor, record("invoice", order)));
+    tokio::pin!(relock);
+    assert!(tokio::time::timeout(std::time::Duration::from_millis(50), &mut relock).await.is_err());
+    batch.commit().await.unwrap();
+    let status = relock.await.unwrap().into_inner();
+    assert_eq!(status.freeze_state(), wire::RowFreezeState::Frozen);
+    assert_eq!(f.read("invoice", order, "number").await, "B");
+    let mut late = edit(&f, "invoice", order, vec![("number", text("C"))]).await;
+    late.expected_revision -= 1;
+    let refusal = api.put_table_data(request(actor, late)).await.unwrap_err();
+    assert_eq!(common::grpc_error::protected_record(&refusal), Some(record("invoice", order)));
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM row_audit_events WHERE event_kind = 'unlocked_change'")
+        .fetch_one(&f.pool).await.unwrap();
+    assert_eq!(count, 1);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn lifting_the_manual_lock_permanently_reconnects_held_children(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("product", vec![column("price", "int")]).await;
+    f.define("orders", vec![column("name", "text")]).await;
+    f.define("line", vec![column("orders", "link(orders)"), column("product", "link(product)"),
+        linked_value("price", "product", "price")]).await;
+    f.own("line", "orders").await;
+    let product = f.insert("product", vec![("price", int(10))]).await;
+    let order = f.insert("orders", vec![("name", text("A"))]).await;
+    let line = f.insert("line", vec![("orders", link(order)), ("product", link(product))]).await;
+    let (api, actor) = user(&f).await;
+    lock(&f, "orders", order, "manual", "freeze", None).await;
+    unlock(&f, &api, actor, "orders", order).await;
+    let before = f.read("line", line, "price").await;
+    f.update("product", product, vec![("price", int(77))]).await;
+    assert_eq!(f.read("line", line, "price").await, before);
+    let mut action = wire::RowLifecycleActionRequest {
+        profile_name: PROFILE.into(), table_name: "orders".into(), id: order,
+        expected_revision: f.revision("orders", order).await, ..Default::default()
+    };
+    action.preview_token = api.preview_unfreeze_row(request(actor, action.clone())).await.unwrap().into_inner().preview_token;
+    api.unfreeze_row(request(actor, action)).await.unwrap();
+    assert_eq!(f.read("line", line, "price").await, "77");
 }

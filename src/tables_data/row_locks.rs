@@ -403,6 +403,10 @@ pub(crate) async fn release_row_lock_changing(
             retirement,
         )
         .await?);
+        // Removing the actual freeze also releases descendants when the mirror was already open.
+        if current_state == FreezeState::Open && RowLockLevel::parse(&level)? == RowLockLevel::Frozen {
+            released.extend(apply_to_tree(tx, source, table_definition_id, &[row_id], TreeAction::Reopen).await?);
+        }
         released.push((table_definition_id, vec![row_id]));
     }
     Ok(released)
@@ -917,10 +921,7 @@ pub(crate) async fn held_columns(
 ) -> Result<HashSet<String>, Status> {
     let locks = list_row_locks(tx, schema_id, table_definition_id, row_id).await?;
     let mut held = locks.into_iter().flat_map(|lock| lock.locked_columns).collect::<HashSet<_>>();
-    let suspended = lookup::suspended_links(tx, schema_id, table_definition_id, row_id).await?;
-    if !suspended.is_empty() && !protection::temporarily_open(tx, schema_id, table_definition_id, row_id).await? {
-        held.extend(suspended);
-    }
+    held.extend(lookup::suspended_links(tx, schema_id, table_definition_id, row_id).await?);
     Ok(held)
 }
 
@@ -1600,8 +1601,6 @@ pub(crate) async fn open_rows(
     table: i64,
     ids: &[i64],
 ) -> Result<Vec<i64>, Status> {
-    let ids = protection::reconnectable(tx, source.schema_id, table, ids).await?;
-    if ids.is_empty() { return Ok(ids); }
     let mut from = format!("{} r0", source.physical_relation());
     let mut seen = BTreeSet::new();
     let mut current = table;
@@ -1613,7 +1612,9 @@ pub(crate) async fn open_rows(
         let n = seen.len();
         from.push_str(&format!(
             " JOIN {} r{n} ON r{n}.id = r{}.{} AND NOT r{n}.deleted
-              AND r{n}.freeze_state = 'open' AND r{n}.retired_at IS NULL",
+              AND r{n}.freeze_state = 'open' AND r{n}.retired_at IS NULL
+              AND NOT EXISTS (SELECT 1 FROM table_row_locks l
+                              WHERE l.table_definition_id = {parent} AND l.row_id = r{n}.id AND l.lock_level <> 'columns')",
             owner.physical_relation(), n - 1, quote(&column),
         ));
         current = parent;

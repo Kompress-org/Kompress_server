@@ -76,48 +76,50 @@ pub(super) async fn guard_retarget(
     row_id: i64,
     changed: &[String],
 ) -> Result<(), Status> {
-    let column: Option<String> = sqlx::query_scalar(
-        "SELECT col.display_name FROM table_row_lookup_suspensions held
-         JOIN table_definition_links link ON link.source_table_id = held.table_definition_id
-         JOIN table_definition_columns col ON col.id = link.column_id
-         WHERE held.schema_id = $1 AND held.table_definition_id = $2 AND held.row_id = $3
-           AND link.mode = $4 AND col.physical_name = ANY($5)
-         ORDER BY col.id LIMIT 1",
-    )
-    .bind(schema_id)
-    .bind(table_id)
-    .bind(row_id)
-    .bind(LinkMode::Lookup as i16)
-    .bind(changed)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(internal)?;
-    if let Some(column) = column && !super::protection::temporarily_open(tx, schema_id, table_id, row_id).await? {
+    if let Some((_, column)) = locked_links(tx, schema_id, table_id, row_id).await?.into_iter()
+        .find(|(name, _)| changed.contains(name))
+    {
         return Err(crate::i18n::status_args(Code::FailedPrecondition, "server-lookup-retarget", &[("column", column)]));
     }
     Ok(())
 }
 
-/// Held links cannot be retargeted while locked.
 pub(super) async fn suspended_links(
     tx: &mut PgConnection,
     schema_id: i64,
     table_id: i64,
     row_id: i64,
 ) -> Result<Vec<String>, Status> {
-    sqlx::query_scalar(
-        "SELECT col.physical_name FROM table_row_lookup_suspensions held
+    Ok(locked_links(tx, schema_id, table_id, row_id).await?.into_iter().map(|(name, _)| name).collect())
+}
+
+// A snapshot supplies values. Only a lock in force prevents a new selection.
+async fn locked_links(
+    tx: &mut PgConnection,
+    schema_id: i64,
+    table_id: i64,
+    row_id: i64,
+) -> Result<Vec<(String, String)>, Status> {
+    let columns = sqlx::query_as(
+        "SELECT col.physical_name, col.display_name FROM table_row_lookup_suspensions held
          JOIN table_definition_links link ON link.source_table_id = held.table_definition_id
          JOIN table_definition_columns col ON col.id = link.column_id
-         WHERE held.schema_id = $1 AND held.table_definition_id = $2 AND held.row_id = $3 AND link.mode = $4",
+         WHERE held.schema_id = $1 AND held.table_definition_id = $2 AND held.row_id = $3 AND link.mode = $4
+         ORDER BY col.id",
     )
-    .bind(schema_id)
-    .bind(table_id)
-    .bind(row_id)
-    .bind(LinkMode::Lookup as i16)
-    .fetch_all(tx)
-    .await
-    .map_err(internal)
+    .bind(schema_id).bind(table_id).bind(row_id).bind(LinkMode::Lookup as i16)
+    .fetch_all(&mut *tx).await.map_err(internal)?;
+    if !columns.is_empty() {
+        for (table, row) in super::protection::ancestors(tx, (table_id, row_id)).await? {
+            let locks = super::list_row_locks(tx, schema_id, table, row).await?;
+            if locks.iter().any(|lock| lock.lock_level != super::RowLockLevel::Columns
+                || lock.owner_module == crate::modules::sales::ID)
+            {
+                return Ok(columns);
+            }
+        }
+    }
+    Ok(Vec::new())
 }
 
 /// Labels are keyed by the link's physical version column in storage, and

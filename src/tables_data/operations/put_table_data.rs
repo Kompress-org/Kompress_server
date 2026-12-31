@@ -351,6 +351,9 @@ async fn prepare_put(
         ));
     }
     if current_revision != expected_revision {
+        crate::tables_data::row_locks::guard_row_mutation(
+            tx, schema_id, table_def.id, record_id, &[], crate::tables_data::row_locks::RowMutationKind::Update,
+        ).await?;
         return Err(row_stale_status(
             "server-detail-f1dcff514235",
             &[

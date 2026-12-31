@@ -152,6 +152,15 @@ async fn delete_table_data_attempt_with_transaction(
         ));
     }
 
+    if let Err(status) = crate::tables_data::row_locks::guard_row_mutation(
+        tx, resolved.schema_id, resolved.table_definition_id, request.record_id, &[],
+        crate::tables_data::row_locks::RowMutationKind::Delete,
+    ).await {
+        return Err(crate::table_validation::calculated::related(
+            tx, actor_id, resolved.table_definition_id, &resolved.table_name,
+            crate::table_validation::calculated::CheckSite::Current, status,
+        ).await);
+    }
     if current_revision != expected_revision {
         return Err(row_stale_status(
             "server-detail-d4e05dc6f19d",
@@ -163,15 +172,6 @@ async fn delete_table_data_attempt_with_transaction(
         ));
     }
     let audit = Save::begin(tx, &resolved, actor_id, Some(request.record_id), None).await?;
-    crate::tables_data::row_locks::guard_row_mutation(
-        &mut tx,
-        resolved.schema_id,
-        resolved.table_definition_id,
-        request.record_id,
-        &[],
-        crate::tables_data::row_locks::RowMutationKind::Delete,
-    )
-    .await?;
     crate::tables_data::protection::guard_removal(
         tx, resolved.schema_id, resolved.table_definition_id, request.record_id,
     ).await?;
@@ -186,14 +186,14 @@ async fn delete_table_data_attempt_with_transaction(
         resolved.table_definition_id,
     )
     .await?;
-    crate::tables_data::row_locks::guard_stored_owners(
-        &mut tx,
-        &source,
-        resolved.table_definition_id,
-        &lifecycle,
-        request.record_id,
-    )
-    .await?;
+    if let Err(status) = crate::tables_data::row_locks::guard_stored_owners(
+        tx, &source, resolved.table_definition_id, &lifecycle, request.record_id,
+    ).await {
+        return Err(crate::table_validation::calculated::related(
+            tx, actor_id, resolved.table_definition_id, &resolved.table_name,
+            crate::table_validation::calculated::CheckSite::Current, status,
+        ).await);
+    }
     let event = crate::capabilities::contracts::RecordEvent::Saved {
         mutation: crate::capabilities::RowMutation::Delete,
         origin: crate::capabilities::contracts::SaveOrigin::Direct,

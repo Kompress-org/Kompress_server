@@ -7,7 +7,7 @@ mod state;
 #[cfg(test)]
 pub(crate) use state::expire;
 pub(crate) use state::{join_unlocks, start_expiry};
-pub(super) use state::{reconnectable, temporarily_open};
+pub(super) use state::ancestors;
 pub(super) use state::{unlock, relock};
 pub(super) use audit::{disclose, Save};
 use owner::Owner;
@@ -80,6 +80,24 @@ async fn readable(db: &mut PgConnection, role: &str, table: i64) -> Result<bool,
     }
 }
 
+// A refusal on a readable line may still name an inaccessible owner or a lock source.
+pub(crate) async fn visible_reason(
+    db: &mut PgConnection, role: &str, table: i64, row: i64,
+) -> Result<bool, Status> {
+    for (table, row) in ancestors(db, (table, row)).await? {
+        if !readable(db, role, table).await? { return Ok(false); }
+        let source = table_source::load(&mut *db, table).await?;
+        for lock in row_locks::list_row_locks(db, source.schema_id, table, row).await? {
+            if let Some((origin, _)) = Owner::parse(db, &lock).await?.source()
+                && !readable(db, role, origin).await?
+            {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 // Sales can declare a line without installing a lifecycle owner.
 async fn parent(db: &mut PgConnection, table: i64) -> Result<Option<(i64, String)>, Status> {
     if let Some(link) = row_locks::owner_link(db, table).await? {
@@ -112,6 +130,7 @@ struct Reason {
 
 struct Review {
     rows: Vec<Key>,
+    highest: Option<Key>,
     revision: i64,
     reasons: Vec<Reason>,
     fingerprint: Vec<u8>,
@@ -136,6 +155,7 @@ impl Review {
         let mut current = key;
         let mut review = Self {
             rows: vec![],
+            highest: None,
             revision: 0,
             reasons: vec![],
             fingerprint: vec![],
@@ -196,6 +216,9 @@ impl Review {
                     ),
                 )
                 .map_err(internal)?;
+                if outcome == Outcome::Unlock {
+                    review.highest = Some(current);
+                }
                 let inherited = current != key;
                 if inherited && lock.lock_level == RowLockLevel::Columns && owner != Owner::Sales {
                     continue;
@@ -362,11 +385,15 @@ pub(super) async fn review(
         .await?
         .table_definition_id;
     rbac::authorize_catalogue_on(&mut tx, role, table, action::READ).await?;
-    let review = Review::load(&mut tx, role, (table, record.id), false).await?;
+    let mut review = Review::load(&mut tx, role, (table, record.id), false).await?;
     if request.expected_revision != review.revision {
         return Err(stale());
     }
-    let confirmation = review.invoice().is_some() || review.root().is_some();
+    let confirmation = if review.invoice().is_some() {
+        true
+    } else {
+        state::prepare(&mut tx, &mut review).await?.is_some()
+    };
     let confirmation = confirmation
         .then(|| review.confirmation(actor, &record.profile_name, Uuid::new_v4()));
     tx.commit().await.map_err(internal)?;

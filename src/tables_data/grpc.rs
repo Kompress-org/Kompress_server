@@ -707,7 +707,9 @@ impl TablesData for TablesDataService {
         let actor = rbac::claims(&request)?.sub;
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let _plans = crate::catalog::shared::read_plan_cache::read(&self.db_pool).await;
-        super::protection::review(&self.db_pool, &role, actor, request.into_inner()).await.map(Response::new)
+        let args = request.into_inner();
+        super::write_transaction::retry(|| super::protection::review(&self.db_pool, &role, actor, args.clone()))
+            .await.map(Response::new)
     }
 
     async fn get_record_status(

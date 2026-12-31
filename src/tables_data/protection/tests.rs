@@ -64,6 +64,7 @@ fn every_owner_has_a_cause_and_outcome() {
 fn code_binds_actor_workspace_revision_and_locks() {
     let mut review = Review {
         rows: vec![(3, 7)],
+        highest: None,
         revision: 1,
         reasons: vec![],
         fingerprint: vec![3, 7, 1],
