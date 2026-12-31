@@ -57,7 +57,6 @@
   "einvoices.Payable amount",
   "einvoice_references[].einvoice_references.Original invoice number",
   "einvoice_references[].einvoice_references.Original issue date",
-  "einvoice_references[].einvoice_references.Purpose",
   "einvoice_accounts[].einvoice_accounts.IBAN",
   "einvoice_accounts[].einvoice_accounts.Account name",
   "einvoice_accounts[].einvoice_accounts.Payment ID",
@@ -121,10 +120,9 @@
 #let tax-number-scheme = "0245"
 // A reference with one of these codes names a project or what is invoiced. It is no attachment.
 #let other-references = ("50", "130")
-// The properties of an item that have a column of their own.
+// The first property of an item with one of these names has a column of its own.
 #let batch-property = "Šarža"
 #let expiry-property = "Expirácia"
-#let carton-property = "Ks v kartóne"
 
 // ---------- Placing text on the 75 character grid ----------
 
@@ -486,13 +484,11 @@
   let untaxed = outside-vat(invoice, rates)
   let currency = currency-of(invoice)
   let foreign = currency not in ("", "EUR")
-  // An item with two batches has two such properties.
   let property(item, name) = {
-    let found = list(item, "einvoice_line_properties").filter(property => field(property, "Name") == name)
-    found.map(property => field(property, "Value")).filter(text => text != "").join(", ", default: "")
+    let found = list(item, "einvoice_line_properties").find(property => field(property, "Name") == name)
+    if found == none { "" } else { field(found, "Value") }
   }
   let with-expiry = items.any(item => property(item, expiry-property) != "")
-  let with-carton = items.any(item => property(item, carton-property) != "")
 
   // The dates stand below each other, the due date behind them.
   let dated(label, raw) = padded(label, 17) + ":" + short-date(raw)
@@ -552,12 +548,11 @@
   let number-start = calc.max(0, calc.min(22, 47 - length-of(number)))
   let payment-ids = accounts.map(account => field(account, "Payment ID")).filter(text => text != "")
   let reference = t("reference", "VS") + " :" + payment-ids.first(default: "")
-  // A credit note or a correction names the invoice it belongs to, a final invoice names its advances.
+  // A credit note or a correction names the invoice it belongs to.
   let originals = list(data, "einvoice_references").filter(ref => field(ref, "Original invoice number") != "").map(ref => {
-    let label = if lower(field(ref, "Purpose")) == "advance" { t("advance-invoice", "Záloha, faktúra č.") } else { t("original-invoice", "K faktúre č.") }
     let date = field(ref, "Original issue date")
     let dated = if date == "" { "" } else { " " + t("dated", "zo dňa") + " " + short-date(date) }
-    row(before(width, 22, label + ": " + field(ref, "Original invoice number") + dated))
+    row(before(width, 22, t("original-invoice", "K faktúre č.") + ": " + field(ref, "Original invoice number") + dated))
   })
   let title(page) = {
     let line = row((number-start, number), (48, reference), end(width, page))
@@ -571,19 +566,22 @@
   let units = unit-words(t)
   let with-label(label, text) = if text == "" { "" } else { label + ": " + text }
   let products = items.map(item => {
-    let (code, carton) = (field(item, "Unit"), property(item, carton-property))
+    let code = field(item, "Unit")
     // 12.50/100 is a price for a hundred pieces.
     let (price, base) = (money(item, "Unit price"), plain-number(field(item, "Price base quantity")))
-    let others = list(item, "einvoice_line_properties")
-      .filter(property => field(property, "Name") not in (batch-property, expiry-property, carton-property))
-      .map(property => (field(property, "Name"), field(property, "Value")).filter(text => text != "").join(": ", default: ""))
+    // An item with two batches has two such properties. The second one stands below like any other.
+    let properties = list(item, "einvoice_line_properties")
+    let placed = (batch-property, expiry-property).map(name => properties.position(property => field(property, "Name") == name))
+    let others = properties.enumerate()
+      .filter(((i, _)) => i not in placed)
+      .map(((_, property)) => (field(property, "Name"), field(property, "Value")).filter(text => text != "").join(": ", default: ""))
     (
       card: field(item, "Seller item ID"),
       rate: plain-number(field(item, "VAT rate")),
       name: field(item, "Item"),
       batch: property(item, batch-property),
       expiry: property(item, expiry-property),
-      unit: (upper(units.at(code, default: code)), carton).filter(text => text != "").join("/", default: ""),
+      unit: upper(units.at(code, default: code)),
       price: price + if price == "" or base in ("", "1") { "" } else { "/" + base },
       count: plain-number(field(item, "Quantity")),
       details: (
@@ -600,7 +598,7 @@
     name: t("goods", "Tovar"),
     batch: t("batch", "Šarža"),
     expiry: if with-expiry { t("expiry", "EXP") } else { "" },
-    unit: if with-carton { t("unit-carton", "MJ/KART") } else { t("unit", "MJ") },
+    unit: t("unit", "MJ"),
     price: t("unit-price", "JCzaMJ"),
     net: t("unit-price-net", "bezDPH"),
     count: t("count", "Počet"),

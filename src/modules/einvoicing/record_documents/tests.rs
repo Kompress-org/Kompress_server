@@ -497,7 +497,7 @@ const RICH_LINE: &str = r#"<cac:InvoiceLine><cbc:Note>Krehké</cbc:Note><cbc:Inv
     <cac:ClassifiedTaxCategory><cbc:ID>S</cbc:ID><cbc:Percent>5</cbc:Percent></cac:ClassifiedTaxCategory>
     <cac:AdditionalItemProperty><cbc:Name>Šarža</cbc:Name><cbc:Value>7</cbc:Value></cac:AdditionalItemProperty>
     <cac:AdditionalItemProperty><cbc:Name>Expirácia</cbc:Name><cbc:Value>05/2028</cbc:Value></cac:AdditionalItemProperty>
-    <cac:AdditionalItemProperty><cbc:Name>Ks v kartóne</cbc:Name><cbc:Value>12</cbc:Value></cac:AdditionalItemProperty>
+    <cac:AdditionalItemProperty><cbc:Name>Balenie</cbc:Name><cbc:Value>2 ks</cbc:Value></cac:AdditionalItemProperty>
     <cac:AdditionalItemProperty><cbc:Name>Farba</cbc:Name><cbc:Value>zelená</cbc:Value></cac:AdditionalItemProperty></cac:Item>
     <cac:Price><cbc:PriceAmount currencyID="EUR">500.125</cbc:PriceAmount><cbc:BaseQuantity unitCode="KGM">100</cbc:BaseQuantity></cac:Price></cac:InvoiceLine>"#;
 
@@ -613,7 +613,7 @@ fn the_raw_data_say_what_the_xml_says() {
     assert!(data["einvoices"].get("Buyer tax id").is_none());
     assert_eq!(
         data["einvoice_references"],
-        json!([{"einvoice_references": {"Original invoice number": "2600009", "Original issue date": "2026-12-01", "Purpose": ""}}])
+        json!([{"einvoice_references": {"Original invoice number": "2600009", "Original issue date": "2026-12-01"}}])
     );
     assert_eq!(
         data["einvoice_accounts"],
@@ -650,7 +650,7 @@ fn the_raw_data_say_what_the_xml_says() {
                 "VAT category": "S", "VAT rate": "5", "Line amount": null,
             },
             "einvoice_line_properties": [
-                property("Šarža", "7"), property("Expirácia", "05/2028"), property("Ks v kartóne", "12"), property("Farba", "zelená"),
+                property("Šarža", "7"), property("Expirácia", "05/2028"), property("Balenie", "2 ks"), property("Farba", "zelená"),
             ],
             "einvoice_line_discounts": [
                 {"einvoice_line_discounts": {"Charge": false, "Reason": "Vernosť", "Amount": euros("1.50")}},
@@ -1081,20 +1081,52 @@ async fn the_invoice_and_the_proforma_list_their_attachments_by_name() {
 #[tokio::test]
 #[serial_test::serial]
 async fn everything_else_about_an_item_stands_below_its_name() {
-    let words = lines_with(&["Čaj", "Sypaný", "Farba", "Obdobie", "Krehké", "Zľava"]);
-    let priced = "5 Čaj 7 05/2028 KG/12 500.125/100 1.5\nSypaný\nFarba: zelená\nObdobie: 01-01-27 / 31-01-27\nKrehké\nZľava, Vernosť: -1.50";
+    let words = lines_with(&["Čaj", "Sypaný", "Balenie", "Farba", "Obdobie", "Krehké", "Zľava"]);
+    let priced = "5 Čaj 7 05/2028 KG 500.125/100 1.5\nSypaný\nBalenie: 2 ks\nFarba: zelená\nObdobie: 01-01-27 / 31-01-27\nKrehké\nZľava, Vernosť: -1.50";
     for document in [Document::Invoice, Document::Proforma] {
         assert_eq!(answers(&[slovak(document, RICH_LINE)], &words).await, [priced], "{document:?}");
     }
     // A delivery note says nothing about the price and the period it is for.
     assert_eq!(
         answers(&[slovak(Document::DeliveryNote, RICH_LINE)], &words).await,
-        ["Čaj 7 05/2028 KG/12 1.5\nSypaný\nFarba: zelená\nKrehké"]
+        ["Čaj 7 05/2028 KG 1.5\nSypaný\nBalenie: 2 ks\nFarba: zelená\nKrehké"]
     );
     let units = [("H87", "KS"), ("MLT", "ML"), ("HUR", "HOD"), ("SET", "SADA"), ("XBX", "KRAB"), ("KWH", "KWH"), ("XYZ", "XYZ")];
     let prints = units.map(|(code, _)| slovak(Document::Invoice, &LINE.replace("C62", code)));
     let expected = units.map(|(_, unit)| format!("8571 23 Čaj {unit} 5.00 2"));
     assert_eq!(answers(&prints, &lines_with(&["Čaj"])).await, expected);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn every_property_but_the_first_batch_and_expiry_stands_below_its_item() {
+    let property = |(name, value): (&str, &str)| {
+        format!("<cac:AdditionalItemProperty><cbc:Name>{name}</cbc:Name><cbc:Value>{value}</cbc:Value></cac:AdditionalItemProperty>")
+    };
+    let herbs = |count: usize| vec!["bylinka"; count].join(" ");
+    let long = herbs(12);
+    let properties = [
+        ("Balenie", "2 ks"),
+        ("Šarža", "7"),
+        ("Šarža", "8"),
+        ("Expirácia", "05/2028"),
+        ("Expirácia", "06/2028"),
+        ("Zloženie", long.as_str()),
+    ]
+    .map(property)
+    .concat();
+    let line = LINE.replace("</cac:Item>", &format!("{properties}</cac:Item>"));
+    // They keep the order of the XML, and a long one goes on below itself.
+    let below = format!("Balenie: 2 ks\nŠarža: 8\nExpirácia: 06/2028\nZloženie: {}\n{}", herbs(7), herbs(5));
+    let words = lines_with(&["Tovar", "Čaj", "Balenie", "Šarža", "Expirácia", "bylinka"]);
+    for document in DOCUMENTS {
+        // The column of the unit has nothing but the unit.
+        let table = match document {
+            Document::DeliveryNote => "KÓD Tovar Šarža EXP MJ Počet\n8571 Čaj 7 05/2028 KS 2",
+            _ => "DPH Tovar Šarža EXP MJ JCzaMJ Počet\n8571 23 Čaj 7 05/2028 KS 5.00 2",
+        };
+        assert_eq!(answers(&[slovak(document, &line)], &words).await, [format!("{table}\n{below}")], "{document:?}");
+    }
 }
 
 #[tokio::test]
@@ -1283,7 +1315,7 @@ async fn a_delivery_note_carries_no_price_and_a_place_for_the_driver() {
         "DODACÍ LIST č.: DL-7  Faktúra č.: 2700001",
         "Dodávateľ :      IČO:  12345678   Dátum dodania    :04-01-27",
         "Poštová adresa odberateľa:",
-        "KÓD   Tovar                         Šarža           EXP      MJ/KART  Počet",
+        "KÓD   Tovar                         Šarža                EXP      MJ  Počet",
         "Objednávka: OBJ-1",
         "Viditeľné vady a chýbajúce kusy:",
         "Odovzdal:                               Prevzal:",

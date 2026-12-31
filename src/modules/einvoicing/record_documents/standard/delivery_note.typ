@@ -61,10 +61,9 @@
 
 // An electronic address of this scheme is the DIČ of a Slovak company.
 #let tax-number-scheme = "0245"
-// The properties of an item that have a column of their own.
+// The first property of an item with one of these names has a column of its own.
 #let batch-property = "Šarža"
 #let expiry-property = "Expirácia"
-#let carton-property = "Ks v kartóne"
 
 // ---------- Placing text on the 75 character grid ----------
 
@@ -274,13 +273,11 @@
   let t = wording(data)
   let invoice = part(data, "einvoices")
   let items = list(data, "einvoice_lines")
-  // An item with two batches has two such properties.
   let property(item, name) = {
-    let found = list(item, "einvoice_line_properties").filter(property => field(property, "Name") == name)
-    found.map(property => field(property, "Value")).filter(text => text != "").join(", ", default: "")
+    let found = list(item, "einvoice_line_properties").find(property => field(property, "Name") == name)
+    if found == none { "" } else { field(found, "Value") }
   }
   let with-expiry = items.any(item => property(item, expiry-property) != "")
-  let with-carton = items.any(item => property(item, carton-property) != "")
 
   let dated(label, raw) = padded(label, 17) + ":" + short-date(raw)
   let (issued, delivered) = (field(invoice, "Issue date"), field(invoice, "Delivery date"))
@@ -336,16 +333,19 @@
 
   let units = unit-words(t)
   let products = items.map(item => {
-    let (code, carton) = (field(item, "Unit"), property(item, carton-property))
-    let others = list(item, "einvoice_line_properties")
-      .filter(property => field(property, "Name") not in (batch-property, expiry-property, carton-property))
-      .map(property => (field(property, "Name"), field(property, "Value")).filter(text => text != "").join(": ", default: ""))
+    let code = field(item, "Unit")
+    // An item with two batches has two such properties. The second one stands below like any other.
+    let properties = list(item, "einvoice_line_properties")
+    let placed = (batch-property, expiry-property).map(name => properties.position(property => field(property, "Name") == name))
+    let others = properties.enumerate()
+      .filter(((i, _)) => i not in placed)
+      .map(((_, property)) => (field(property, "Name"), field(property, "Value")).filter(text => text != "").join(": ", default: ""))
     (
       card: field(item, "Seller item ID"),
       name: field(item, "Item"),
       batch: property(item, batch-property),
       expiry: property(item, expiry-property),
-      unit: (upper(units.at(code, default: code)), carton).filter(text => text != "").join("/", default: ""),
+      unit: upper(units.at(code, default: code)),
       count: plain-number(field(item, "Quantity")),
       details: (field(item, "Description"), ..others, field(item, "Line note")).filter(text => text != ""),
     )
@@ -355,7 +355,7 @@
     name: t("goods", "Tovar"),
     batch: t("batch", "Šarža"),
     expiry: if with-expiry { t("expiry", "EXP") } else { "" },
-    unit: if with-carton { t("unit-carton", "MJ/KART") } else { t("unit", "MJ") },
+    unit: t("unit", "MJ"),
     count: t("count", "Počet"),
   ))
   let goods-head = (rule, table.head, "")
