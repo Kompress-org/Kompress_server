@@ -351,6 +351,11 @@ async fn issued_order_refuses_an_ordinary_quantity_edit_on_an_unowned_line(pool:
     assert_eq!(key(&error), "server-connect-sent");
     assert_eq!(values(&case.db, YEAR, "order_lines", order.line, &columns).await, original);
     assert_eq!(case.footprint().await, before);
+    sqlx::query("DELETE FROM table_connection_reviews").execute(&pool).await.unwrap();
+    let error = try_type_over(&case.db, YEAR, "order_lines", order.line, &[("Quantity", "3")])
+        .await.unwrap_err();
+    assert_eq!(key(&error), "server-connect-sent");
+    assert_eq!(values(&case.db, YEAR, "order_lines", order.line, &columns).await, original);
 }
 
 #[sqlx::test(migrations = false)]

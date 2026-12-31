@@ -58,4 +58,5 @@ CREATE TABLE table_connection_version_links (
     PRIMARY KEY (connection_id, root_table, root_id, source_table, source_id, target_table, target_id)
 );
 CREATE INDEX table_connection_version_source ON table_connection_version_links (source_table, source_id);
+CREATE INDEX table_connection_version_root ON table_connection_version_links (root_table, root_id, target_table) WHERE main;
 CREATE INDEX table_connection_version_target ON table_connection_version_links (target_table, target_id);

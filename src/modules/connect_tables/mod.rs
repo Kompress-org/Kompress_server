@@ -24,7 +24,8 @@ pub(crate) async fn issued_from(
     if !installed { return Ok(Default::default()); }
     let documents: Vec<(i64, i64)> = sqlx::query_as(
         "SELECT DISTINCT v.target_table, v.target_id FROM table_connection_version_links v
-         JOIN table_row_locks l ON l.table_definition_id = v.target_table AND l.row_id = v.target_id
+         JOIN table_definitions d ON d.id = v.target_table
+         JOIN table_row_locks l ON l.schema_id = d.schema_id AND l.table_definition_id = d.id AND l.row_id = v.target_id
          WHERE v.root_table = $1 AND v.root_id = $2 AND v.main
            AND ((l.owner_module = $3 AND l.lock_level <> 'columns')
                 OR (l.owner_module IN ($4, 'einvoicing_issue') AND l.lock_level = 'sealed'))",

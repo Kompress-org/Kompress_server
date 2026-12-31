@@ -730,12 +730,18 @@ fn child_changed(
 }
 
 // A review describes a draft. The issue and its postings survive a change of setup.
-async fn finished(
+enum Destination {
+    Follow,
+    Finished,
+    Issued(i64, i64),
+}
+
+async fn destination(
     store: &mut Store<'_>,
     source: (i64, i64),
     def: &api::Connection,
     target: Option<(i64, i64)>,
-) -> Result<bool> {
+) -> Result<Destination> {
     let schema = store.relation(source.0).await?.source.schema_id;
     let locks = row_locks::stored_row_locks(store.db, schema, source.0, source.1).await?;
     let mut issued = BTreeSet::new();
@@ -746,31 +752,36 @@ async fn finished(
             issued.insert(document);
         }
     }
-    if issued.is_empty() {
-        issued = super::super::issued_from(store.db, source.0, source.1).await?;
-    }
-    if issued.is_empty() { return Ok(false); }
+    issued.extend(super::super::issued_from(store.db, source.0, source.1).await?);
+    if issued.is_empty() { return Ok(Destination::Follow); }
+    let closed = locks.iter().any(|l| l.unlock_id.is_none() && l.lock_level != RowLockLevel::Columns);
     let Some(target) = target else {
         let group = def.groups.first().ok_or_else(invalid)?;
         let main = group.targets.iter().find(|t| t.key == group.main).ok_or_else(invalid)?;
         let table = need(&main.table)?.id;
-        if issued.iter().any(|key| key.0 == table) { return Ok(true); }
+        if let Some(&(_, id)) = issued.iter().find(|key| key.0 == table) {
+            return Ok(if closed { Destination::Issued(table, id) } else { Destination::Finished });
+        }
         let holders: Vec<String> = sqlx::query_scalar(
             "SELECT l.owner_ref FROM table_connection_version_links v
-             JOIN table_row_locks l ON l.table_definition_id = v.target_table AND l.row_id = v.target_id
+             JOIN table_definitions d ON d.id = v.target_table
+             JOIN table_row_locks l ON l.schema_id = d.schema_id AND l.table_definition_id = d.id AND l.row_id = v.target_id
              WHERE v.root_table = $1 AND v.root_id = $2 AND v.target_table = $3 AND v.main
                AND l.owner_module = $4 AND l.lock_level = 'columns'",
         ).bind(source.0).bind(source.1).bind(table).bind(super::super::ID)
             .fetch_all(&mut *store.db).await.map_err(database)?;
-        return Ok(issued.iter().any(|(t, r)| holders.contains(&format!("issued:{t}:{r}"))));
+        return Ok(if issued.iter().any(|(t, r)| holders.contains(&format!("issued:{t}:{r}"))) {
+            Destination::Finished
+        } else {
+            Destination::Follow
+        });
     };
-    if locks.iter().any(|l| l.unlock_id.is_none() && l.lock_level != RowLockLevel::Columns) {
-        return Ok(false);
-    }
-    if issued.contains(&target) { return Ok(true); }
+    if closed { return Ok(Destination::Follow); }
+    if issued.contains(&target) { return Ok(Destination::Finished); }
     let schema = store.relation(target.0).await?.source.schema_id;
-    Ok(row_locks::stored_row_locks(store.db, schema, target.0, target.1).await?.iter()
-        .filter_map(super::super::issued_holder).any(|key| issued.contains(&key)))
+    let held = row_locks::stored_row_locks(store.db, schema, target.0, target.1).await?.iter()
+        .filter_map(super::super::issued_holder).any(|key| issued.contains(&key));
+    Ok(if held { Destination::Finished } else { Destination::Follow })
 }
 
 // Split the rare seal path out of the hot saved-row future so
@@ -893,18 +904,24 @@ pub(in crate::modules::connect_tables) fn record_event(
                     .await
                     .map_err(database)?;
                     let target = saved.as_ref().map(|(table, row, _)| (*table, *row));
-                    if finished(&mut store, (from, source), &def, target).await? {
-                        relations = store.into_relations();
-                        continue;
-                    }
+                    let target = match destination(&mut store, (from, source), &def, target).await? {
+                        Destination::Follow => target,
+                        Destination::Finished => {
+                            relations = store.into_relations();
+                            continue;
+                        }
+                        Destination::Issued(table, row) => Some((table, row)),
+                    };
                     let mut taken = Some(Taken::default());
                     let postings = def.groups.iter().flat_map(|g| &g.targets).filter(|t| {
                         (!t.on_seal.is_empty() || !t.on_issue.is_empty() || t.seal_date.is_some())
                             && t.table.as_ref().map(|t| t.id) == posted_by.map(|(table, _)| table)
                     });
-                    if let Some((target, id, Json(saved))) = saved {
+                    if let Some((target, id)) = target {
+                        let saved = saved.map(|(_, _, Json(saved))| saved);
+                        let sealed = saved.as_ref().is_none_or(|s| s.sealed);
                         // The seal records its targets before their postings raise this event.
-                        if saved.sealed && let Some((_, record)) = posted_by
+                        if let Some(saved) = &saved && saved.sealed && let Some((_, record)) = posted_by
                             && postings.clone().any(|t| saved.rows.iter().any(|r| r.targets.get(&t.key) == Some(&record)))
                         {
                             taken = None;
@@ -912,11 +929,16 @@ pub(in crate::modules::connect_tables) fn record_event(
                             let document = store.relation(target).await?;
                             let schema = document.source.schema_id;
                             let locks = row_locks::list_row_locks(store.db, schema, target, id).await?;
-                            if saved.sealed || locks.iter().any(|l| l.lock_level != RowLockLevel::Columns) {
+                            if sealed || locks.iter().any(|l| l.lock_level != RowLockLevel::Columns) {
                                 // External edits can refresh live inputs, but their postings still count.
                                 let postings_only = match *origin {
-                                    SaveOrigin::Indirect { writer, ledger_columns }
-                                        if !saved.includes_source(&mut store, &def, writer).await? => Some(ledger_columns),
+                                    SaveOrigin::Indirect { writer, ledger_columns } => {
+                                        let included = match &saved {
+                                            Some(saved) => saved.includes_source(&mut store, &def, writer).await?,
+                                            None => writer == (from, source),
+                                        };
+                                        (!included).then_some(ledger_columns)
+                                    }
                                     _ => None,
                                 };
                                 if postings_only.is_some_and(BTreeSet::is_empty) {
@@ -949,7 +971,7 @@ pub(in crate::modules::connect_tables) fn record_event(
                                 if unchanged {
                                     taken = None;
                                 } else {
-                                    let sent = saved.sealed
+                                    let sent = sealed
                                         || locks.iter().any(|l| l.lock_level == RowLockLevel::Sealed);
                                     return Err(crate::i18n::status_args(
                                         Code::FailedPrecondition,
@@ -964,7 +986,7 @@ pub(in crate::modules::connect_tables) fn record_event(
                                     ));
                                 }
                             } else {
-                                taken = Some(saved);
+                                taken = saved;
                             }
                         }
                     }
