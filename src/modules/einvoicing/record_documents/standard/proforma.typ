@@ -1,5 +1,6 @@
 // The standard request to pay before the delivery, read from the same raw data as invoice.typ.
 // It is no invoice. The law makes whoever states VAT on paper pay it, so no amount of VAT is read or printed here.
+// No sentence is added to what the invoice says.
 #let kompress_fields = (
   "einvoices.Number",
   "einvoices.Type code",
@@ -271,7 +272,6 @@
 }
 
 #let is-zero(amount) = amount.match(regex("[1-9]")) == none
-#let is-positive(amount) = not is-zero(amount) and not amount.starts-with("-")
 
 // The discounts take from the price and the charges add to it. One without an amount is left out.
 #let price-changes(t, record, name) = {
@@ -523,8 +523,6 @@
   let buyer-contact = ("Buyer contact", "Buyer telephone", "Buyer email").map(name => field(invoice, name)).filter(text => text != "").join(", ", default: "")
 
   let head = fold((
-    t("proforma-notice", "Toto je výzva na úhradu, nie daňový doklad."),
-    t("proforma-invoice", "Faktúru vystavíme po prijatí platby alebo po dodaní."),
     rule,
     row(
       (0, titled(t("seller", "Predávajúci"), company("Seller", 6), 17, 33)),
@@ -588,7 +586,6 @@
   let left = ("",) * calc.max(0, summary.len() - author.len()) + author
   summary = ((),) * calc.max(0, author.len() - summary.len()) + summary
 
-  let taxed = items.any(item => is-positive(field(item, "VAT rate")))
   let terms = with-label(t("payment-terms", "Platobné podmienky"), field(invoice, "Payment terms"))
   let notes = (terms, ..lines-of(invoice, "Note")).filter(text => text != "").dedup().map(text => wrap(text, width)).flatten()
   // Very long notes flow over the pages behind the goods.
@@ -601,7 +598,6 @@
     ..notes,
     "",
     ..left.zip(summary).map(((left, right)) => row((0, left), ..right)),
-    ..if taxed { (row(before(width, 33, t("vat-included", "Suma na úhradu je vrátane DPH."))),) } else { () },
     rule,
     row(before(width, 42, t("stamp-seller", "Pečiatka a podpis predávajúceho") + ":")),
     "", "", "", "",

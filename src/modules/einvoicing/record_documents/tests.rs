@@ -737,6 +737,16 @@ fn every_language_has_exactly_the_wording_the_templates_ask_for() {
     }
 }
 
+#[test]
+fn the_wording_has_labels_and_no_sentences() {
+    // Whatever a document says in a sentence has to come from the invoice itself.
+    for (document, template) in TEMPLATES {
+        for (key, text) in wording(template) {
+            assert!(!text.ends_with('.') || text.ends_with("č."), "{document:?}: {key}");
+        }
+    }
+}
+
 #[tokio::test]
 #[serial_test::serial]
 async fn the_invoice_prints_the_old_form() {
@@ -764,9 +774,8 @@ async fn the_invoice_prints_the_old_form() {
         "                                 | K úhrade        12.30 EUR          |",
         "Vyhotovil: Anna Malá             |____________________________________|",
         "                                          Pečiatka a podpis predávajúceho:",
-        "Ak bola táto faktúra odoslaná ako eFaktúra, platí eFaktúra",
-        "a toto je jej čitateľná kópia.",
     ]);
+    hides(&lines, &["eFaktúra"]);
     assert_eq!(answers(&[slovak(Document::Invoice, &ordinary())], GAPS).await, [""]);
 }
 
@@ -816,7 +825,7 @@ async fn the_buyer_signs_an_invoice_it_issues_itself() {
     let code = own("<cbc:InvoiceTypeCode>389</cbc:InvoiceTypeCode>");
     let prints = [
         own("<cbc:ProfileID>urn:fdc:peppol.eu:2017:poacc:selfbilling:01:1.0</cbc:ProfileID>"),
-        // The note of the invoice already says it.
+        // Only the note of the invoice says it.
         format!("{code}<cbc:Note>vyhotovenie faktúry odberateľom</cbc:Note>"),
         code,
     ]
@@ -824,10 +833,7 @@ async fn the_buyer_signs_an_invoice_it_issues_itself() {
     let signed = format!("Vyhotovil: Ján Veľký |{}|\nPečiatka a podpis odberateľa:", "_".repeat(36));
     assert_eq!(
         answers(&prints, &lines_with(&["yhotovenie faktúry", "Vyhotovil", "Pečiatka"])).await,
-        ["Vyhotovenie", "vyhotovenie", "Vyhotovenie"].map(|word| {
-            let stop = if word.starts_with('V') { "." } else { "" };
-            format!("{word} faktúry odberateľom{stop}\n{signed}")
-        })
+        ["", "vyhotovenie faktúry odberateľom\n", ""].map(|note| format!("{note}{signed}"))
     );
 }
 
@@ -991,14 +997,14 @@ async fn a_long_batch_number_stays_whole_beside_a_long_name() {
 
 #[tokio::test]
 #[serial_test::serial]
-async fn the_vat_recap_goes_by_rate_and_explains_every_zero() {
+async fn the_vat_recap_goes_by_rate_and_prints_only_the_reasons_of_the_xml() {
     let reason = "<cbc:TaxExemptionReason>§ 43 zákona</cbc:TaxExemptionReason>";
-    let code = "<cbc:TaxExemptionReasonCode>VATEX-EU-132</cbc:TaxExemptionReasonCode>";
+    let code = |code: &str| format!("<cbc:TaxExemptionReasonCode>{code}</cbc:TaxExemptionReasonCode>");
     let rows = [
         subtotal("S", "23", ("10", "2.3"), ""),
         subtotal("AE", "0", ("4", "0"), "<cbc:TaxExemptionReason>PRENESENIE daňovej povinnosti</cbc:TaxExemptionReason>"),
-        subtotal("K", "0.00", ("3", "0"), reason),
-        subtotal("E", "0", ("1", "0"), code),
+        subtotal("K", "0.00", ("3", "0"), &(code("VATEX-EU-IC") + reason)),
+        subtotal("E", "0", ("1", "0"), &code("VATEX-EU-132")),
         subtotal("S", "5", ("20", "1"), ""),
     ]
     .concat();
@@ -1009,11 +1015,12 @@ async fn the_vat_recap_goes_by_rate_and_explains_every_zero() {
     ]
     .map(|taxes| slovak(Document::Invoice, &full(&taxes)));
     assert_eq!(
-        answers(&prints, &lines_with(&["%", "povinnosti", "§ 43", "oslobodené"])).await,
+        answers(&prints, &lines_with(&["%", "povinnosti", "§ 43", "VATEX", "oslobodené"])).await,
         [
-            "% bezDPH\nPRENESENIE daňovej povinnosti\n§ 43 zákona\nDodanie je oslobodené od dane.\n\
+            "% bezDPH\nPRENESENIE daňovej povinnosti\nVATEX-EU-IC: § 43 zákona\nVATEX-EU-132\n\
              0% AE 4.00 0.00\n0% K 3.00 0.00\n0% E 1.00 0.00\n5% 20.00 1.00\n23% 10.00 2.30",
-            "% bezDPH\nPrenesenie daňovej povinnosti.\n0% AE 10.00 0.00",
+            // Without a reason in the XML nothing is said about it.
+            "% bezDPH\n0% AE 10.00 0.00",
             "% bezDPH\n0% E 10.00 0.00",
         ]
     );
@@ -1023,7 +1030,7 @@ async fn the_vat_recap_goes_by_rate_and_explains_every_zero() {
 
 #[tokio::test]
 #[serial_test::serial]
-async fn a_seller_without_vat_says_so_and_misses_nothing_about_it() {
+async fn a_seller_without_vat_misses_nothing_about_it_and_gets_no_sentence() {
     let number = "<cac:PartyTaxScheme><cbc:CompanyID>SK2120000773</cbc:CompanyID><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:PartyTaxScheme>";
     let line = LINE.replace("<cbc:ID>S</cbc:ID><cbc:Percent>23.00</cbc:Percent>", "<cbc:ID>O</cbc:ID>");
     let taxed = full(&taxes("0", &subtotal("O", "", ("12.3", "0"), ""))).replace(LINE, &line);
@@ -1031,9 +1038,9 @@ async fn a_seller_without_vat_says_so_and_misses_nothing_about_it() {
     assert_eq!(
         answers(&prints, &lines_with(&["platiteľom", "predmetom", "Základ", "Spolu"])).await,
         [
-            "Dodávateľ nie je platiteľom DPH.\nSpolu 10.00",
+            "Spolu 10.00",
             // A payer can still sell something the VAT does not concern.
-            "Nie je predmetom DPH.\nZáklad DPH\nSpolu 10.00 0.00\nSpolu s DPH 12.30",
+            "Základ DPH\nSpolu 10.00 0.00\nSpolu s DPH 12.30",
         ]
     );
     assert_eq!(answers(&prints, GAPS).await, ["", ""]);
@@ -1076,8 +1083,6 @@ async fn a_proforma_asks_for_the_money_and_names_no_amount_of_tax() {
     let cleaned: Vec<_> = lines.iter().map(|line| line.split_whitespace().collect::<Vec<_>>().join(" ")).collect();
     let expected = [
         "PREDFAKTÚRA č.: 2700001 VS :2700001",
-        "Toto je výzva na úhradu, nie daňový doklad.",
-        "Faktúru vystavíme po prijatí platby alebo po dodaní.",
         "Predávajúci: IČO: 12345678 Dátum vyhotovenia:05-01-27",
         "DIČ:2120000773 Splatná do :19-01-27 14 dní",
         "IČ DPH:SK2120000773 Plánované dodanie:04-01-27",
@@ -1088,12 +1093,11 @@ async fn a_proforma_asks_for_the_money_and_names_no_amount_of_tax() {
         "Preddavok -5.00",
         "Zaokrúhlenie -0.01",
         "| K úhrade 12.30 EUR |",
-        "Suma na úhradu je vrátane DPH.",
     ];
     // Everything stands there once, in this order.
     let found: Vec<_> = cleaned.iter().map(String::as_str).filter(|line| expected.contains(line)).collect();
     assert_eq!(found, expected, "{}", lines.join("\n"));
-    hides(&lines, &[" 2.30", "Základ", "Spolu s DPH", "eFaktúra", "Dodací list"]);
+    hides(&lines, &[" 2.30", "Základ", "Spolu s DPH", "eFaktúra", "Dodací list", "daňový doklad", "vystavíme", "vrátane DPH"]);
 
     let prints = [">380<", ">386<", ">381<"].map(|code| slovak(Document::Proforma, &ordinary().replace(">380<", code)));
     let wrong = "bežná faktúra ako podklad";
@@ -1165,7 +1169,7 @@ async fn a_delivery_note_carries_no_price_and_a_place_for_the_driver() {
         "Poštová adresa odberateľa:",
         "KÓD   Tovar                         Šarža           EXP      MJ/KART  Počet",
         "Objednávka: OBJ-1",
-        "Tovar prevzatý v uvedenom množstve. Viditeľné vady a chýbajúce kusy:",
+        "Viditeľné vady a chýbajúce kusy:",
         "Odovzdal:                               Prevzal:",
         "(meno, podpis)                          (meno paličkovým písmom, podpis)",
         "EČ vozidla: ______________              Dátum prevzatia: _________________",
@@ -1174,7 +1178,7 @@ async fn a_delivery_note_carries_no_price_and_a_place_for_the_driver() {
     ]);
     hides(
         &lines,
-        &["EUR", "IBAN", "SK31", "Tajná", "VS :", "5.00", "12.30", "500.125", "%", "Zľava", "Základ", "Spolu", "K úhrade", "eFaktúra"],
+        &["EUR", "IBAN", "SK31", "Tajná", "VS :", "5.00", "12.30", "500.125", "%", "Zľava", "Základ", "Spolu", "K úhrade", "eFaktúra", "prevzatý"],
     );
     assert_eq!(answers(&[slovak(Document::DeliveryNote, &ordinary())], GAPS).await, [""]);
 

@@ -402,7 +402,7 @@
   let blank(label, size) = label + ": " + "_" * calc.max(8, size - length-of(label) - 2)
   let foot = fold((
     "",
-    t("goods-received", "Tovar prevzatý v uvedenom množstve. Viditeľné vady a chýbajúce kusy") + ":",
+    t("defects", "Viditeľné vady a chýbajúce kusy") + ":",
     "",
     rule,
     "",

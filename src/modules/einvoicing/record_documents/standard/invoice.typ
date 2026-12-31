@@ -1,7 +1,7 @@
 // The standard invoice, also as a credit note, a debit note, a correction or an invoice for an advance.
 // The type code alone decides which one it is.
 // It reads the same raw data as the templates of a profile. Everything on the paper is decided here:
-// the title, the wording, the layout and the warnings.
+// the title, the wording, the layout and the warnings. No sentence is added to what the invoice says.
 #let kompress_fields = (
   "einvoices.Number",
   "einvoices.Type code",
@@ -694,24 +694,12 @@
   let left = ("",) * calc.max(0, summary.len() - author.len()) + author
   summary = ((),) * calc.max(0, author.len() - summary.len()) + summary
 
-  // What the law wants to read on the paper. A sentence is added only when the invoice does not say it itself.
-  let reasons = rates.map(tax => field(tax, "Exemption reason")).filter(text => text != "").dedup()
-  let remarks = lines-of(invoice, "Note")
-  let said = lower((..reasons, ..remarks).join(" ", default: ""))
-  let says(text) = said.contains(lower(text).trim(".", at: std.end))
-  let categories = rates.map(tax => field(tax, "VAT category"))
-  let exempt = categories.any(category => category in ("K", "G")) or rates.any(tax =>
-    field(tax, "VAT category") == "E" and field(tax, "Exemption reason code") != "")
-  let outside = not untaxed and rates.any(tax => field(tax, "VAT category") == "O" and field(tax, "Exemption reason") == "")
-  let duties = (
-    (t("vat-reverse", "Prenesenie daňovej povinnosti."), "AE" in categories),
-    (t("vat-exempt", "Dodanie je oslobodené od dane."), exempt and not says(t("vat-exempt-phrase", "oslobodené od dane"))),
-    (t("vat-outside", "Nie je predmetom DPH."), outside),
-    (t("self-billing", "Vyhotovenie faktúry odberateľom."), self-billed),
-    (t("non-payer", "Dodávateľ nie je platiteľom DPH."), untaxed),
-  ).filter(((text, needed)) => needed and not says(text)).map(((text, _)) => text)
+  // The invoice itself explains a row without VAT, with a code, with words or with both.
+  let reasons = rates.map(tax => {
+    ("Exemption reason code", "Exemption reason").map(name => field(tax, name)).filter(text => text != "").join(": ", default: "")
+  })
   let terms = with-label(t("payment-terms", "Platobné podmienky"), field(invoice, "Payment terms"))
-  let notes = (..reasons, ..duties, terms, ..remarks).filter(text => text != "").dedup().map(text => wrap(text, width)).flatten()
+  let notes = (..reasons, terms, ..lines-of(invoice, "Note")).filter(text => text != "").dedup().map(text => wrap(text, width)).flatten()
   // Very long notes flow over the pages behind the goods.
   if notes.len() > 20 {
     goods += ("", ..notes).chunks(10)
@@ -726,7 +714,6 @@
     rule,
     row(before(width, 42, stamp + ":")),
     "", "", "", "",
-    ..wrap(t("readable-copy", "Ak bola táto faktúra odoslaná ako eFaktúra, platí eFaktúra a toto je jej čitateľná kópia."), 59),
   ))
 
   // ---------- Pages ----------

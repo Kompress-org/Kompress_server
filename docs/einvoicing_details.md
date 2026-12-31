@@ -32,7 +32,8 @@ documents print it from the buyer's electronic address when its scheme is `0245`
 Add a row to `einvoice_lines`. Pick **Invoice** and the **VAT row** for
 the same invoice. Enter **Item**, **Quantity**, **Unit** and **Unit price**.
 For an exemption, you can give the applicable **Exemption reason code**
-alongside the **Exemption reason** on the VAT row.
+alongside the **Exemption reason** on the VAT row. The standard invoice prints
+both and the **Note**. It adds no legal sentence of its own.
 Enter **Price base quantity** 1 for a unit price. For a price of 12.00 EUR per 100
 pieces, set the base to 100. A quantity of 25 then costs 3.00 EUR before
 discounts and VAT. Use the same unit for the price and quantity. Enter a
