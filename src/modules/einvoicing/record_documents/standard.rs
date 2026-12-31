@@ -192,7 +192,6 @@ fn reference(billing: Node<'_>) -> Value {
     json!({"einvoice_references": {
         "Original invoice number": text(original, "ID"),
         "Original issue date": text(original, "IssueDate"),
-        "Purpose": "",
     }})
 }
 
