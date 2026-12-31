@@ -1,6 +1,6 @@
 // src/tables_data/operations/delete_table_data.rs
 use crate::tables_data::audit_events::{RowAuditEventKind, RowAuditEventSpec, record_row_audit_event};
-use crate::tables_data::{protection::Save, write_transaction};
+use crate::tables_data::{protection, write_transaction};
 use crate::catalog::shared::system_table::reject_system_table_rows_by_id;
 use crate::search::{
     IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer,
@@ -57,7 +57,6 @@ async fn delete_table_data_attempt(
 }
 
 pub(crate) enum DeletePurpose {
-    Connected,
     Ordinary,
     /// Can leave the row where it is. By then its owner can be saved already, so the
     /// caller deletes inside a savepoint and rolls that back when the row stays.
@@ -174,12 +173,7 @@ async fn delete_table_data_attempt_with_transaction(
     let audit = protection::Save::begin(
         tx, &resolved, actor_id, Some(request.record_id), None, &mut Default::default(),
     ).await?;
-    if matches!(purpose, DeletePurpose::Ordinary)
-        && crate::capabilities::registry().made_rows(tx, resolved.table_definition_id, &[request.record_id])
-            .await?.rows.contains_key(&request.record_id)
-    {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-protection-source-delete"));
-    }
+    protection::guard_removal(tx, resolved.schema_id, resolved.table_definition_id, request.record_id).await?;
     let lifecycle = crate::table_definition::lifecycle_policy::load_table_lifecycle_policy(
         &mut **tx,
         resolved.table_definition_id,
@@ -336,7 +330,7 @@ async fn delete_table_data_attempt_with_transaction(
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
-        if let Some(audit) = audit && matches!(purpose, DeletePurpose::Ordinary) {
+        if let Some(audit) = audit {
             audit.finish(tx, request.record_id, source_row_revision, crate::capabilities::RowMutation::Delete).await?;
         }
         record_row_audit_event(

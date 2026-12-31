@@ -3749,4 +3749,3 @@ server-protection-stale = This code no longer matches the record. Review it agai
 server-protection-refused = The record is protected. This change is not allowed.
 server-protection-period = { $start } to { $end }
 server-protection-busy = { $name } is editing this record until { $time }.
-server-protection-source-delete = Delete this row through its source record.

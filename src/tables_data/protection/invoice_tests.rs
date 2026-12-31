@@ -268,7 +268,8 @@ async fn followed_invoice_line_requires_the_source_for_deletion_only(pool: sqlx:
         profile_name: YEAR.into(), table_name: "einvoice_lines".into(), record_id: line,
         expected_revision: opened.row_revision,
     };
-    assert!(case.tables().delete_table_data(case.asks(case.actor, request)).await.is_err());
+    let refusal = case.tables().delete_table_data(case.asks(case.actor, request)).await.unwrap_err();
+    assert_eq!(key(&refusal), "server-row-lock-source");
     let save = case.correction("orders", order.id, "Number", crate::catalog::shared::cell::Cell::Text("F-EDIT".into())).await;
     case.tables().put_table_data(case.asks(case.actor, save)).await.unwrap();
 }

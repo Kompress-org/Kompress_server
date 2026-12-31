@@ -3749,4 +3749,3 @@ server-protection-stale = Ez a kód már nem érvényes a bejegyzéshez. Ellenő
 server-protection-refused = A bejegyzés védett. Ez a módosítás nem engedélyezett.
 server-protection-period = { $start } és { $end } között
 server-protection-busy = A bejegyzést { $name } szerkeszti eddig az időpontig: { $time }.
-server-protection-source-delete = Ezt a sort a forrásbejegyzésben törölje.

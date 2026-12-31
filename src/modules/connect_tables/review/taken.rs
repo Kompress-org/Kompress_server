@@ -560,13 +560,18 @@ pub(in crate::modules::connect_tables) async fn lock_inputs(
     Ok(found)
 }
 
-// A main row can be entirely hand-editable and have no column lock.
-async fn guard_review(db: &mut PgConnection, connection: i64, def: &api::Connection, table: i64, row: i64) -> Result<()> {
+// A row can be entirely hand-editable, or a person can have switched its lock off. It still
+// comes and goes with its source, which could not be saved without it.
+async fn guard_made(db: &mut PgConnection, connection: i64, def: &api::Connection, table: i64, row: i64) -> Result<()> {
+    let created = def.groups.iter().flat_map(|group| &group.targets)
+        .filter(|t| t.can_create && t.table.as_ref().is_some_and(|t| t.id == table))
+        .map(|t| serde_json::json!([[t.key, row]])).collect::<Vec<_>>();
     let owner: Option<i64> = sqlx::query_scalar(
         "SELECT source_id FROM table_connection_reviews
-         WHERE connection_id = $1 AND target_table = $2 AND target_id = $3",
+         WHERE connection_id = $1
+           AND ((target_table = $2 AND target_id = $3) OR taken -> 'created' @> ANY($4::jsonb[])) LIMIT 1",
     )
-    .bind(connection).bind(table).bind(row)
+    .bind(connection).bind(table).bind(row).bind(created)
     .fetch_optional(db).await.map_err(database)?;
     if let Some(owner) = owner
         && !FOLLOWING.try_with(|path| path.get(&connection).is_some_and(|now| now.source == owner)).unwrap_or(false)
@@ -648,7 +653,7 @@ async fn guard_added(
                 .find(|t| t.key == root.main)
                 .ok_or_else(invalid)?;
             let id = need(&main.table)?.id;
-            guard_review(db, connection, def, id, parent).await?;
+            guard_made(db, connection, def, id, parent).await?;
         }
     }
     Ok(())
@@ -872,7 +877,7 @@ pub(in crate::modules::connect_tables) fn record_event(
             };
             if sources.is_empty() && !uses {
                 if deleting.is_some() {
-                    guard_review(tx, connection, &def, table, row).await?;
+                    guard_made(tx, connection, &def, table, row).await?;
                 } else if matches!(origin, SaveOrigin::Direct) {
                     guard_added(tx, connection, &def, table, row, *previous).await?;
                 }

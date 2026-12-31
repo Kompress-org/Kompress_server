@@ -169,7 +169,7 @@ impl Plan {
                 sqlx::query("RELEASE SAVEPOINT shared_row")
                     .execute(batch.connection()).await.map_err(crate::error::database)?;
             } else {
-                remove(batch, table, record_id, profile, actor, DeletePurpose::Connected).await?;
+                remove(batch, table, record_id, profile, actor, DeletePurpose::Ordinary).await?;
             }
         }
         if let Some(mut taken) = self.taken {
@@ -272,7 +272,7 @@ async fn remove_untracked(
         }
         for key in ready {
             let (table, _) = pending.remove(&key).ok_or_else(invalid)?;
-            remove(batch, table, key.1, profile, actor, DeletePurpose::Connected).await?;
+            remove(batch, table, key.1, profile, actor, DeletePurpose::Ordinary).await?;
         }
     }
     Ok(())
