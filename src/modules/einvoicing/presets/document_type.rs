@@ -84,7 +84,3 @@ impl DocumentType {
         }
     }
 }
-
-#[cfg(test)]
-pub(in crate::modules::einvoicing) const SELF_BILLING_NOTE: &str =
-    "vyhotovenie faktúry odberateľom";

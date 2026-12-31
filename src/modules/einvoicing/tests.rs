@@ -659,6 +659,12 @@ pub(super) mod database {
           <cbc:ID>VAT</cbc:ID>
         </cac:TaxScheme>
       </cac:PartyTaxScheme>
+      <cac:PartyTaxScheme>
+        <cbc:CompanyID>2020123456</cbc:CompanyID>
+        <cac:TaxScheme>
+          <cbc:ID>TAX</cbc:ID>
+        </cac:TaxScheme>
+      </cac:PartyTaxScheme>
       <cac:PartyLegalEntity>
         <cbc:RegistrationName>Dodávateľ s.r.o.</cbc:RegistrationName>
         <cbc:CompanyID schemeID="0158">12345678</cbc:CompanyID>

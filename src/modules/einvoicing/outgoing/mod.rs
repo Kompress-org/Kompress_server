@@ -243,7 +243,7 @@ async fn review(
         Err(error) if requested.is_some() => return Err(error),
         Err(error) => Err(error),
     };
-    let mut data = data.with_layouts(
+    let data = data.with_layouts(
         tx, role, table, record, mapping.as_ref().ok().map(|plan| &plan.template), print.as_ref().ok(),
     ).await?;
     let tables = data.tables.keys().copied().collect::<BTreeSet<_>>();
@@ -272,7 +272,7 @@ async fn review(
             invoice.issue_date = header("IssueDate");
             // A linked correction still depends on an issued original even
             // when a malformed XML value leaves only the PDF or the data.
-            let rendered = match snapshot::tree(&mut data, table, record, &plan.template) {
+            let rendered = match snapshot::tree(&data, table, record, &plan.template) {
                 Err(error) => Err(error),
                 Ok((root, originals)) => {
                     for (original_table, original) in originals {

@@ -166,11 +166,14 @@ fn from_xml(xml: &str) -> Value {
         let legal = party.one(CAC, "PartyLegalEntity").unwrap();
         let contact = party.one(CAC, "Contact").unwrap();
         let address = party.one(CAC, "PostalAddress").unwrap();
+        let tax = |scheme: &str| party.children(CAC, "PartyTaxScheme")
+            .find(|tax| tax.one(CAC, "TaxScheme").unwrap().value("ID").unwrap() == scheme)
+            .map(|tax| tax.value("CompanyID").unwrap());
         for (field, value) in [
             ("electronic address", endpoint.text().unwrap()),
             ("electronic address scheme", attribute(endpoint, "schemeID")),
             ("registration id", legal.value("CompanyID").unwrap()),
-            ("vat id", party.one(CAC, "PartyTaxScheme").unwrap().value("CompanyID").unwrap()),
+            ("vat id", tax("VAT").unwrap()),
             ("name", legal.value("RegistrationName").unwrap()),
             ("street", address.value("StreetName").unwrap()),
             ("postal code", address.value("PostalZone").unwrap()),
@@ -184,6 +187,10 @@ fn from_xml(xml: &str) -> Value {
         }
         if role == "Seller" {
             header["Seller legal information"] = legal.value("CompanyLegalForm").unwrap().into();
+            header["Seller tax id"] = tax("TAX").unwrap().into();
+        } else {
+            // The XML has no element for the DIČ of the buyer.
+            assert!(tax("TAX").is_none());
         }
     }
     let accounts = root.children(CAC, "PaymentMeans").map(|payment| {

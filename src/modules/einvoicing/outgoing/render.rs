@@ -105,7 +105,7 @@ async fn derived_xml(
     profile: &str,
     table: i64,
     record: i64,
-    data: &mut Snapshot,
+    data: &Snapshot,
 ) -> Result<String, Status> {
     let schema = service::require_enabled(tx, profile).await?;
     let channel = storage::setup(tx, schema).await?;
@@ -129,9 +129,9 @@ pub(in crate::modules::einvoicing) async fn render_missing(
 ) -> Result<Option<frozen::Printable>, Status> {
     let table = snapshot["table"].as_i64().ok_or_else(missing)?;
     let record = snapshot["record"].as_i64().ok_or_else(missing)?;
-    let mut data: Snapshot = serde_json::from_value(snapshot["data"].clone()).map_err(crate::error::data_loss)?;
+    let data: Snapshot = serde_json::from_value(snapshot["data"].clone()).map_err(crate::error::data_loss)?;
     if files.xml.is_empty() {
-        match derived_xml(tx, profile, table, record, &mut data).await {
+        match derived_xml(tx, profile, table, record, &data).await {
             Ok(xml) => {
                 files.xml = xml;
                 files.derived_xml = true;

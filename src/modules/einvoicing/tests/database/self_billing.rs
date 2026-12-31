@@ -30,7 +30,8 @@ async fn self_billed_documents_cannot_be_submitted_on_a_supplier_channel(pool: s
         assert!(routing::Metadata::of(&parse(&untyped).unwrap(), jiff::Timestamp::now()).is_err());
         type_over(&db, "einvoices", record, &[("Type code", code)]).await;
         let xml = xml::export(&db, PROFILE, &template, record).await.unwrap();
-        assert!(xml.contains(presets::SELF_BILLING_NOTE));
+        // The wording the law asks for is up to the person who writes the invoice.
+        assert!(!xml.contains("<cbc:Note>"));
         let document = parse(&xml).unwrap();
         let checked = buyer.check(&document);
         assert!(checked.can_send(), "{:?}", checked.issues);

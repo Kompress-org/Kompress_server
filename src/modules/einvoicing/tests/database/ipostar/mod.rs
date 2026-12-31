@@ -602,6 +602,8 @@ async fn blueprint_chairs_xml(pool: sqlx::PgPool) {
     assert_eq!(xml.matches("<cac:PaymentMeans>").count(), 1);
     assert_eq!(xml.matches(r#"<cbc:CompanyID schemeID="0158">12345679</cbc:CompanyID>"#).count(), 2);
     assert_eq!(xml.matches("<cbc:CompanyID>SK1234567890</cbc:CompanyID>").count(), 2);
+    // Both parties have the same DIČ, but only the seller has an element for it.
+    assert_eq!(xml.matches("<cbc:CompanyID>1234567890</cbc:CompanyID>").count(), 1);
     save_xml(&xml);
     assert!(
         service::list_deliveries(&db, PROFILE, CHANNEL, record)

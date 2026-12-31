@@ -23,6 +23,10 @@ An open invoice always shows the seller and buyer from the address book.
 Correct them there. Once the invoice is locked or issued, it keeps the
 details it had.
 
+**Seller tax id** and **Buyer tax id** show the **DIC** of both parties. The XML
+carries the seller's DIČ beside the VAT number (BT-32). The buyer's DIČ has no
+field of its own there and is only for your printed templates.
+
 ## Price an item or service
 
 Add a row to `einvoice_lines`. Pick **Invoice** and the **VAT row** for
@@ -81,7 +85,9 @@ to `einvoice_references` with **Purpose** set to `advance`.
   project identifier as **Document ID** and **Document type code** `50`.
 - Enter **Payment terms** as text. For a bank transfer, use **Payment means**
   `30`, **IBAN**, and optionally **Account name**, **Payment provider ID**
-  and **Payment ID**. Use `einvoice_accounts` for every account.
+  and **Payment ID**. **Account name** is the holder of the account. **Bank
+  name** is only for your printed templates, the XML has no field for it.
+  Use `einvoice_accounts` for every account.
   Give each row its own payment means and account. A credit note can have
   optional refund instructions and a due date.
 - For a card, select the appropriate payment means and enter **Card network
