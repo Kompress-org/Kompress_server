@@ -19,7 +19,7 @@ pub(crate) async fn lock_owned_children(
     table_id: i64,
     row_ids: &[i64],
 ) -> Result<Vec<(i64, Vec<i64>)>, Status> {
-    children(tx, schema_id, table_id, row_ids, false).await
+    children(tx, schema_id, table_id, row_ids, false, " FOR UPDATE").await
 }
 
 /// No whole lock is stored on the row, not even one that is switched off for a while.
@@ -33,6 +33,7 @@ pub(in crate::tables_data) async fn children(
     table_id: i64,
     row_ids: &[i64],
     open_only: bool,
+    lock: &str,
 ) -> Result<Vec<(i64, Vec<i64>)>, Status> {
     let mut groups = Vec::new();
     for (child_id, _, column) in super::owned_child_links(tx, table_id, schema_id).await? {

@@ -1,10 +1,7 @@
 use super::*;
-use crate::{
-    catalog::shared::read_plan_cache,
-    tables_data::{
-        audit_events::{RowAuditEventKind, RowAuditEventSpec, record_row_audit_event},
-        record_status, write_transaction,
-    },
+use crate::tables_data::{
+    audit_events::{RowAuditEventKind, RowAuditEventSpec, record_row_audit_event},
+    record_status,
 };
 use common::proto::kompress::tables_data::{
     GetTableDataRequest, RecordStatus, RecordUnlock, RelockRecordRequest, RelockRecordResponse,
@@ -20,28 +17,47 @@ pub(super) struct Unlock {
     table_definition_id: i64,
     row_id: i64,
     pub unlocked_by: Uuid,
-    pub username: String,
-    pub locks_at: jiff_sqlx::Timestamp,
+    username: String,
+    locks_at: jiff_sqlx::Timestamp,
 }
 
 impl Unlock {
     pub(super) fn root(&self) -> Key {
         (self.table_definition_id, self.row_id)
     }
+
+    /// The desktop shows `until` in local time.
+    pub(super) fn busy(&self) -> Status {
+        crate::i18n::status_args(Code::FailedPrecondition, "server-protection-busy", &[
+            ("name", self.username.clone()), ("until", self.locks_at.to_jiff().to_string()),
+        ])
+    }
 }
 
-pub(super) async fn active(db: &mut PgConnection, schema: i64) -> Result<Vec<Unlock>, Status> {
+async fn active(db: &mut PgConnection) -> Result<Vec<Unlock>, Status> {
     sqlx::query_as(
         "SELECT r.id, r.table_definition_id, r.row_id, r.unlocked_by, u.username, r.locks_at
-         FROM record_unlocks r JOIN users u ON u.id = r.unlocked_by WHERE r.schema_id = $1",
+         FROM record_unlocks r JOIN users u ON u.id = r.unlocked_by ORDER BY r.id",
     )
-    .bind(schema)
     .fetch_all(db)
     .await
     .map_err(internal)
 }
 
-pub(in crate::tables_data) async fn ancestors(db: &mut PgConnection, mut key: Key) -> Result<Vec<Key>, Status> {
+/// The records people have unlocked. An import looks once for all its rows.
+#[derive(Default)]
+pub(in crate::tables_data) struct Unlocks(Option<Vec<Unlock>>);
+
+impl Unlocks {
+    pub(super) async fn load(&mut self, db: &mut PgConnection) -> Result<&[Unlock], Status> {
+        if self.0.is_none() {
+            self.0 = Some(active(db).await?);
+        }
+        Ok(self.0.as_deref().unwrap_or_default())
+    }
+}
+
+pub(super) async fn ancestors(db: &mut PgConnection, mut key: Key) -> Result<Vec<Key>, Status> {
     let mut keys = Vec::new();
     loop {
         let (table, id) = key;
@@ -76,12 +92,7 @@ pub(super) async fn status(
     actor: Uuid,
     chain: &[Key],
 ) -> Result<Option<RecordUnlock>, Status> {
-    let source = table_source::load(&mut *db, chain[0].0).await?;
-    let Some(open) = active(db, source.schema_id)
-        .await?
-        .into_iter()
-        .find(|r| chain.contains(&r.root()))
-    else {
+    let Some(open) = active(db).await?.into_iter().find(|r| chain.contains(&r.root())) else {
         return Ok(None);
     };
     let (table, id) = open.root();
@@ -100,38 +111,16 @@ pub(super) async fn status(
 }
 
 impl Review {
-    pub(super) fn root(&self) -> Option<Key> {
-        if self.reasons.iter().any(|r| {
+    /// The topmost owner a person can unlock. Only a lock on the record itself, or on
+    /// what owns it, can still close it afterwards.
+    fn root(&self) -> Option<Key> {
+        let closed = self.reasons.iter().any(|r| {
             r.lock.lock_level != RowLockLevel::Columns && r.owner.policy().1 != Outcome::Unlock
-        }) {
-            return None;
-        }
-        self.highest.filter(|_| self.reasons.iter().any(|r| r.owner.policy().1 == Outcome::Unlock))
+        });
+        self.highest.filter(|_| {
+            !closed && self.reasons.iter().any(|r| r.owner.policy().1 == Outcome::Unlock)
+        })
     }
-}
-
-async fn tree(
-    tx: &mut Transaction<'_, Postgres>,
-    schema: i64,
-    root: Key,
-) -> Result<BTreeSet<Key>, Status> {
-    let sales: bool = sqlx::query_scalar("SELECT to_regclass('sales_line_rules') IS NOT NULL")
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(internal)?;
-    let mut seen = BTreeSet::new();
-    let mut pending = vec![(root.0, vec![root.1])];
-    while let Some((table, mut rows)) = pending.pop() {
-        rows.retain(|&id| seen.insert((table, id)));
-        if rows.is_empty() {
-            continue;
-        }
-        pending.extend(row_locks::lock_owned_children(tx, schema, table, &rows).await?);
-        if sales {
-            pending.extend(crate::modules::sales::lines(tx, schema, table, &rows).await?);
-        }
-    }
-    Ok(seen)
 }
 
 async fn attach(db: &mut PgConnection, id: i64, locks: &[i64]) -> Result<(), Status> {
@@ -152,12 +141,8 @@ async fn attach(db: &mut PgConnection, id: i64, locks: &[i64]) -> Result<(), Sta
     Ok(())
 }
 
-pub(crate) async fn join_unlocks(
-    db: &mut PgConnection,
-    schema: i64,
-    locks: &mut [RowLockRecord],
-) -> Result<(), Status> {
-    let open = active(db, schema).await?;
+pub(crate) async fn join_unlocks(db: &mut PgConnection, locks: &mut [RowLockRecord]) -> Result<(), Status> {
+    let open = active(db).await?;
     if open.is_empty() {
         return Ok(());
     }
@@ -221,73 +206,101 @@ async fn event(
     Ok(())
 }
 
+/// Other windows read the state of a lock again, although no value changed.
+async fn announce(db: &mut PgConnection, table: i64, rows: &[i64]) -> Result<(), Status> {
+    sqlx::query("SELECT public.notify_record_change($1, id) FROM unnest($2::bigint[]) id")
+        .bind(table)
+        .bind(rows)
+        .execute(db)
+        .await
+        .map_err(internal)?;
+    Ok(())
+}
+
 pub(super) struct Tree {
     root: Key,
     schema: i64,
-    groups: BTreeMap<i64, Vec<i64>>,
-    ids: Vec<i64>,
-    reasons: Vec<Value>,
+    /// Every row of the record.
+    rows: BTreeSet<Key>,
+    /// The rows that open. A line with a lock that stays keeps all its locks, and its lines too.
+    open: BTreeMap<i64, Vec<i64>>,
+    locks: Vec<(RowLockRecord, Owner)>,
 }
 
-// The same code must still cover every lock about to be switched off, including siblings.
-pub(super) async fn prepare(
+/// The code covers every lock of the record, also one on a line nobody looked at.
+async fn walk(
     tx: &mut Transaction<'_, Postgres>,
-    review: &mut Review,
-) -> Result<Option<Tree>, Status> {
-    let Some(root) = review.root() else { return Ok(None) };
+    root: Key,
+    lock_rows: bool,
+    fingerprint: &mut Vec<u8>,
+) -> Result<Tree, Status> {
     let schema = table_source::load(&mut **tx, root.0).await?.schema_id;
-    let keys = tree(tx, schema, root).await?;
-    if active(tx, schema)
-        .await?
-        .iter()
-        .any(|u| keys.contains(&u.root()) || review.rows.contains(&u.root()))
-    {
-        return Ok(None);
-    }
-    let mut groups = BTreeMap::<i64, Vec<i64>>::new();
-    for &(table, row) in &keys {
-        groups.entry(table).or_default().push(row);
-    }
-    let mut reasons = Vec::new();
-    let mut ids = Vec::new();
-    for (&table, rows) in &groups {
-        for lock in row_locks::locks_for_rows(tx, schema, table, rows).await? {
+    let sales = sales_installed(tx).await?;
+    let mut tree = Tree { root, schema, rows: BTreeSet::new(), open: BTreeMap::new(), locks: Vec::new() };
+    let mut pending = vec![(root.0, vec![root.1], true)];
+    while let Some((table, mut rows, opens)) = pending.pop() {
+        rows.retain(|&id| tree.rows.insert((table, id)));
+        if rows.is_empty() {
+            continue;
+        }
+        let mut closed = BTreeSet::new();
+        for lock in row_locks::locks_for_rows(tx, schema, table, &rows).await? {
             let owner = Owner::parse(tx, &lock).await?;
             let (cause, outcome) = owner.policy();
-            serde_json::to_writer(&mut review.fingerprint, &(
+            serde_json::to_writer(&mut *fingerprint, &(
                 table, lock.row_id, lock.id, lock.locked_at.to_string(), &lock.locked_columns,
                 cause as i32, outcome as i32, owner.source(),
             )).map_err(internal)?;
-            if outcome != Outcome::Unlock {
-                if lock.lock_level != RowLockLevel::Columns {
-                    return Ok(None);
-                }
+            if outcome == Outcome::Unlock {
+                tree.locks.push((lock, owner));
+            } else if lock.lock_level != RowLockLevel::Columns {
+                closed.insert(lock.row_id);
+            }
+        }
+        let (open, shut): (Vec<i64>, Vec<i64>) = rows.into_iter().partition(|id| opens && !closed.contains(id));
+        for (rows, opens) in [(shut, false), (open, true)] {
+            if rows.is_empty() {
                 continue;
             }
-            if owner.source().is_some_and(|key| keys.contains(&key)) {
-                continue;
+            let clause = if lock_rows { " FOR UPDATE" } else { "" };
+            let mut children =
+                row_locks::lookup::children(tx, schema, table, &rows, false, clause).await?;
+            if sales {
+                children.extend(crate::modules::sales::lines(tx, schema, table, &rows).await?);
             }
-            ids.push(lock.id);
-            let mut reason = json!({"cause":cause.as_str_name()});
-            if let Some((id, row)) = owner.source() {
-                let source = table_source::load(&mut **tx, id).await?;
-                reason["source"] = json!({"table_definition_id":id,"profile_name":source.schema,"table_name":source.relation,"id":row});
+            pending.extend(children.into_iter().map(|(table, rows)| (table, rows, opens)));
+            if opens {
+                tree.open.entry(table).or_default().extend(rows);
             }
-            reasons.push(reason);
         }
     }
-    if ids.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(Tree { root, schema, groups, ids, reasons }))
+    let Tree { rows, open, locks, .. } = &mut tree;
+    locks.retain(|(lock, owner)| {
+        open.get(&lock.table_definition_id).is_some_and(|ids| ids.contains(&lock.row_id))
+            // A row filled from its own order is a relation inside the record.
+            && !owner.source().is_some_and(|key| rows.contains(&key))
+    });
+    Ok(tree)
 }
 
-async fn open_tree(
+pub(super) async fn prepare(
     tx: &mut Transaction<'_, Postgres>,
-    tree: Tree,
-    actor: Uuid,
-) -> Result<(), Status> {
-    let Tree { root, schema, groups, ids, reasons } = tree;
+    review: &mut Review,
+    lock_rows: bool,
+) -> Result<Option<Tree>, Status> {
+    let Some(root) = review.root() else { return Ok(None) };
+    let tree = walk(tx, root, lock_rows, &mut review.fingerprint).await?;
+    // Two unlocks never overlap. Somebody can have opened just one line before the order was locked.
+    if let Some(other) = active(tx).await?.iter()
+        .find(|u| tree.rows.contains(&u.root()) || review.rows.contains(&u.root()))
+    {
+        return Err(other.busy());
+    }
+    Ok(Some(tree).filter(|tree| !tree.locks.is_empty()))
+}
+
+async fn open_tree(tx: &mut Transaction<'_, Postgres>, tree: Tree, actor: Uuid) -> Result<(), Status> {
+    let Tree { root, schema, open, locks, .. } = tree;
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO record_unlocks (schema_id, table_definition_id, row_id, unlocked_by)
          VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING RETURNING id",
@@ -300,26 +313,27 @@ async fn open_tree(
     .await
     .map_err(internal)?
     .ok_or_else(stale)?;
-    attach(tx, id, &ids).await?;
-    for (table, rows) in groups {
+    attach(tx, id, &locks.iter().map(|(lock, _)| lock.id).collect::<Vec<_>>()).await?;
+    for (&table, rows) in &open {
         let source = table_source::load(&mut **tx, table).await?;
-        row_locks::mirror_locks(tx, &source, schema, table, &rows).await?;
+        row_locks::sync_freeze_states(tx, &source, schema, table, rows).await?;
+        let_go(tx, &source, table, rows, &open).await?;
+        announce(tx, table, rows).await?;
     }
-    event(
-        tx,
-        root,
-        RowAuditEventKind::RecordUnlocked,
-        Some(actor),
-        json!({"reasons":reasons}),
-    )
-    .await
+    let mut reasons = Vec::new();
+    for (_, owner) in locks {
+        let mut reason = json!({"cause": owner.policy().0.as_str_name()});
+        if let Some((id, row)) = owner.source() {
+            let source = table_source::load(&mut **tx, id).await?;
+            reason["source"] = json!({"table_definition_id":id,"profile_name":source.schema,"table_name":source.relation,"id":row});
+        }
+        reasons.push(reason);
+    }
+    event(tx, root, RowAuditEventKind::RecordUnlocked, Some(actor), json!({"reasons":reasons})).await
 }
 
-async fn close(
-    tx: &mut Transaction<'_, Postgres>,
-    id: i64,
-    actor: Option<Uuid>,
-) -> Result<(), Status> {
+async fn close(tx: &mut Transaction<'_, Postgres>, id: i64, actor: Option<Uuid>) -> Result<(), Status> {
+    // Waits for a save which has already started.
     let row: Option<(i64, i64, i64)> = sqlx::query_as(
         "SELECT schema_id, table_definition_id, row_id FROM record_unlocks WHERE id = $1 FOR UPDATE",
     ).bind(id).fetch_optional(&mut **tx).await.map_err(internal)?;
@@ -366,7 +380,7 @@ pub(in crate::tables_data) async fn unlock(
             rbac::authorize_catalogue_on(&mut tx, &role, table, action).await?;
         }
         let mut review = Review::load(&mut tx, &role, (table, record.id), true).await?;
-        let tree = prepare(&mut tx, &mut review).await?.ok_or_else(stale)?;
+        let tree = prepare(&mut tx, &mut review, true).await?.ok_or_else(stale)?;
         review.verify(actor, &record.profile_name, &confirmation)?;
         if input.expected_revision != review.revision {
             return Err(stale());

@@ -1660,7 +1660,7 @@ async fn apply_to_tree(
             TreeAction::Reopen => {}
         }
         if table.storage.is_none() {
-            pending.extend(lookup::children(tx, source.schema_id, id, &rows, reopen).await?);
+            pending.extend(lookup::children(tx, source.schema_id, id, &rows, reopen, " FOR UPDATE").await?);
         }
         reached.push((id, rows));
     }

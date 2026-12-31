@@ -105,9 +105,7 @@ impl Save {
         let mut writer = None;
         for open in active.into_iter().filter(|open| keys.contains(&open.root())) {
             if Some(open.unlocked_by) != actor {
-                return Err(crate::i18n::status_args(Code::FailedPrecondition, "server-protection-busy", &[
-                    ("name", open.username), ("time", open.locks_at.to_jiff().to_string()),
-                ]));
+                return Err(open.busy());
             }
             // Relocking waits for a save which has already started.
             sqlx::query("SELECT id FROM record_unlocks WHERE id = $1 FOR SHARE")

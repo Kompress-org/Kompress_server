@@ -130,6 +130,15 @@ async fn holds(f: &Fixture) -> serde_json::Value {
         .fetch_one(&f.pool).await.unwrap()
 }
 
+/// The desktop turns `until` into local time.
+fn assert_busy(status: &Status) {
+    assert_eq!(status.metadata().get("kompress-message-key").unwrap(), "server-protection-busy");
+    let args = status.metadata().get_bin("kompress-message-args-bin").unwrap().to_bytes().unwrap();
+    let args: std::collections::BTreeMap<String, String> = serde_json::from_slice(&args).unwrap();
+    assert_eq!(args["name"], "editor");
+    assert!(args["until"].parse::<jiff::Timestamp>().unwrap() > jiff::Timestamp::now());
+}
+
 fn stale(status: Status) {
     assert_eq!(
         status
@@ -683,7 +692,7 @@ async fn only_the_unlocker_can_change_add_or_delete_but_an_editor_can_relock(poo
         api.post_table_data(request(other, add)).await.unwrap_err(),
         api.delete_table_data(request(other, delete)).await.unwrap_err(),
     ] {
-        assert!(refusal.message().contains("editor"));
+        assert_busy(&refusal);
     }
     relock(&api, other, "line", line).await;
     assert_eq!(f.read("invoice", order, "total").await, "1.00");
@@ -813,6 +822,29 @@ async fn orders(f: &Fixture) -> [i64; 3] {
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
+async fn a_line_that_stays_closed_does_not_block_its_order(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    let [product, order, line] = orders(&f).await;
+    let add = || f.insert("line", vec![("orders", link(order)), ("product", link(product)), ("quantity", int(1))]);
+    let (posted, retired) = (add().await, add().await);
+    let (api, actor) = user(&f).await;
+    lock(&f, "line", posted, "accounting", "period:8", None).await;
+    row_lifecycle::retire_row(
+        &f.pool, PROFILE, "line", retired, f.revision("line", retired).await, Some(actor), "", &f.indexer,
+    ).await.unwrap();
+    lock(&f, "orders", order, "manual", "freeze", None).await;
+    assert!(review(&f, &api, actor, "orders", order).await.confirmation.is_some());
+    unlock(&f, &api, actor, "orders", order).await;
+    for (id, open) in [(line, true), (posted, false), (retired, false)] {
+        let save = edit(&f, "line", id, vec![("quantity", int(2))]).await;
+        assert_eq!(api.put_table_data(request(actor, save)).await.is_ok(), open);
+    }
+    // The record itself has to be open.
+    assert!(review(&f, &api, actor, "line", posted).await.confirmation.is_none());
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn only_the_database_state_ends_an_unlock(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
     let [_, order, _] = orders(&f).await;
@@ -832,6 +864,25 @@ async fn only_the_database_state_ends_an_unlock(pool: sqlx::PgPool) {
     let wait = crate::tables_data::protection::expire(&f.pool).await.unwrap();
     assert!(wait <= std::time::Duration::from_secs(30 * 60));
     assert_eq!(unlocks(&f).await, 1);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_line_somebody_opened_explains_why_its_order_cannot_be_unlocked(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    let [_, order, line] = orders(&f).await;
+    let (api, actor) = user(&f).await;
+    let other: Uuid = sqlx::query_scalar("INSERT INTO users (username, role, phone_country) VALUES ('other', 'accountant', 'SK') RETURNING id")
+        .fetch_one(&f.pool).await.unwrap();
+    lock(&f, "line", line, "manual", "freeze", None).await;
+    unlock(&f, &api, actor, "line", line).await;
+    lock(&f, "orders", order, "manual", "freeze", None).await;
+    let refusal = api.review_record_protection(request(other, wire::RecordProtectionRequest {
+        record: Some(record("orders", order)), expected_revision: f.revision("orders", order).await,
+    })).await.unwrap_err();
+    assert_busy(&refusal);
+    relock(&api, actor, "line", line).await;
+    unlock(&f, &api, other, "orders", order).await;
 }
 
 #[sqlx::test(migrations = false)]

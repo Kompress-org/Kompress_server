@@ -14,10 +14,11 @@ use owner::Owner;
 pub(super) use owner::guard_removal;
 pub(crate) use owner::{Owner as LockOwner, issue_level};
 
-use super::row_locks::{self, RowLockLevel, RowLockRecord};
+use super::{row_locks::{self, RowLockLevel, RowLockRecord}, write_transaction};
 use crate::auth::rbac::{self, action};
 use crate::catalog::shared::{
     column_mapping::load_table_column_mappings_by_table,
+    read_plan_cache,
     row_data::ColumnNames,
     table_resolution::{require_data_scope, resolve_visible_table},
     table_source::{self, TableSource, quote},
@@ -32,7 +33,7 @@ use common::proto::kompress::tables_data::{
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, Postgres, Transaction};
 use std::collections::BTreeSet;
-use tonic::{Code, Status};
+use tonic::{Code, Request, Status};
 use uuid::Uuid;
 
 type Key = (i64, i64);
@@ -92,11 +93,7 @@ async fn parent(db: &mut PgConnection, table: i64) -> Result<Option<(i64, String
     if let Some(link) = row_locks::owner_link(db, table).await? {
         return Ok(Some(link));
     }
-    let installed: bool = sqlx::query_scalar("SELECT to_regclass('sales_line_rules') IS NOT NULL")
-        .fetch_one(&mut *db)
-        .await
-        .map_err(internal)?;
-    if !installed {
+    if !sales_installed(db).await? {
         return Ok(None);
     }
     sqlx::query_as(
@@ -359,6 +356,17 @@ pub(super) async fn status(
 
 pub(super) async fn review(
     db: &DatabaseContext,
+    request: Request<RecordProtectionRequest>,
+) -> Result<RecordProtection, Status> {
+    let actor = rbac::claims(&request)?.sub;
+    let role = rbac::role_of(db, &request).await?;
+    let _plans = read_plan_cache::read(db).await;
+    let request = request.into_inner();
+    write_transaction::retry(|| look(db, &role, actor, request.clone())).await
+}
+
+async fn look(
+    db: &DatabaseContext,
     role: &str,
     actor: Uuid,
     request: RecordProtectionRequest,
@@ -381,7 +389,7 @@ pub(super) async fn review(
     let confirmation = if review.invoice().is_some() {
         true
     } else {
-        state::prepare(&mut tx, &mut review).await?.is_some()
+        state::prepare(&mut tx, &mut review, false).await?.is_some()
     };
     let confirmation = confirmation
         .then(|| review.confirmation(actor, &record.profile_name, Uuid::new_v4()));
