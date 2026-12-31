@@ -904,7 +904,7 @@ pub(super) mod database {
             rbac::reload(db).await.unwrap();
         }
         crate::modules::einvoicing::outgoing::preview(db, rbac::SUPERADMIN, &api::PreviewOutgoingInvoiceRequest {
-            profile_name: profile.into(), record_id, template: None,
+            profile_name: profile.into(), record_id, ..Default::default()
         }).await
     }
 

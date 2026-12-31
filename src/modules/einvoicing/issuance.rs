@@ -116,6 +116,12 @@ pub(super) async fn exists(
     ).bind(schema).bind(table).bind(record).fetch_one(db).await.map_err(crate::error::database)
 }
 
+/// The manual issue of this invoice, which keeps its original files.
+pub(super) async fn of(db: &mut PgConnection, schema: i64, table: i64, record: i64) -> Result<Option<i64>, Status> {
+    sqlx::query_scalar("SELECT id FROM einvoicing_issues WHERE schema_id = $1 AND source_table_id = $2 AND record_id = $3")
+        .bind(schema).bind(table).bind(record).fetch_optional(db).await.map_err(crate::error::database)
+}
+
 pub(super) async fn store(
     tx: &mut Transaction<'_, Postgres>, schema: i64, table: i64, actor: Uuid, input: Issue<'_>,
 ) -> Result<api::IssuedInvoice, Status> {

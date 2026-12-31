@@ -8,7 +8,7 @@ use super::{postman::routing, presets::SELF_BILLING_PROCESS, printed, received::
 use crate::{auth::rbac, catalog::shared::table_source, db::DatabaseContext, modules::xml};
 use common::iso_money::{money_from_strings, money_to_proto};
 use common::proto::kompress::einvoicing as api;
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::{Code, Status};
 
 const PAGE: usize = 25;
@@ -38,7 +38,21 @@ pub(super) async fn page(db: &DatabaseContext, role: &str, request: &api::ListPr
     ))).bind(request.before_id).bind(schema).bind(table).bind(PAGE as i64 + 1)
         .fetch_all(&mut *tx).await.map_err(crate::error::database)?;
     let next_before_id = if ids.len() > PAGE { ids.truncate(PAGE); ids[PAGE - 1] } else { 0 };
-    let mut invoices = match read(&mut tx, role, schema, &channel, &ids, false).await {
+    let invoices = offered(&mut tx, role, schema, &channel, &ids).await?;
+    let may_act = printed::may_act(&mut tx, role, schema, &channel).await?;
+    tx.rollback().await.map_err(crate::error::internal)?;
+    Ok(api::ListPreparedInvoicesResponse {
+        invoices: invoices.into_values().rev().map(|header| header.invoice).collect(),
+        next_before_id,
+        may_issue: may_act,
+    })
+}
+
+/// The headers of these invoices with the templates each can be printed with.
+pub(super) async fn offered(
+    tx: &mut Transaction<'_, Postgres>, role: &str, schema: i64, channel: &storage::Channel, ids: &[i64],
+) -> Result<BTreeMap<i64, Header>, Status> {
+    let mut invoices = match read(tx, role, schema, channel, ids, false).await {
         Ok(invoices) => invoices,
         Err(error) if super::outgoing::unavailable(&error) => ids.iter().map(|&record_id| {
             (record_id, Header {
@@ -48,19 +62,13 @@ pub(super) async fn page(db: &DatabaseContext, role: &str, request: &api::ListPr
         }).collect(),
         Err(error) => return Err(error),
     };
-    let mut offers = printed::offers(&mut tx, role, table, &ids).await?;
+    let mut offers = printed::offers(tx, role, channel.table_id, ids).await?;
     for (id, header) in &mut invoices {
         let printed::Offer { source_profile, templates } = offers.remove(id).unwrap_or_default();
         header.invoice.source_profile = source_profile;
         header.invoice.templates = templates;
     }
-    let may_act = printed::may_act(&mut tx, role, schema, &channel).await?;
-    tx.rollback().await.map_err(crate::error::internal)?;
-    Ok(api::ListPreparedInvoicesResponse {
-        invoices: invoices.into_values().rev().map(|header| header.invoice).collect(),
-        next_before_id,
-        may_issue: may_act,
-    })
+    Ok(invoices)
 }
 
 pub(super) struct Header {

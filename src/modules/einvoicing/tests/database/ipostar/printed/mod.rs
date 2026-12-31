@@ -15,6 +15,8 @@ use common::proto::kompress::{
 };
 use tonic::{Code, Request, Status};
 
+#[path = "../../../../record_documents/tests.rs"]
+mod record_documents;
 mod warehouse;
 
 const YEAR: &str = "rok_2027";
@@ -305,6 +307,7 @@ impl Case {
             profile_name: PROFILE.into(),
             record_id,
             template: template.cloned(),
+            ..Default::default()
         };
         Ok(self
             .service

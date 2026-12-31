@@ -15,7 +15,7 @@ use sqlx::{Postgres, Transaction};
 use tonic::{Code, Status};
 use uuid::Uuid;
 
-use super::{LocalValidators, issuance, local_validation::LocalCheck, prepared, presets, printed, service, storage};
+use super::{LocalValidators, issuance, local_validation::LocalCheck, prepared, presets, printed, record_documents::standard, service, storage};
 use crate::auth::rbac::{self, action};
 use crate::capabilities::contracts::{RecordEvent, SealedBy};
 use crate::catalog::shared::table_source;
@@ -102,7 +102,7 @@ impl Review {
     }
 }
 
-async fn require_open(
+pub(super) async fn require_open(
     tx: &mut Transaction<'_, Postgres>,
     schema: i64,
     table: i64,
@@ -152,6 +152,67 @@ async fn origin(
     Ok(json!({"maker": row.maker, "table": parent, "record": id, "revision": revision}))
 }
 
+/// The mapped issue date of a row, also when its type or XML layout cannot be resolved.
+async fn mapped_issue_date(
+    tx: &mut Transaction<'_, Postgres>, table: i64, record: i64, data: &snapshot::Snapshot,
+) -> Result<Option<String>, Status> {
+    let Some(id) = storage::issue_date_column(tx, table).await? else { return Ok(None) };
+    let Some(field) = crate::catalog::repo::columns::by_id(&mut **tx, id).await? else { return Ok(None) };
+    Ok(data.tables.get(&table).and_then(|rows| rows.get(&record))
+        .and_then(|row| row.get(&field.physical_name)).cloned())
+}
+
+/// One document of an invoice in any state, read from its rows as they are now,
+/// with the date it is rendered for.
+pub(super) async fn document(
+    tx: &mut Transaction<'_, Postgres>,
+    role: &str,
+    profile: &str,
+    record: i64,
+    layout: &api::invoice_document_request::Layout,
+) -> Result<(Printable, String), Status> {
+    use api::invoice_document_request::Layout;
+
+    let schema = service::require_enabled(tx, profile).await?;
+    let channel = storage::setup(tx, schema).await?;
+    let table = channel.table_id;
+    rbac::authorize_catalogue_read_on(tx, role, table).await?;
+    let source = table_source::load(&mut **tx, table).await?;
+    if source.schema_id != schema || record <= 0 {
+        return Err(crate::i18n::status(Code::NotFound, "server-row-lock-row-missing"));
+    }
+    let data = snapshot::capture(tx, role, table, record).await?;
+    row_lifecycle::invoice_state(tx, &source, record).await?;
+    let mapping = match render::mapping(tx, schema, &channel, record, &data).await {
+        Ok(mapping) => Some(mapping),
+        // Only the standard documents read the XML.
+        Err(error) if unavailable(&error) && matches!(layout, Layout::Template(_)) => None,
+        Err(error) => return Err(error),
+    };
+    let plan = match layout {
+        Layout::Template(named) => {
+            let offer = printed::offers(tx, role, table, &[record]).await?.remove(&record).unwrap_or_default();
+            let choice = render::choose(&offer.templates, Some(named))?;
+            Some(render::template(tx, role, table, &choice).await?)
+        }
+        Layout::Standard(_) => None,
+    };
+    let mut data = data.with_layouts(
+        tx, role, table, record, mapping.as_ref().map(|mapping| &mapping.template), plan.as_ref(),
+    ).await?;
+    let date = mapped_issue_date(tx, table, record, &data).await?.unwrap_or_default();
+    let print = match (layout, plan, mapping) {
+        (Layout::Standard(layout), _, Some(mapping)) => {
+            let (root, _) = snapshot::tree(&mut data, table, record, &mapping.template)?;
+            let xml = xml::service::render_snapshot(&mapping.definition, &mapping.template, &root)?;
+            standard::printable(layout.document(), layout.language(), &xml::parse(&xml)?)?
+        }
+        (_, Some(plan), _) => plan.prepare(&data, record).map_err(crate::documents::status)?,
+        _ => return Err(internal("Invoice document without a layout")),
+    };
+    Ok((print, date))
+}
+
 #[derive(Clone, Copy)]
 enum Operation {
     Preview,
@@ -165,8 +226,13 @@ async fn review(
     profile: &str,
     record: i64,
     requested: Option<&api::InvoiceTemplate>,
+    language: api::DocumentLanguage,
     operation: Operation,
 ) -> Result<Review, Status> {
+    let standard_pdf = language != api::DocumentLanguage::Unspecified;
+    if standard_pdf && requested.is_some() {
+        return Err(crate::i18n::status(Code::InvalidArgument, "server-printed-template"));
+    }
     let schema = service::require_enabled(tx, profile).await?;
     let channel = storage::setup(tx, schema).await?;
     let table = channel.table_id;
@@ -192,6 +258,8 @@ async fn review(
     let mapping = render::mapping(tx, schema, &channel, record, &data).await;
     let offer = printed::offers(tx, role, table, &[record]).await?.remove(&record).unwrap_or_default();
     let print = match render::choose(&offer.templates, requested) {
+        // The standard invoice follows below, from the XML of the same review.
+        _ if standard_pdf => Err(crate::i18n::status(Code::FailedPrecondition, "server-outgoing-no-template")),
         Ok(choice) => {
             let plan = render::template(tx, role, table, &choice).await;
             preview.template = Some(choice);
@@ -206,6 +274,7 @@ async fn review(
     let tables = data.tables.keys().copied().collect::<BTreeSet<_>>();
     let mut invoice = api::PreparedInvoice { record_id: record, unreadable: true, ..Default::default() };
     let mut billing = false;
+    let mut standard = None;
     let mut definition = Value::Null;
     let mut name = channel.mapping.clone();
     match mapping {
@@ -213,12 +282,8 @@ async fn review(
             preview.xml_unavailable = error.message().into();
             // The chosen date can still be known when the type or layout
             // cannot be resolved. Read the mapped value from this review.
-            if let Some(id) = storage::issue_date_column(tx, table).await?
-                && let Some(field) = crate::catalog::repo::columns::by_id(&mut **tx, id).await?
-                && let Some(row) = data.tables.get(&table).and_then(|rows| rows.get(&record))
-                && let Some(date) = row.get(&field.physical_name)
-            {
-                invoice.issue_date.clone_from(date);
+            if let Some(date) = mapped_issue_date(tx, table, record, &data).await? {
+                invoice.issue_date = date;
             }
         }
         Err(error) => return Err(error),
@@ -258,6 +323,9 @@ async fn review(
                 Ok((text, document)) => {
                     invoice = prepared::summary(record, &document);
                     billing = presets::is_peppol_billing(&document);
+                    if standard_pdf {
+                        standard = Some(standard::printable(api::StandardDocument::Invoice, language, &document)?);
+                    }
                     preview.xml = text;
                     let check = plan.format.check(&document);
                     preview.requires_validation_override = !check.can_send();
@@ -275,6 +343,13 @@ async fn review(
         plan.prepare(&data, record).map_err(crate::documents::status)
     }) {
         Ok(print) => Some(print),
+        Err(_) if standard_pdf => {
+            bindings = json!({"standard": api::StandardDocument::Invoice.as_str_name(), "language": language.as_str_name()});
+            if standard.is_none() {
+                preview.pdf_unavailable.clone_from(&preview.xml_unavailable);
+            }
+            standard
+        }
         Err(error) if unavailable(&error) => {
             preview.pdf_unavailable = error.message().into();
             None
@@ -303,7 +378,7 @@ async fn read(
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx).await.map_err(database)?;
     let mut seen = review(&mut tx, role, &request.profile_name, request.record_id,
-        request.template.as_ref(), operation).await?;
+        request.template.as_ref(), request.standard_language(), operation).await?;
     tx.rollback().await.map_err(database)?;
     let local = if seen.billing {
         LocalValidators::load(db).await.check(&seen.preview.xml).await
@@ -332,6 +407,7 @@ pub(super) async fn issue(
         profile_name: request.profile_name.clone(),
         record_id: request.record_id,
         template: request.template.clone(),
+        standard_language: request.standard_language,
     }, Operation::Confirm).await?;
     if !seen.preview.can_issue {
         return Err(crate::i18n::status(Code::FailedPrecondition, "server-invoice-original-required"));
@@ -344,7 +420,7 @@ pub(super) async fn issue(
     write_transaction::retry(|| async {
         let mut tx = write_transaction::begin(db).await?;
         let mut current = review(&mut tx, role, &request.profile_name, request.record_id,
-            request.template.as_ref(), Operation::Issue).await?;
+            request.template.as_ref(), request.standard_language(), Operation::Issue).await?;
         // Repeat authorization and capture under lock. Only the exact
         // reviewed inputs can reuse the PDF rendered before this transaction.
         current.apply_validation(&local);

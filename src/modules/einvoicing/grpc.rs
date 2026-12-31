@@ -1,9 +1,10 @@
+use common::proto::kompress::document_data::DocumentPdf;
 use common::proto::kompress::einvoicing::{einvoicing_server::Einvoicing, *};
 use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
-use super::{answers, archive, checklist, local_validation, postman, presets, printed, providers, received, received_list, service, storage};
+use super::{answers, archive, checklist, local_validation, postman, presets, printed, providers, received, received_list, record_documents, service, storage};
 use crate::auth::rbac::{self, action};
 use crate::db::DatabaseContext;
 use crate::modules::connect_tables::Person;
@@ -318,6 +319,22 @@ impl Einvoicing for EinvoicingService {
     ) -> Result<Response<ListPrintedInvoicesResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         Ok(Response::new(printed::page(&self.db_pool, &role, request.get_ref()).await?))
+    }
+
+    async fn list_record_invoices(
+        &self,
+        request: Request<RecordInvoicesRequest>,
+    ) -> Result<Response<RecordInvoices>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        Ok(Response::new(record_documents::list(&self.db_pool, &role, request.get_ref()).await?))
+    }
+
+    async fn render_invoice_document(
+        &self,
+        request: Request<InvoiceDocumentRequest>,
+    ) -> Result<Response<DocumentPdf>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        Ok(Response::new(record_documents::render(&self.db_pool, &role, request.get_ref()).await?))
     }
 
     async fn create_invoice_draft(
