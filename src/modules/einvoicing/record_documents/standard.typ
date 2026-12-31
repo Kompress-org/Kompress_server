@@ -180,15 +180,17 @@
 // The amounts in a box at the right, with the author at the left.
 #let sums(summary, author) = {
   // A long label, such as the reason of a discount, begins above its amount.
-  let amounts = summary.rows.map(((label, net, tax)) => {
+  let amounts(rows) = rows.map(((label, net, tax)) => {
     let parts = wrap(label, 42)
     let last = parts.pop()
     parts.map(part => (end(43, part),)) + ((end(43, last), end(56, net), end(69, tax)),)
   }).join(default: ())
   let payable = summary.payable
   let right = (
+    // The VAT base below already counts the discounts and charges in.
+    ..amounts(summary.changes.map(((label, amount)) => (label, amount, ""))),
     ..if summary.heads == none { () } else { ((end(56, summary.heads.at(0)), end(69, summary.heads.at(1))),) },
-    ..amounts,
+    ..amounts(summary.rows),
     ((34, "_" * 36),),
     ((33, "|"), (70, "|")),
     ((33, "|"), (35, payable.label), end(56, payable.amount), (57, payable.currency), (70, "|")),

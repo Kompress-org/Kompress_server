@@ -77,6 +77,7 @@ standard-with-vat = Spolu s DPH
 standard-prepaid = Preddavok
 standard-rounding = Zaokrúhlenie
 standard-payable = K úhrade
+standard-credit-note-total = Dobropis
 standard-vat-included = Suma na úhradu je vrátane DPH.
 standard-non-payer = Dodávateľ nie je platiteľom DPH.
 standard-vat-reverse = Prenesenie daňovej povinnosti.

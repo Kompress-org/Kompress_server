@@ -477,6 +477,7 @@ fn a_standard_invoice_says_what_the_xml_says_and_pads_its_money() {
     assert_eq!(
         invoice["summary"],
         json!({
+            "changes": [],
             "heads": ["Základ", "DPH"],
             "rows": [["23%", "10.00", "2.30"], ["Spolu", "10.00", "2.30"], ["Spolu s DPH", "12.30", ""]],
             "payable": {"label": "K úhrade", "amount": "12.30", "currency": "EUR"},
@@ -516,6 +517,12 @@ fn the_heading_names_the_kind_of_the_tax_document() {
         (&json!("Dobropis"), &json!("Dobropis"))
     );
     assert!(credit["due"].is_null());
+    // The box around the total has no room for the long Hungarian title.
+    let credit = standard_print(Document::Invoice, Language::Hungarian, "CreditNote", "").1;
+    assert_eq!(
+        (&credit["title"], &credit["summary"]["payable"]["label"]),
+        (&json!("Jóváíró számla"), &json!("Jóváírás"))
+    );
     let paid = slovak("<cbc:InvoiceTypeCode>386</cbc:InvoiceTypeCode><cbc:TaxPointDate>2027-01-03</cbc:TaxPointDate>");
     assert_eq!(paid["facts"][0], json!({"label": "Platba prijatá:", "date": "2027-01-03"}));
 }
@@ -705,12 +712,12 @@ fn prepaid(amount: &str) -> String {
 #[test]
 fn discounts_and_advances_carry_one_minus() {
     for written in ["5", "-5"] {
+        let summary = &slovak(&prepaid(written))["summary"];
+        assert_eq!(summary["changes"], json!([["Zľava, Akcia", "-2.00"], ["Príplatok", "3.50"]]));
         assert_eq!(
-            slovak(&prepaid(written))["summary"]["rows"],
+            summary["rows"],
             json!([
                 ["23%", "10.00", "2.30"],
-                ["Zľava, Akcia", "-2.00", ""],
-                ["Príplatok", "3.50", ""],
                 ["Spolu", "10.00", "2.30"],
                 ["Spolu s DPH", "12.30", ""],
                 ["Preddavok", "-5.00", ""],
@@ -736,10 +743,9 @@ fn a_proforma_asks_for_the_money_and_names_no_tax() {
     assert_eq!(
         proforma["summary"],
         json!({
+            "changes": [["Zľava, Akcia", "-2.00"], ["Príplatok", "3.50"]],
             "heads": null,
             "rows": [
-                ["Zľava, Akcia", "-2.00", ""],
-                ["Príplatok", "3.50", ""],
                 ["Spolu bez DPH", "10.00", ""],
                 ["Preddavok", "-5.00", ""],
                 ["Zaokrúhlenie", "-0.01", ""],
@@ -838,6 +844,7 @@ fn every_language_has_all_the_wording_without_dashes_and_semicolons() {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn every_line_fits_the_75_columns_in_every_language() {
     let body = format!("{}{RICH_LINE}", prepaid("5"));
     for language in LANGUAGES {
@@ -859,9 +866,21 @@ async fn every_line_fits_the_75_columns_in_every_language() {
     contains("Dátum dodania:     04-01-27  do 19-01-27");
     contains("| K úhrade        12.30 EUR");
     contains("Obdobie: 01-01-27 /");
+    // The discounts and charges stand above the VAT base that already counts them in.
+    let at = |text: &str| lines.iter().position(|line| line.contains(text)).unwrap();
+    let order = ["Zľava, Akcia", "Príplatok", "Základ", "Spolu s DPH"].map(at);
+    assert!(order.is_sorted(), "{order:?}\n{}", lines.join("\n"));
+    let credit = ordinary().replace(">380<", ">381<").replace(
+        r#"<cbc:PayableAmount currencyID="EUR">12.3<"#,
+        r#"<cbc:PayableAmount currencyID="EUR">1234.56<"#,
+    );
+    let lines = printed_lines(Document::Invoice, Language::Hungarian, &credit).await;
+    let total = "| Jóváírás      1234.56 EUR          |";
+    assert!(lines.iter().any(|line| line.contains(total)), "{}", lines.join("\n"));
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn many_items_go_on_over_the_pages() {
     let body = format!("{}{}", ordinary(), LINE.repeat(80));
     let (source, data) = standard_print(Document::Invoice, Language::Hungarian, "Invoice", &body);
@@ -873,6 +892,7 @@ async fn many_items_go_on_over_the_pages() {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn an_empty_draft_prints_every_document_in_every_language() {
     for language in LANGUAGES {
         for document in DOCUMENTS {

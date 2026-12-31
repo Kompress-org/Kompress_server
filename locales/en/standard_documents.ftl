@@ -77,6 +77,7 @@ standard-with-vat = Total with VAT
 standard-prepaid = Already paid
 standard-rounding = Rounding
 standard-payable = To pay
+standard-credit-note-total = Credit note
 standard-vat-included = The amount to pay includes VAT.
 standard-non-payer = The supplier is not registered for VAT.
 standard-vat-reverse = Reverse charge.

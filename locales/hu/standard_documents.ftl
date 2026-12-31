@@ -77,6 +77,7 @@ standard-with-vat = Összesen ÁFÁ-val
 standard-prepaid = Előleg
 standard-rounding = Kerekítés
 standard-payable = Fizetendő
+standard-credit-note-total = Jóváírás
 standard-vat-included = A fizetendő összeg tartalmazza az ÁFÁ-t.
 standard-non-payer = A szállító nem alanya az ÁFÁ-nak.
 standard-vat-reverse = Fordított adózás.

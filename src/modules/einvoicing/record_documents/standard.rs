@@ -845,10 +845,13 @@ impl<'a> Writer<'a> {
         // A proforma is no tax document and may not name any amount of tax.
         let taxed = !proforma && !self.untaxed;
         let blank = String::new;
+        // The VAT base already counts these in, so they stand above it.
+        let changes: Vec<[String; 2]> = self
+            .adjustments(self.root)
+            .into_iter()
+            .map(|[label, reason, amount]| [joined([label, reason], ", "), amount])
+            .collect();
         let mut rows = if taxed { self.vat_rows() } else { Vec::new() };
-        for [label, reason, amount] in self.adjustments(self.root) {
-            rows.push([joined([label, reason], ", "), amount, blank()]);
-        }
         let net = amount(total, "TaxExclusiveAmount");
         if proforma {
             rows.push([self.label("without-vat"), net, blank()]);
@@ -881,10 +884,11 @@ impl<'a> Writer<'a> {
         };
         let included = proforma && self.lines().any(taxable);
         json!({
+            "changes": changes,
             "heads": taxed.then(|| [self.label("base"), self.label("vat")]),
             "rows": rows,
             "payable": {
-                "label": self.label(if credit { "credit-note" } else { "payable" }),
+                "label": self.label(if credit { "credit-note-total" } else { "payable" }),
                 "amount": payable.as_ref().map(money_text).unwrap_or_default(),
                 "currency": currency,
             },
