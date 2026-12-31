@@ -3358,6 +3358,7 @@ server-outgoing-empty-template = A kiválasztott sablon üres dokumentumot kész
 server-outgoing-unavailable-validator = A helyi Peppol ellenőrző nem adott használható jelentést.
 server-outgoing-pending = A postás még nem igazolta vissza a korábbi küldés eredményét. A számla kiállítása előtt tisztázza az eredményt.
 server-invoice-original-required = A tételek újbóli felhasználása előtt kapcsolja össze a már kiállított eredeti számlát.
+server-invoice-issue-date = A számlának nincs kiállítási dátuma. A kiállítás előtt adja meg.
 server-outgoing-frozen-field = A sablon vagy az XML mezőinek hozzárendelése olyan adatokat igényel, amelyeket a számla kiállításakor nem mentettek el. Válasszon másik sablont vagy hozzárendelést.
 server-invoice-check-first = Küldés előtt ellenőrizze a rekordot.
 server-manual-override = Erősítse meg, hogy az ellenőrzési hibák ellenére ki szeretné állítani a számlát.

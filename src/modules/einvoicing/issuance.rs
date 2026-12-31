@@ -136,7 +136,8 @@ pub(super) async fn store(
         return Err(crate::error::internal("Invoice source missing from snapshot"));
     }
     let (today, at) = legal_archive::storage::clock(tx).await?;
-    let issue_date = invoice.issue_date.parse::<Date>().unwrap_or(today);
+    let issue_date = invoice.issue_date.parse::<Date>()
+        .map_err(|_| crate::i18n::status(Code::FailedPrecondition, "server-invoice-issue-date"))?;
     let year = today.max(issue_date).year();
     let until = Date::new(year + 10, 12, 31).unwrap_or(Date::MAX)
         .max(archive::retention_date(&preview.xml, today));

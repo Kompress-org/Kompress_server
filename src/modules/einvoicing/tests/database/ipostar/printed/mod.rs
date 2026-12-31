@@ -879,6 +879,35 @@ async fn a_connected_issue_date_follows_the_order_until_the_reviewed_version_is_
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
+async fn an_invoice_without_an_issue_date_can_be_seen_but_not_issued(pool: sqlx::PgPool) {
+    let case = Case::new(&pool).await;
+    let (db, actor) = (&case.db, case.actor);
+    let order = case.order(YEAR, "F-BLANK").await;
+    try_type_over(db, YEAR, "orders", order.id, &[("Date", "")]).await.unwrap();
+    assert_eq!(values(db, PROFILE, "einvoices", order.invoice, &["Issue date"]).await, [""]);
+    let approved = async || {
+        let seen = case.preview(actor, order.invoice, None).await.unwrap();
+        let mut request = reviewed(order.invoice, &seen);
+        request.confirm_missing_file = true;
+        request.accept_validation_errors = true;
+        (seen, request)
+    };
+    let (seen, request) = approved().await;
+    assert!(seen.issue_date.is_empty() && !seen.xml.contains("IssueDate"));
+    let before = case.footprint().await;
+    let refused = case.issue(actor, &request).await.unwrap_err();
+    assert_eq!((refused.code(), key(&refused)), (Code::FailedPrecondition, "server-invoice-issue-date"));
+    assert_eq!(case.footprint().await, before);
+    assert_eq!(case.state(order).await, "k");
+
+    try_type_over(db, YEAR, "orders", order.id, &[("Date", "2027-01-08")]).await.unwrap();
+    let issued = case.issue(actor, &approved().await.1).await.unwrap();
+    assert_eq!(issued.invoice.unwrap().issue_date, "2027-01-08");
+    case.closed(order, "fv").await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn a_suggested_issue_date_only_initializes_the_invoice_and_uses_normal_edit_rights(pool: sqlx::PgPool) {
     use crate::catalog::shared::cell::Cell;
     use common::proto::kompress::tables_data::{PutTableDataRequest, tables_data_server::TablesData};
