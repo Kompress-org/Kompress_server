@@ -69,7 +69,7 @@ async fn correcting_a_frozen_order_keeps_the_issued_invoice_and_hides_it_from_no
     case.unlock("orders", order.id).await;
     let save = case.correction("orders", order.id, "Number", crate::catalog::shared::cell::Cell::Text("F-CORRECTED".into())).await;
     service.put_table_data(case.asks(actor, save)).await.unwrap();
-    service.relock_record(case.asks(actor, case.record("orders", order.id))).await.unwrap();
+    case.relock("orders", order.id).await;
     assert_eq!(
         values(&case.db, YEAR, "orders", order.id, &["Number"]).await,
         ["F-CORRECTED"]
@@ -116,6 +116,31 @@ impl Case {
             record: Some(self.record(table, id)), expected_revision: self.revision(table, id).await,
             confirmation: review.confirmation,
         })).await.unwrap().into_inner()
+    }
+
+    async fn relock(&self, table: &str, id: i64) -> wire::RecordStatus {
+        let status = async || self.tables().get_record_status(self.asks(self.actor, GetTableDataRequest {
+            profile_name: YEAR.into(), table_name: table.into(), id,
+        })).await.unwrap().into_inner();
+        let unlock_id = status().await.unlock.unwrap().id;
+        self.tables().relock_record(self.asks(self.actor, wire::RelockRecordRequest {
+            record: Some(self.record(table, id)), unlock_id,
+        })).await.unwrap();
+        status().await
+    }
+
+    async fn save(
+        &self, table: &str, id: i64, column: &str, value: crate::catalog::shared::cell::Cell,
+    ) -> Result<(), Status> {
+        let save = self.correction(table, id, column, value).await;
+        self.tables().put_table_data(self.asks(self.actor, save)).await.map(|_| ())
+    }
+
+    async fn invoices(&self) -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM table_connection_reviews r JOIN table_definitions t ON t.id = r.target_table
+             WHERE t.table_name = 'einvoices'",
+        ).fetch_one(&*self.db).await.unwrap()
     }
 
     async fn correction(
@@ -384,7 +409,7 @@ async fn discarded_reviews_cannot_issue_another_invoice(pool: sqlx::PgPool) {
     let count = "SELECT count(*) FROM table_connection_reviews WHERE connection_id = $1";
     assert_eq!(sqlx::query_scalar::<_, i64>(count).bind(connection).fetch_one(&pool).await.unwrap(), 0);
 
-    case.tables().relock_record(case.asks(case.actor, case.record("orders", order.id))).await.unwrap();
+    case.relock("orders", order.id).await;
     let save = case.correction("orders", order.id, "Number", Cell::Text("F-AGAIN".into())).await;
     assert!(case.tables().put_table_data(case.asks(case.actor, save)).await.is_err());
     assert_eq!(sqlx::query_scalar::<_, i64>(count).bind(connection).fetch_one(&pool).await.unwrap(), 0);
@@ -461,12 +486,12 @@ async fn draft_follows_while_unlocked_and_stops_at_issue(pool: sqlx::PgPool) {
     let save = case.correction("orders", order.id, "Number", Cell::Text("F-CORRECTED".into())).await;
     case.tables().put_table_data(case.asks(case.actor, save)).await.unwrap();
     assert_eq!(values(&case.db, PROFILE, "einvoices", order.invoice, &["Number"]).await, ["F-NEW"]);
-    let closed = case.tables().relock_record(case.asks(case.actor, case.record("orders", order.id))).await.unwrap().into_inner();
+    let closed = case.relock("orders", order.id).await;
     assert_eq!(closed.freeze_state(), wire::RowFreezeState::Frozen);
     assert!(closed.protections.iter().any(|r| r.cause() == wire::ProtectionCause::ConnectedDocumentIssued));
     let save = case.correction("einvoices", order.invoice, "Note", Cell::Text("late".into())).await;
     assert!(case.tables().put_table_data(case.asks(case.actor, save)).await.is_err());
-    let status = case.tables().relock_record(case.asks(case.actor, case.record("einvoices", order.invoice))).await.unwrap().into_inner();
+    let status = case.relock("einvoices", order.invoice).await;
     assert_eq!(status.freeze_state(), wire::RowFreezeState::Sealed);
 }
 

@@ -696,8 +696,8 @@ impl TablesData for TablesDataService {
     }
 
     async fn relock_record(
-        &self, request: Request<wire::ProtectedRecord>,
-    ) -> Result<Response<wire::RecordStatus>, Status> {
+        &self, request: Request<wire::RelockRecordRequest>,
+    ) -> Result<Response<wire::RelockRecordResponse>, Status> {
         super::protection::relock(&self.db_pool, request).await.map(Response::new)
     }
 

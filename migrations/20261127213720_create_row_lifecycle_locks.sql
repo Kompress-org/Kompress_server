@@ -99,6 +99,27 @@ FOR EACH ROW EXECUTE FUNCTION public.protect_table_row_locks();
 CREATE TRIGGER table_row_locks_no_truncate BEFORE TRUNCATE ON table_row_locks
 FOR EACH STATEMENT EXECUTE FUNCTION public.protect_table_row_locks();
 
+-- An unlock ends with its last lock. Decided at commit, because a connection
+-- takes its locks anew within the same save.
+CREATE FUNCTION public.end_empty_unlock()
+RETURNS TRIGGER LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
+DECLARE
+    ended record_unlocks;
+BEGIN
+    DELETE FROM record_unlocks r WHERE r.id = OLD.unlock_id
+        AND NOT EXISTS (SELECT 1 FROM table_row_locks WHERE unlock_id = r.id)
+    RETURNING * INTO ended;
+    IF FOUND THEN
+        PERFORM public.notify_record_change(ended.table_definition_id, ended.row_id);
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+CREATE CONSTRAINT TRIGGER table_row_locks_end_unlock AFTER DELETE OR UPDATE OF unlock_id ON table_row_locks
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (OLD.unlock_id IS NOT NULL)
+EXECUTE FUNCTION public.end_empty_unlock();
+
 -- Attached to every managed table carrying `freeze_state`. Enforces the hard
 -- database invariant that `sealed` rows are permanently immutable. `frozen`
 -- locks, column locks, retirement, and inherited locks are enforced in

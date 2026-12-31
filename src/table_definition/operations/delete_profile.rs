@@ -125,8 +125,7 @@ pub async fn delete_profile(
     }
     // Row locks are shared across profiles, so the lookup binds this profile.
     let has_row_locks: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM table_row_locks WHERE schema_id = $1)
-         OR EXISTS (SELECT 1 FROM record_unlocks WHERE schema_id = $1)",
+        "SELECT EXISTS (SELECT 1 FROM table_row_locks WHERE schema_id = $1)",
     )
     .bind(schema_id)
     .fetch_one(&mut *transaction)

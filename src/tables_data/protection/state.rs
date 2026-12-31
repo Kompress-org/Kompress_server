@@ -7,7 +7,8 @@ use crate::{
     },
 };
 use common::proto::kompress::tables_data::{
-    GetTableDataRequest, RecordStatus, RecordUnlock, UnlockRecordRequest,
+    GetTableDataRequest, RecordStatus, RecordUnlock, RelockRecordRequest, RelockRecordResponse,
+    UnlockRecordRequest,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -90,6 +91,7 @@ pub(super) async fn status(
         None
     };
     Ok(Some(RecordUnlock {
+        id: open.id,
         record,
         by_you: actor == open.unlocked_by,
         unlocked_by: open.username,
@@ -373,42 +375,37 @@ pub(in crate::tables_data) async fn unlock(
         tx.commit().await.map_err(internal)
     })
     .await?;
-    response(db, &role, actor, record).await
+    let status = GetTableDataRequest {
+        profile_name: record.profile_name,
+        table_name: record.table_name,
+        id: record.id,
+    };
+    write_transaction::retry(|| record_status::get_record_status(db, &role, actor, status.clone())).await
 }
 
+/// An unlock that is over already, also because its record is gone, needs nothing more.
 pub(in crate::tables_data) async fn relock(
     db: &DatabaseContext,
-    request: Request<ProtectedRecord>,
-) -> Result<RecordStatus, Status> {
+    request: Request<RelockRecordRequest>,
+) -> Result<RelockRecordResponse, Status> {
     let actor = rbac::claims(&request)?.sub;
     let role = rbac::role_of(db, &request).await?;
-    let record = request.into_inner();
+    let id = request.into_inner().unlock_id;
     let _plans = read_plan_cache::read_before_save(db).await;
-    let disclose = write_transaction::retry(|| async {
+    write_transaction::retry(|| async {
         let mut tx = write_transaction::begin(db).await?;
-        require_data_scope(&mut *tx, &record.profile_name).await?;
-        let selected =
-            resolve_visible_table(&mut *tx, &record.profile_name, &record.table_name).await?;
-        let chain = ancestors(&mut tx, (selected.table_definition_id, record.id)).await?;
-        let open = active(&mut tx, selected.schema_id)
-            .await?
-            .into_iter()
-            .find(|u| chain.contains(&u.root()));
-        if let Some(open) = open {
-            if open.unlocked_by != actor {
-                rbac::authorize_catalogue_on(&mut tx, &role, open.root().0, action::UPDATE).await?;
-            }
-            close(&mut tx, open.id, Some(actor)).await?;
+        let open: Option<(i64, Uuid)> = sqlx::query_as(
+            "SELECT table_definition_id, unlocked_by FROM record_unlocks WHERE id = $1",
+        ).bind(id).fetch_optional(&mut *tx).await.map_err(internal)?;
+        let Some((table, by)) = open else { return Ok(()) };
+        if by != actor {
+            rbac::authorize_catalogue_on(&mut tx, &role, table, action::UPDATE).await?;
         }
-        let disclose = readable(&mut tx, &role, selected.table_definition_id).await?;
-        tx.commit().await.map_err(internal)?;
-        Ok(disclose)
+        close(&mut tx, id, Some(actor)).await?;
+        tx.commit().await.map_err(internal)
     })
     .await?;
-    if !disclose {
-        return Ok(RecordStatus::default());
-    }
-    response(db, &role, actor, record).await
+    Ok(RelockRecordResponse {})
 }
 
 pub(crate) async fn expire(db: &DatabaseContext) -> Result<(), Status> {

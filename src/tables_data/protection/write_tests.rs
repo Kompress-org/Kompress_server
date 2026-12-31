@@ -54,6 +54,27 @@ async fn unlock(f: &Fixture, api: &TablesDataService, actor: Uuid, table: &str, 
     api.unlock_record(request(actor, input)).await.unwrap().into_inner()
 }
 
+async fn status(api: &TablesDataService, actor: Uuid, table: &str, id: i64) -> wire::RecordStatus {
+    api.get_record_status(request(actor, GetTableDataRequest {
+        profile_name: PROFILE.into(), table_name: table.into(), id,
+    })).await.unwrap().into_inner()
+}
+
+/// Locking twice is as good as once.
+async fn relock(api: &TablesDataService, actor: Uuid, table: &str, id: i64) -> wire::RecordStatus {
+    let input = wire::RelockRecordRequest {
+        record: Some(record(table, id)), unlock_id: status(api, actor, table, id).await.unlock.unwrap().id,
+    };
+    for _ in 0..2 {
+        api.relock_record(request(actor, input.clone())).await.unwrap();
+    }
+    status(api, actor, table, id).await
+}
+
+async fn unlocks(f: &Fixture) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM record_unlocks").fetch_one(&f.pool).await.unwrap()
+}
+
 async fn edit(f: &Fixture, table: &str, id: i64, data: Vec<(&str, CellWrite)>) -> PutTableDataRequest {
     PutTableDataRequest {
         profile_name: PROFILE.into(), table_name: table.into(), id,
@@ -150,12 +171,12 @@ async fn unlocking_a_line_opens_the_locked_tree_until_relocked(pool: sqlx::PgPoo
     let save = edit(&f, "line", line, vec![("amount", eur("3"))]).await;
     api.put_table_data(request(actor, save)).await.unwrap();
     assert_eq!(f.read("invoice", root, "total").await, "3.00");
-    for _ in 0..2 {
-        let closed = api.relock_record(request(actor, record("line", line))).await.unwrap().into_inner();
-        assert!(closed.unlock.is_none());
-        assert_eq!(closed.protections.len(), 2);
-    }
-    assert_eq!(holds(&f).await, frozen);
+    let changed = revisions().await;
+    let closed = relock(&api, actor, "line", line).await;
+    assert!(closed.unlock.is_none());
+    assert_eq!(closed.protections.len(), 2);
+    assert_eq!(revisions().await, changed);
+    assert_eq!(holds(&f).await[0], frozen[0]);
     let save = edit(&f, "line", line, vec![("amount", eur("5"))]).await;
     assert!(api.put_table_data(request(actor, save)).await.is_err());
 }
@@ -227,7 +248,7 @@ async fn retarget_reviews_and_recaptures_only_the_selected_lookup(pool: sqlx::Pg
             preview_token: preview.preview_token, ..Default::default()
         }),
     })).await.unwrap();
-    api.relock_record(request(actor, record("pair", row))).await.unwrap();
+    relock(&api, actor, "pair", row).await;
     f.update("product", new, vec![("price", int(44))]).await;
     assert_eq!(f.read("pair", row, "price1").await, "22");
     assert_eq!(f.read("pair", row, "price2").await, "11");
@@ -307,8 +328,11 @@ async fn confirmed_line_recalculates_order_preserving_holds_and_auditing_money(p
             .into(),
     };
     let added = api.post_table_data(request(actor, add)).await.unwrap().into_inner();
-    api.relock_record(request(actor, record("deal", order))).await.unwrap();
-    assert_eq!(holds(&f).await[0], frozen[0]);
+    relock(&api, actor, "deal", order).await;
+    let closed = holds(&f).await;
+    for key in ["owner_ref", "lock_level", "locked_columns", "unlock_id"] {
+        assert_eq!(closed[0][0][key], frozen[0][0][key]);
+    }
     f.update("product", product, vec![("price", eur("16"))])
         .await;
     assert_eq!(
@@ -642,9 +666,7 @@ async fn only_the_unlocker_can_change_add_or_delete_but_an_editor_can_relock(poo
     let line = f.insert("line", vec![("invoice", link(order)), ("amount", eur("1"))]).await;
     lock(&f, "invoice", order, "manual", "freeze", None).await;
     unlock(&f, &api, actor, "invoice", order).await;
-    let status = api.get_record_status(request(other, GetTableDataRequest {
-        profile_name: PROFILE.into(), table_name: "line".into(), id: line,
-    })).await.unwrap().into_inner().unlock.unwrap();
+    let status = status(&api, other, "line", line).await.unlock.unwrap();
     assert!(!status.by_you);
     assert_eq!(status.unlocked_by, "editor");
     let put = edit(&f, "line", line, vec![("amount", eur("3"))]).await;
@@ -663,7 +685,7 @@ async fn only_the_unlocker_can_change_add_or_delete_but_an_editor_can_relock(poo
     ] {
         assert!(refusal.message().contains("editor"));
     }
-    api.relock_record(request(other, record("line", line))).await.unwrap();
+    relock(&api, other, "line", line).await;
     assert_eq!(f.read("invoice", order, "total").await, "1.00");
     assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM row_audit_events WHERE event_kind = 'unlocked_change'")
         .fetch_one(&f.pool).await.unwrap(), 0);
@@ -691,7 +713,7 @@ async fn bank_columns_stay_locked_and_unlock_requires_update_permission(pool: sq
     let stale_save = api.put_table_data(request(actor, note)).await.unwrap_err();
     assert_eq!(stale_save.metadata().get(common::grpc_error::ERROR_REASON_METADATA_KEY).unwrap(),
         common::grpc_error::ROW_STALE_REASON);
-    api.relock_record(request(actor, record("payment", row))).await.unwrap();
+    relock(&api, actor, "payment", row).await;
     let input = unlock_request(&f, &api, actor, "payment", row).await;
     sqlx::query("DELETE FROM role_permissions WHERE role = 'accountant' AND action = 'update'")
         .execute(&f.pool).await.unwrap();
@@ -710,7 +732,7 @@ async fn a_column_lock_rejects_reuse_of_the_code_after_relock(pool: sqlx::PgPool
     lock(&f, "offer", id, "sales", "document_state", Some("number")).await;
     let input = unlock_request(&f, &api, actor, "offer", id).await;
     api.unlock_record(request(actor, input.clone())).await.unwrap();
-    api.relock_record(request(actor, record("offer", id))).await.unwrap();
+    relock(&api, actor, "offer", id).await;
     stale(api.unlock_record(request(actor, input)).await.unwrap_err());
 }
 
@@ -723,18 +745,20 @@ async fn an_in_flight_save_finishes_before_relock_and_a_late_save_gets_the_recor
     let order = f.invoice("A").await;
     lock(&f, "invoice", order, "manual", "freeze", None).await;
     unlock(&f, &api, actor, "invoice", order).await;
+    let unlock_id = status(&api, actor, "invoice", order).await.unlock.unwrap().id;
     let mut batch = f.batch().await;
     batch.update(edit(&f, "invoice", order, vec![("number", text("B"))]).await, actor, "UTC", None)
         .await.unwrap();
-    let relock = api.relock_record(request(actor, record("invoice", order)));
+    let relock = api.relock_record(request(actor, wire::RelockRecordRequest {
+        record: Some(record("invoice", order)), unlock_id,
+    }));
     tokio::pin!(relock);
     assert!(tokio::time::timeout(std::time::Duration::from_millis(50), &mut relock).await.is_err());
     batch.commit().await.unwrap();
-    let status = relock.await.unwrap().into_inner();
-    assert_eq!(status.freeze_state(), wire::RowFreezeState::Frozen);
+    relock.await.unwrap();
+    assert_eq!(status(&api, actor, "invoice", order).await.freeze_state(), wire::RowFreezeState::Frozen);
     assert_eq!(f.read("invoice", order, "number").await, "B");
-    let mut late = edit(&f, "invoice", order, vec![("number", text("C"))]).await;
-    late.expected_revision -= 1;
+    let late = edit(&f, "invoice", order, vec![("number", text("C"))]).await;
     let refusal = api.put_table_data(request(actor, late)).await.unwrap_err();
     assert_eq!(common::grpc_error::protected_record(&refusal), Some(record("invoice", order)));
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM row_audit_events WHERE event_kind = 'unlocked_change'")
@@ -767,4 +791,44 @@ async fn lifting_the_manual_lock_permanently_reconnects_held_children(pool: sqlx
     action.preview_token = api.preview_unfreeze_row(request(actor, action.clone())).await.unwrap().into_inner().preview_token;
     api.unfreeze_row(request(actor, action)).await.unwrap();
     assert_eq!(f.read("line", line, "price").await, "77");
+    // The unlock ended with its last lock.
+    assert_eq!(unlocks(&f).await, 0);
+    assert!(status(&api, actor, "orders", order).await.unlock.is_none());
+}
+
+/// Orders with a delivery day, and lines that show it next to the price of their product.
+async fn orders(f: &Fixture) -> [i64; 3] {
+    f.define("product", vec![column("price", "int")]).await;
+    f.define("orders", vec![column("name", "text"), column("day", "date")]).await;
+    f.define("line", vec![
+        column("orders", "link(orders)"), column("product", "link(product)"), column("quantity", "int"),
+        linked_value("day", "orders", "day"), linked_value("price", "product", "price"),
+    ]).await;
+    f.own("line", "orders").await;
+    let product = f.insert("product", vec![("price", int(10))]).await;
+    let order = f.insert("orders", vec![("name", text("A")), ("day", cell(Kind::Temporal("2026-12-10".into())))]).await;
+    let line = f.insert("line", vec![("orders", link(order)), ("product", link(product)), ("quantity", int(1))]).await;
+    [product, order, line]
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn an_unlock_ends_with_its_record_and_locking_it_again_is_no_error(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    let [_, order, line] = orders(&f).await;
+    let (api, actor) = user(&f).await;
+    lock(&f, "orders", order, "manual", "freeze", None).await;
+    let open = unlock(&f, &api, actor, "orders", order).await.unlock.unwrap();
+    for (table, id) in [("line", line), ("orders", order)] {
+        assert_eq!(unlocks(&f).await, 1);
+        let delete = DeleteTableDataRequest {
+            profile_name: PROFILE.into(), table_name: table.into(), record_id: id,
+            expected_revision: f.revision(table, id).await,
+        };
+        api.delete_table_data(request(actor, delete)).await.unwrap();
+    }
+    assert_eq!(unlocks(&f).await, 0);
+    api.relock_record(request(actor, wire::RelockRecordRequest {
+        record: Some(record("orders", order)), unlock_id: open.id,
+    })).await.unwrap();
 }

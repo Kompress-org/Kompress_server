@@ -376,9 +376,10 @@ async fn delete_table_data_attempt_with_transaction(
     }
     let mut tx = transaction.as_mut();
     // Release suspended values only after the sums that counted this row
-    // have dropped it.
+    // have dropped it. The locks a person switched off go with the record.
     sqlx::query(
-        "DELETE FROM table_row_lookup_suspensions
+        "WITH locks AS (DELETE FROM table_row_locks WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3)
+         DELETE FROM table_row_lookup_suspensions
          WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3",
     )
     .bind(resolved.schema_id)
