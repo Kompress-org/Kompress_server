@@ -12,7 +12,7 @@ use common::proto::kompress::tables_data::{
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use tonic::Request;
+use std::time::Duration;
 
 #[derive(sqlx::FromRow)]
 pub(super) struct Unlock {
@@ -408,13 +408,18 @@ pub(in crate::tables_data) async fn relock(
     Ok(RelockRecordResponse {})
 }
 
-pub(crate) async fn expire(db: &DatabaseContext) -> Result<(), Status> {
+const RETRY: Duration = Duration::from_secs(60);
+
+/// Locks what is due and says when to look again. An unlock lasts 30 minutes, so none that
+/// starts after this look can be due before that.
+pub(crate) async fn expire(db: &DatabaseContext) -> Result<Duration, Status> {
     let ids: Vec<i64> = sqlx::query_scalar(
         "SELECT id FROM record_unlocks WHERE locks_at <= CURRENT_TIMESTAMP ORDER BY id",
     )
     .fetch_all(db.pool())
     .await
     .map_err(internal)?;
+    let mut failed = false;
     for id in ids {
         let _plans = read_plan_cache::read_before_save(db).await;
         let result = write_transaction::retry(|| async {
@@ -425,22 +430,34 @@ pub(crate) async fn expire(db: &DatabaseContext) -> Result<(), Status> {
         .await;
         if let Err(error) = result {
             tracing::error!(%error, id, "Could not relock expired record");
+            failed = true;
         }
     }
-    Ok(())
+    if failed {
+        return Ok(RETRY);
+    }
+    let (next, now): (jiff_sqlx::Timestamp, jiff_sqlx::Timestamp) = sqlx::query_as(
+        "SELECT COALESCE(min(locks_at), CURRENT_TIMESTAMP + INTERVAL '30 minutes'), CURRENT_TIMESTAMP FROM record_unlocks",
+    )
+    .fetch_one(db.pool())
+    .await
+    .map_err(internal)?;
+    Ok(next.to_jiff().duration_since(now.to_jiff()).try_into().unwrap_or_default())
 }
 
-pub(crate) async fn start_expiry(db: DatabaseContext) -> tokio::task::JoinHandle<()> {
-    if let Err(error) = expire(&db).await {
+async fn lock_due(db: &DatabaseContext) -> Duration {
+    expire(db).await.unwrap_or_else(|error| {
         tracing::error!(%error, "Could not load expired records");
-    }
-    tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-            if let Err(error) = expire(&db).await {
-                tracing::error!(%error, "Could not load expired records");
-            }
-        }
+        RETRY
     })
 }
 
+pub(crate) async fn start_expiry(db: DatabaseContext) -> tokio::task::JoinHandle<()> {
+    let mut wait = lock_due(&db).await;
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(wait).await;
+            wait = lock_due(&db).await;
+        }
+    })
+}

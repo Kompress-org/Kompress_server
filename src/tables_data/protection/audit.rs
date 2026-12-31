@@ -110,14 +110,9 @@ impl Save {
                 ]));
             }
             // Relocking waits for a save which has already started.
-            let live: Option<bool> = sqlx::query_scalar(
-                "SELECT locks_at > CURRENT_TIMESTAMP FROM record_unlocks WHERE id = $1 FOR SHARE"
-            ).bind(open.id).fetch_optional(&mut **tx).await.map_err(internal)?;
-            if live != Some(true) {
-                let (table, row) = open.root();
-                return Err(at_row(tx, table, row, refused()).await);
-            }
-            writer = Some(open.unlocked_by);
+            sqlx::query("SELECT id FROM record_unlocks WHERE id = $1 FOR SHARE")
+                .bind(open.id).execute(&mut **tx).await.map_err(internal)?;
+            writer = actor;
         }
         let Some(actor) = writer else { return Ok(None) };
         let before = if let Some(row) = row {

@@ -813,6 +813,29 @@ async fn orders(f: &Fixture) -> [i64; 3] {
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
+async fn only_the_database_state_ends_an_unlock(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    let [_, order, _] = orders(&f).await;
+    let (api, actor) = user(&f).await;
+    lock(&f, "orders", order, "manual", "freeze", None).await;
+    unlock(&f, &api, actor, "orders", order).await;
+    sqlx::query("UPDATE record_unlocks SET locks_at = CURRENT_TIMESTAMP").execute(&f.pool).await.unwrap();
+    // The time is over, but nothing has locked the record yet.
+    let save = edit(&f, "orders", order, vec![("name", text("B"))]).await;
+    api.put_table_data(request(actor, save)).await.unwrap();
+    let wait = crate::tables_data::protection::expire(&f.pool).await.unwrap();
+    assert!(wait > std::time::Duration::from_secs(29 * 60));
+    let save = edit(&f, "orders", order, vec![("name", text("C"))]).await;
+    let refusal = api.put_table_data(request(actor, save)).await.unwrap_err();
+    assert_eq!(common::grpc_error::protected_record(&refusal), Some(record("orders", order)));
+    unlock(&f, &api, actor, "orders", order).await;
+    let wait = crate::tables_data::protection::expire(&f.pool).await.unwrap();
+    assert!(wait <= std::time::Duration::from_secs(30 * 60));
+    assert_eq!(unlocks(&f).await, 1);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn an_unlock_ends_with_its_record_and_locking_it_again_is_no_error(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
     let [_, order, line] = orders(&f).await;
