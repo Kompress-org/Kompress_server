@@ -176,3 +176,53 @@ async fn closing_a_period_during_an_unlock_takes_effect_immediately(pool: sqlx::
     ).fetch_all(&f.pool).await.unwrap();
     assert_eq!(actors, [None]);
 }
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn retarget_reviews_and_recaptures_only_the_selected_lookup(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("product", vec![column("price", "int")]).await;
+    f.define(
+        "pair",
+        vec![
+            column("first", "link(product)"),
+            column("second", "link(product)"),
+            linked_value("price1", "first", "price"),
+            linked_value("price2", "second", "price"),
+        ],
+    )
+    .await;
+    let (api, actor) = user(&f).await;
+    let old = f.insert("product", vec![("price", int(11))]).await;
+    let new = f.insert("product", vec![("price", int(22))]).await;
+    let row = f
+        .insert("pair", vec![("first", link(old)), ("second", link(old))])
+        .await;
+    lock(&f, "pair", row, "manual", "freeze", None).await;
+    f.update("product", old, vec![("price", int(99))]).await;
+    unlock(&f, &api, actor, "pair", row).await;
+    let save = edit(&f, "pair", row, vec![("first", link(new))]).await;
+    assert_review(
+        &api.put_table_data(request(actor, save.clone()))
+            .await
+            .unwrap_err(),
+    );
+    let preview = api
+        .preview_owner_move(request(actor, wire::PutTableDataConfirmedRequest {
+            update: Some(save.clone()), owner_move: Some(OwnerMoveReview::default()),
+        }))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(f.read("pair", row, "price1").await, "11");
+    api.put_table_data_confirmed(request(actor, wire::PutTableDataConfirmedRequest {
+        update: Some(save), owner_move: Some(OwnerMoveReview {
+            preview_token: preview.preview_token, ..Default::default()
+        }),
+    })).await.unwrap();
+    api.relock_record(request(actor, record("pair", row))).await.unwrap();
+    f.update("product", new, vec![("price", int(44))]).await;
+    assert_eq!(f.read("pair", row, "price1").await, "22");
+    assert_eq!(f.read("pair", row, "price2").await, "11");
+}
+

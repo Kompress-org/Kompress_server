@@ -4,6 +4,7 @@ mod state;
 #[cfg(test)]
 pub(crate) use state::expire;
 pub(crate) use state::{join_unlocks, start_expiry};
+pub(super) use state::{reconnectable, temporarily_open};
 pub(super) use state::{unlock, relock};
 pub(super) use audit::disclose;
 use owner::Owner;

@@ -479,6 +479,12 @@ async fn prepare_put(
     let updated_id = stored.id;
     if stored.writes_links() && wrote_data {
         super::link_positions::after_write(tx, table_def.id, source, updated_id, Some(&changed)).await?;
+        let picked = changed.iter().filter(|name| {
+            current_row_data.get(*name).and_then(Cell::link_id) != stored.effective().get(*name).and_then(Cell::link_id)
+        }).cloned().collect::<Vec<_>>();
+        if !picked.is_empty() {
+            crate::tables_data::row_locks::recapture(tx, source, table_def.id, updated_id, &picked).await?;
+        }
     }
     if let Some(plan) = terms {
         plan.save(tx, table_def.id, updated_id).await?;

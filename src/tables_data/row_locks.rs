@@ -11,7 +11,7 @@
 
 mod lookup;
 use super::protection;
-pub(crate) use lookup::{LookupHold, live_lookup_values, lock_owned_children, lookup_values, release_lookups};
+pub(crate) use lookup::{recapture, LookupHold, live_lookup_values, lock_owned_children, lookup_values, release_lookups};
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -917,7 +917,10 @@ pub(crate) async fn held_columns(
 ) -> Result<HashSet<String>, Status> {
     let locks = list_row_locks(tx, schema_id, table_definition_id, row_id).await?;
     let mut held = locks.into_iter().flat_map(|lock| lock.locked_columns).collect::<HashSet<_>>();
-    held.extend(lookup::suspended_links(tx, schema_id, table_definition_id, row_id).await?);
+    let suspended = lookup::suspended_links(tx, schema_id, table_definition_id, row_id).await?;
+    if !suspended.is_empty() && !protection::temporarily_open(tx, schema_id, table_definition_id, row_id).await? {
+        held.extend(suspended);
+    }
     Ok(held)
 }
 
@@ -1597,6 +1600,8 @@ pub(crate) async fn open_rows(
     table: i64,
     ids: &[i64],
 ) -> Result<Vec<i64>, Status> {
+    let ids = protection::reconnectable(tx, source.schema_id, table, ids).await?;
+    if ids.is_empty() { return Ok(ids); }
     let mut from = format!("{} r0", source.physical_relation());
     let mut seen = BTreeSet::new();
     let mut current = table;

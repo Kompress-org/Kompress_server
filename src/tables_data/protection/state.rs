@@ -24,7 +24,7 @@ pub(super) struct Unlock {
 }
 
 impl Unlock {
-    fn root(&self) -> Key {
+    pub(super) fn root(&self) -> Key {
         (self.table_definition_id, self.row_id)
     }
 }
@@ -480,4 +480,31 @@ pub(crate) async fn start_expiry(db: DatabaseContext) -> tokio::task::JoinHandle
             }
         }
     })
+}
+
+pub(in crate::tables_data) async fn reconnectable(
+    db: &mut PgConnection,
+    schema: i64,
+    table: i64,
+    ids: &[i64],
+) -> Result<Vec<i64>, Status> {
+    let open = active(db, schema).await?;
+    if open.is_empty() { return Ok(ids.to_vec()); }
+    let mut result = Vec::new();
+    for &id in ids {
+        let path = ancestors(db, (table, id)).await?;
+        if !open.iter().any(|u| path.contains(&u.root())) {
+            result.push(id);
+        }
+    }
+    Ok(result)
+}
+
+pub(in crate::tables_data) async fn temporarily_open(
+    db: &mut PgConnection,
+    schema: i64,
+    table: i64,
+    id: i64,
+) -> Result<bool, Status> {
+    Ok(reconnectable(db, schema, table, &[id]).await?.is_empty())
 }
