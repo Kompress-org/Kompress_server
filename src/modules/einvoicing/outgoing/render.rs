@@ -15,6 +15,9 @@ pub(super) struct Mapping {
     pub template: xml::service::Template,
     pub definition: xml::service::Mapping,
     pub format: Format,
+    /// Why this invoice has no XML. The template then only reads the values
+    /// for a standard document.
+    pub refused: Option<Status>,
 }
 
 /// Selecting a layout for an archived invoice must never read today's type
@@ -30,15 +33,17 @@ pub(super) async fn mapping(
     if base.scopes[0].table_id != channel.table_id {
         return Err(crate::i18n::status(Code::FailedPrecondition, "server-postman-layout-source"));
     }
+    let mut refused = None;
     let layout = if channel.layouts.is_empty() {
         channel.primary_layout()
     } else {
         let column = storage::type_column(&base)?;
         let code = data.tables.get(&channel.table_id).and_then(|rows| rows.get(&record))
             .and_then(|row| row.get(column)).ok_or_else(missing)?;
-        channel.layouts.iter().find(|layout| layout.type_codes.contains(code))
-            .map(|layout| storage::Layout { mapping: layout.mapping.clone(), format: layout.format.clone() })
-            .unwrap_or_else(|| channel.primary_layout())
+        channel.layout_for(code).unwrap_or_else(|error| {
+            refused = Some(error);
+            channel.primary_layout()
+        })
     };
     let (definition, template) = if layout.mapping == channel.mapping {
         (definition, base)
@@ -52,7 +57,7 @@ pub(super) async fn mapping(
         next
     };
     let (_, format) = storage::load_format(tx, &layout.format).await?;
-    Ok(Mapping { template, definition, format })
+    Ok(Mapping { template, definition, format, refused })
 }
 
 fn missing() -> Status {
@@ -113,6 +118,9 @@ async fn derived_xml(
         return Err(missing());
     }
     let current = mapping(tx, schema, &channel, record, data).await?;
+    if let Some(error) = current.refused {
+        return Err(error);
+    }
     let (root, _) = snapshot::tree(data, table, record, &current.template)?;
     let xml = xml::service::render_snapshot(&current.definition, &current.template, &root)?;
     xml::parse(&xml)?;

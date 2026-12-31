@@ -323,16 +323,15 @@ pub(super) async fn select_layout(
         "SELECT {field} FROM {} WHERE id = $1", source.read_sql()
     )))
     .bind(record_id).fetch_optional(&mut *connection).await.map_err(crate::error::database)?.flatten();
-    let Some(layout) = channel.layouts.iter().find(|layout| {
-        code.as_ref().is_some_and(|code| layout.type_codes.contains(code))
-    }) else {
-        return Ok((channel.primary_layout(), base));
-    };
+    let layout = channel.layout_for(code.as_deref().unwrap_or_default())?;
+    if layout.mapping == channel.mapping {
+        return Ok((layout, base));
+    }
     let (_, template) = xml::service::mapping_on(connection, schema, &layout.mapping).await?;
     if template.scopes[0].table_id != channel.table_id || storage::type_column(&template)? != column {
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-postman-layout-source"));
     }
-    Ok((storage::Layout { mapping: layout.mapping.clone(), format: layout.format.clone() }, template))
+    Ok((layout, template))
 }
 
 /// Only provider evidence can close a submission whose outcome is unknown.

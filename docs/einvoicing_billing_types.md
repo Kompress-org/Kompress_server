@@ -4,7 +4,9 @@ Use the [Slovak preset](../src/modules/einvoicing/presets/sk_efaktura_peppol_bis
 in **global** for every year. Follow the [sample invoice](einvoicing_providers.md#preview-an-invoice-for-two-chairs)
 to try it without a postman account.
 
-Create a row in `einvoices`. The **Type code** selects the XML layout.
+Create a row in `einvoices`. The **Type code** selects the XML layout. With
+no code, or with one that has no layout, the preview names the reason and
+writes no XML. You can still print the draft.
 Open **Outgoing invoices** and review the XML and both electronic addresses.
 [Issue the invoice manually](einvoicing_providers.md#issue-an-outgoing-invoice-manually)
 and handle delivery outside Kompress.
