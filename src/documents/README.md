@@ -75,8 +75,8 @@ history, the frozen input preserves the values used.
    closing rule, and saves records, template and output together.
    A changed input requires another review. Issuing leaves
    source protections intact. A locked or sealed source can be preserved without
-   advancing its live version. The last unlock or restore advances that version
-   before the next edit. Unchanged inputs can reuse a saved version.
+   advancing its live version. Locking and unlocking leave that version as it is.
+   Unchanged inputs can reuse a saved version.
 6. Default reads return the latest issue or the initial draft before first issue.
    Drafts are preview-only. `GetDocumentOutput` returns the exact bytes stored at
    issue after checking their digests. The native output is UTF-8 text or a

@@ -270,7 +270,7 @@ impl Review {
             let Some((t, _)) = link else { break };
             current = (t, next.ok_or_else(refused)?);
         }
-        // A column lock can go off and on without a change of revision.
+        // A lock can go off and on without any other trace on the record.
         if let Some((table, row)) = review.root() {
             let last: Option<i64> = sqlx::query_scalar(
                 "SELECT max(id) FROM row_audit_events WHERE table_definition_id = $1 AND row_id = $2 AND event_kind = 'record_relocked'"

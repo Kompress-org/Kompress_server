@@ -5,6 +5,13 @@ RETURNS TRIGGER
 LANGUAGE plpgsql
 AS $$
 BEGIN
+    -- Only records carry this trigger name, and with it the state of their locks.
+    -- Locking and unlocking change no value. Retiring and restoring do.
+    IF TG_NAME = 'bump_row_revision' THEN
+        IF NEW.freeze_state <> OLD.freeze_state AND NEW.retired_at IS NOT DISTINCT FROM OLD.retired_at THEN
+            RETURN NEW;
+        END IF;
+    END IF;
     NEW.row_revision := OLD.row_revision + 1;
     RETURN NEW;
 END;

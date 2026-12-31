@@ -226,8 +226,9 @@ storage, including catalog names that differ from physical table names.
 The `search` crate reads snapshots through the `table_row_archives` compatibility
 view. Soft-delete API access is a separate opt-in.
 A plain physical `deleted` column enables read filtering without enabling client
-deletion. Ordinary SQL updates increment `row_revision`; snapshots and version
-advancement happen when the archive operation is requested. SQL `DELETE` remains
+deletion. Ordinary SQL updates increment `row_revision`, except a change of
+`freeze_state` alone. Snapshots and version advancement happen when the archive
+operation is requested. SQL `DELETE` remains
 a physical delete; use the shared API for soft deletion. Modules can call these
 shared Rust operations from dedicated APIs without implementing their mechanics.
 

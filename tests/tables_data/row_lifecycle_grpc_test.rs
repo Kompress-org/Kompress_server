@@ -359,8 +359,10 @@ fn assert_transition(
     prev_revision: i64,
     state: RowFreezeState,
     retired: bool,
+    // Only retiring and restoring change a value.
+    moved: bool,
 ) {
-    assert!(response.row_revision > prev_revision, "{response:?}");
+    assert_eq!(response.row_revision > prev_revision, moved, "{response:?}");
     assert_eq!(response.freeze_state(), state);
     if retired {
         response
@@ -516,10 +518,10 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
         .await
         .unwrap()
         .into_inner();
-    assert_transition(&frozen, revision, RowFreezeState::Frozen, false);
+    assert_transition(&frozen, revision, RowFreezeState::Frozen, false, false);
     assert_code(
         service
-            .unfreeze_row(authenticated(writer, action(revision, "stale revision")))
+            .unfreeze_row(authenticated(writer, action(revision + 1, "stale revision")))
             .await,
         Code::FailedPrecondition,
     );
@@ -531,7 +533,7 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
         .await
         .unwrap()
         .into_inner();
-    assert_transition(&unfrozen, frozen.row_revision, RowFreezeState::Open, false);
+    assert_transition(&unfrozen, frozen.row_revision, RowFreezeState::Open, false, false);
     let retired = service
         .retire_row(authenticated(
             writer,
@@ -545,6 +547,7 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
         unfrozen.row_revision,
         RowFreezeState::Frozen,
         true,
+        true,
     );
     let restored = service
         .unretire_row(authenticated(
@@ -554,7 +557,7 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
         .await
         .unwrap()
         .into_inner();
-    assert_transition(&restored, retired.row_revision, RowFreezeState::Open, false);
+    assert_transition(&restored, retired.row_revision, RowFreezeState::Open, false, true);
     service
         .freeze_row(authenticated(
             writer,

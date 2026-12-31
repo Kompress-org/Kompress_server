@@ -22,7 +22,12 @@ pub(crate) async fn lock_owned_children(
     children(tx, schema_id, table_id, row_ids, false).await
 }
 
-pub(super) async fn children(
+/// No whole lock is stored on the row, not even one that is switched off for a while.
+pub(super) fn unlocked_sql(table: i64, id: &str) -> String {
+    format!("NOT EXISTS (SELECT 1 FROM table_row_locks l WHERE l.table_definition_id = {table} AND l.row_id = {id} AND l.lock_level <> 'columns')")
+}
+
+pub(in crate::tables_data) async fn children(
     tx: &mut PgConnection,
     schema_id: i64,
     table_id: i64,
@@ -33,9 +38,9 @@ pub(super) async fn children(
     for (child_id, _, column) in super::owned_child_links(tx, table_id, schema_id).await? {
         let child = table_source::load(&mut *tx, child_id).await?;
         let ids: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT id FROM {} WHERE {} = ANY($1) AND NOT deleted AND {}
-               AND (NOT $2 OR (freeze_state = 'open' AND retired_at IS NULL)) ORDER BY id FOR UPDATE",
-            child.physical_relation(), quote(&column), child.scope_predicate(),
+            "SELECT id FROM {} child WHERE {} = ANY($1) AND NOT deleted AND {}
+               AND (NOT $2 OR (retired_at IS NULL AND {})) ORDER BY id{lock}",
+            child.physical_relation(), quote(&column), child.scope_predicate(), unlocked_sql(child_id, "child.id"),
         )))
         .bind(row_ids)
         .bind(open_only)

@@ -98,8 +98,7 @@ async fn freeze_row_in_tx(
     record_change(tx, source, row_id, event).await
 }
 
-/// Release only the manual lock. The shared lock release path advances
-/// a pinned version once when the last lock is released.
+/// Release only the manual lock.
 pub async fn unfreeze_row(
     db_pool: &PgPool,
     profile_name: &str,

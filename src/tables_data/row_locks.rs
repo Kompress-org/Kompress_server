@@ -393,7 +393,7 @@ pub(crate) async fn release_row_lock_changing(
         immutability_status(&error).unwrap_or_else(|| crate::error::internal(error))
     })?;
     if let Some(current_state) = current_state {
-        released.extend(sync_freeze_state(
+        sync_freeze_state(
             tx,
             source,
             schema_id,
@@ -402,9 +402,8 @@ pub(crate) async fn release_row_lock_changing(
             current_state,
             retirement,
         )
-        .await?);
-        // Removing the actual freeze also releases descendants when the mirror was already open.
-        if current_state == FreezeState::Open && RowLockLevel::parse(&level)? == RowLockLevel::Frozen {
+        .await?;
+        if RowLockLevel::parse(&level)? != RowLockLevel::Columns {
             released.extend(apply_to_tree(tx, source, table_definition_id, &[row_id], TreeAction::Reopen).await?);
         }
         released.push((table_definition_id, vec![row_id]));
@@ -760,9 +759,8 @@ pub(crate) async fn release_module_locks(
             immutability_status(&error).unwrap_or_else(|| crate::error::internal(error))
         })?;
         if let Some(source) = &source {
-            released.extend(
-                sync_freeze_states(tx, source, schema_id, table_definition_id, &frozen_rows).await?,
-            );
+            sync_freeze_states(tx, source, schema_id, table_definition_id, &frozen_rows).await?;
+            released.extend(apply_to_tree(tx, source, table_definition_id, &frozen_rows, TreeAction::Reopen).await?);
         }
     }
     Ok(released)
@@ -784,28 +782,14 @@ async fn table_in_schema(
 }
 
 /// [`sync_freeze_state`] for many rows of one table at once.
-async fn sync_freeze_states(
+pub(super) async fn sync_freeze_states(
     tx: &mut PgConnection,
     source: &TableSource,
     schema_id: i64,
     table_definition_id: i64,
     row_ids: &[i64],
-) -> Result<TreeRows, Status> {
-    let reopened = mirror_locks(tx, source, schema_id, table_definition_id, row_ids).await?;
-    if reopened.is_empty() {
-        return Ok(TreeRows::new());
-    }
-    apply_to_tree(tx, source, table_definition_id, &reopened, TreeAction::Reopen).await
-}
-
-pub(super) async fn mirror_locks(
-    tx: &mut PgConnection,
-    source: &TableSource,
-    schema_id: i64,
-    table_definition_id: i64,
-    row_ids: &[i64],
-) -> Result<Vec<i64>, Status> {
-    let updated = sqlx::query_as::<_, (i64, String)>(sqlx::AssertSqlSafe(format!(
+) -> Result<(), Status> {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE {} target SET freeze_state = effective.state
          FROM (
              SELECT target_row.id,
@@ -817,23 +801,17 @@ pub(super) async fn mirror_locks(
                ON held.schema_id = $2 AND held.table_definition_id = $3 AND held.row_id = target_row.id AND held.unlock_id IS NULL
              GROUP BY target_row.id
          ) effective
-         WHERE target.id = effective.id AND {} AND target.freeze_state IS DISTINCT FROM effective.state
-         RETURNING target.id, target.freeze_state",
+         WHERE target.id = effective.id AND {} AND target.freeze_state IS DISTINCT FROM effective.state",
         source.physical_relation(),
         source.scope_predicate()
     )))
     .bind(row_ids)
     .bind(schema_id)
     .bind(table_definition_id)
-    .fetch_all(&mut *tx)
+    .execute(&mut *tx)
     .await
     .map_err(|error| immutability_status(&error).unwrap_or_else(|| crate::error::internal(error)))?;
-    let changed = updated.iter().map(|(id, _)| *id).collect::<Vec<_>>();
-    crate::search::enqueue_row_revisions(tx, source, &changed).await?;
-    let reopened = updated.into_iter().filter_map(|(id, state)| {
-        (state == FreezeState::Open.as_str()).then_some(id)
-    }).collect::<Vec<_>>();
-    Ok(reopened)
+    Ok(())
 }
 
 /// Refuses a generic write the row's locks forbid. `changed_physical_columns`
@@ -1504,8 +1482,7 @@ pub(super) async fn stored_parent(
     .map_err(crate::error::internal)
 }
 
-/// Moves the row's `freeze_state` to the strongest lock still held. Returns
-/// the rows this opened, which are the row and what it owns.
+/// Moves the row's `freeze_state` to the strongest lock in force.
 async fn sync_freeze_state(
     tx: &mut Transaction<'_, Postgres>,
     source: &TableSource,
@@ -1514,7 +1491,7 @@ async fn sync_freeze_state(
     row_id: i64,
     current: FreezeState,
     retirement: Option<RetirementChange>,
-) -> Result<TreeRows, Status> {
+) -> Result<(), Status> {
     let effective = list_row_locks(tx, schema_id, table_definition_id, row_id)
         .await?
         .iter()
@@ -1522,7 +1499,7 @@ async fn sync_freeze_state(
         .max()
         .unwrap_or(FreezeState::Open);
     if effective == current && retirement.is_none() {
-        return Ok(TreeRows::new());
+        return Ok(());
     }
     let (retirement_set, retired_by) = match retirement {
         None => ("", None),
@@ -1557,11 +1534,11 @@ async fn sync_freeze_state(
             "Locked row disappeared while changing its freeze state",
         ));
     }
-    crate::search::enqueue_row_revisions(tx, source, &[row_id]).await?;
-    if current != FreezeState::Open && effective == FreezeState::Open {
-        return apply_to_tree(tx, source, table_definition_id, &[row_id], TreeAction::Reopen).await;
+    // The search index reads the revision. A lock alone leaves it as it was.
+    if retirement.is_some() {
+        crate::search::enqueue_row_revisions(tx, source, &[row_id]).await?;
     }
-    Ok(TreeRows::new())
+    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1611,19 +1588,16 @@ pub(crate) async fn open_rows(
         let owner = crate::catalog::shared::table_source::load(&mut *tx, parent).await?;
         let n = seen.len();
         from.push_str(&format!(
-            " JOIN {} r{n} ON r{n}.id = r{}.{} AND NOT r{n}.deleted
-              AND r{n}.freeze_state = 'open' AND r{n}.retired_at IS NULL
-              AND NOT EXISTS (SELECT 1 FROM table_row_locks l
-                              WHERE l.table_definition_id = {parent} AND l.row_id = r{n}.id AND l.lock_level <> 'columns')",
-            owner.physical_relation(), n - 1, quote(&column),
+            " JOIN {} r{n} ON r{n}.id = r{}.{} AND NOT r{n}.deleted AND r{n}.retired_at IS NULL AND {}",
+            owner.physical_relation(), n - 1, quote(&column), lookup::unlocked_sql(parent, &format!("r{n}.id")),
         ));
         current = parent;
     }
     let active = if source.has_retirement_columns() { " AND r0.retired_at IS NULL" } else { "" };
     sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT r0.id FROM {from} WHERE r0.id = ANY($1) AND NOT r0.deleted AND {}
-           AND r0.freeze_state = 'open'{active} ORDER BY r0.id FOR NO KEY UPDATE",
-        source.scope_predicate(),
+           AND {}{active} ORDER BY r0.id FOR NO KEY UPDATE",
+        source.scope_predicate(), lookup::unlocked_sql(table, "r0.id"),
     )))
     .bind(ids).fetch_all(tx).await.map_err(crate::error::internal)
 }

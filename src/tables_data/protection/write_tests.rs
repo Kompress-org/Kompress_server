@@ -128,6 +128,8 @@ async fn unlocking_a_line_opens_the_locked_tree_until_relocked(pool: sqlx::PgPoo
     let (api, actor) = user(&f).await;
     let root = f.invoice("A").await;
     let line = f.insert("line", vec![("invoice", link(root)), ("amount", eur("1"))]).await;
+    let revisions = async || (f.revision("invoice", root).await, f.revision("line", line).await);
+    let unlocked = revisions().await;
     lock(&f, "invoice", root, "manual", "freeze", None).await;
     let old = unlock_request(&f, &api, actor, "invoice", root).await;
     lock(&f, "line", line, "manual", "freeze", None).await;
@@ -143,6 +145,7 @@ async fn unlocking_a_line_opens_the_locked_tree_until_relocked(pool: sqlx::PgPoo
     let status = open.unlock.unwrap();
     assert!(status.by_you && status.locks_at.is_some());
     assert_eq!(status.record, Some(record("invoice", root)));
+    assert_eq!(revisions().await, unlocked);
     stale(api.unlock_record(request(actor, input)).await.unwrap_err());
     let save = edit(&f, "line", line, vec![("amount", eur("3"))]).await;
     api.put_table_data(request(actor, save)).await.unwrap();
