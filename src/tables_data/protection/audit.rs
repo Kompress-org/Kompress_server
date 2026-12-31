@@ -80,14 +80,16 @@ pub(in crate::tables_data) struct Save {
 }
 
 impl Save {
+    /// Only the person who unlocked the record can change it.
     pub(in crate::tables_data) async fn begin(
         tx: &mut Transaction<'_, Postgres>,
         table: &ResolvedTable,
         actor: Option<Uuid>,
         row: Option<i64>,
         changes: Option<&crate::catalog::shared::row_data::PhysicalRow<crate::catalog::shared::cell::Cell>>,
+        unlocks: &mut Unlocks,
     ) -> Result<Option<Box<Self>>, Status> {
-        let active = state::active(tx, table.schema_id).await?;
+        let active = unlocks.load(tx).await?;
         if active.is_empty() { return Ok(None); }
         let id = table.table_definition_id;
         let mut keys = match row {
@@ -103,7 +105,7 @@ impl Save {
             keys.extend(state::ancestors(tx, (parent, link)).await?);
         }
         let mut writer = None;
-        for open in active.into_iter().filter(|open| keys.contains(&open.root())) {
+        for open in active.iter().filter(|open| keys.contains(&open.root())) {
             if Some(open.unlocked_by) != actor {
                 return Err(open.busy());
             }

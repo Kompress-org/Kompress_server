@@ -992,3 +992,23 @@ async fn an_unlock_ends_with_its_record_and_locking_it_again_is_no_error(pool: s
         record: Some(record("orders", order)), unlock_id: open.id,
     })).await.unwrap();
 }
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn an_issued_record_refuses_with_the_sentence_it_stored(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    let [_, order, line] = orders(&f).await;
+    let (_, orders) = f.ids("orders").await;
+    let (_, actor) = user(&f).await;
+    let mut tx = write_transaction::begin(&f.pool).await.unwrap();
+    row_lifecycle::seal_after_posting(&mut tx, orders, order, "connect_tables", "sealed:1:2:3".into(), actor).await.unwrap();
+    write_transaction::commit(tx, None).await.unwrap();
+    let closed = crate::i18n::text("server-record-closed");
+    let refusal = f.try_update("orders", order, vec![("name", text("B"))]).await.unwrap_err();
+    assert_eq!(refusal.message(), closed);
+    let refusal = f.try_update("line", line, vec![("quantity", int(2))]).await.unwrap_err();
+    assert_eq!(refusal.message(), crate::i18n::text_args("server-owner-sealed", &[
+        ("table", "orders".into()), ("row", order.to_string()), ("detail", closed),
+    ]));
+    assert_eq!(common::grpc_error::protected_record(&refusal), Some(record("line", line)));
+}

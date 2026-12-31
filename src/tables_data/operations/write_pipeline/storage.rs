@@ -743,6 +743,7 @@ pub(crate) struct ImportChanges {
     changes: Vec<live_results::Change>,
     balances: TouchedTargets,
     rows: Vec<ImportedRow>,
+    pub(in crate::tables_data::operations) unlocks: crate::tables_data::protection::Unlocks,
 }
 
 struct ImportedRow {
@@ -786,7 +787,8 @@ impl ImportChanges {
         pool: &sqlx::PgPool,
         indexer: &tokio::sync::mpsc::Sender<crate::search::IndexCommand>,
     ) -> Result<(), Status> {
-        let Self { schema, rows, changes, balances } = std::mem::take(self);
+        let Self { schema, rows, changes, balances, unlocks } = std::mem::take(self);
+        self.unlocks = unlocks;
         let Some(schema) = schema else { return Ok(()) };
         let mut saves = rows.iter().map(|row| {
             let mut save = live_results::Saving::new(&schema, row.id, &row.changes, CheckSite::Current);

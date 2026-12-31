@@ -169,6 +169,13 @@ impl RowLockRecord {
         self.covers_lines().then(|| period.map_or(LookupHold::Manual, LookupHold::Period))
     }
 
+    /// Closed for good, or by the issue of a document. Both store the sentence a person reads.
+    fn closes(&self) -> bool {
+        self.lock_level == RowLockLevel::Sealed
+            || !self.reason.is_empty()
+                && [crate::documents::ID, crate::modules::connect_tables::ID].contains(&self.owner_module.as_str())
+    }
+
     fn owner(&self) -> String {
         format!("{}:{}", self.owner_module, self.owner_ref)
     }
@@ -849,30 +856,7 @@ async fn guard_locks(
                 Some(column)
             }
         };
-        if let Some(id) = crate::capabilities::registry().column_lock_source(tx, lock).await?
-            && let Some(table) = crate::catalog::repo::tables::name_by_id(&mut **tx, id)
-                .await.map_err(crate::error::internal)?
-        {
-            return Err(crate::i18n::status_args(
-                Code::FailedPrecondition, "server-row-lock-source", &[("table", table)],
-            ));
-        }
-        // A closed record also holds the columns of the posting that closed it.
-        let closed: Option<String> = sqlx::query_scalar(
-            "SELECT reason FROM table_row_locks
-             WHERE schema_id = $1 AND owner_module = $2 AND owner_ref = $3 AND lock_level = $4 LIMIT 1",
-        )
-        .bind(schema_id).bind(&lock.owner_module).bind(&lock.owner_ref).bind(RowLockLevel::Sealed.as_str())
-        .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
-        if let Some(reason) = closed {
-            return Err(sealed(&reason));
-        }
-        if let Some(column) = column {
-            return Err(column_locked(tx, table_definition_id, lock, column).await);
-        }
-        return Err(crate::i18n::status_args(
-            Code::FailedPrecondition, "server-row-lock-columns-delete", &[("owner", lock.owner())],
-        ));
+        return Err(column_locked(tx, table_definition_id, lock, column.map(String::as_str)).await);
     }
     if matches!(mutation_kind, RowMutationKind::Update) && !changed_physical_columns.is_empty() {
         lookup::guard_retarget(tx, schema_id, table_definition_id, row_id, changed_physical_columns).await?;
@@ -948,13 +932,16 @@ pub(crate) async fn guard_enum_ledger_projection(
 ) -> Result<(), Status> {
     let (schema_id, policy) = ledger_policy(tx, table_id).await?;
     let locks = list_row_locks(tx, schema_id, table_id, row_id).await?;
-    if let Err(status) = reject_sealed(&locks) {
-        return Err(protection::at_row(tx, table_id, row_id, status).await);
-    }
-    if let Some(lock) = locks.iter().find(|lock| {
+    let refused = if let Err(status) = reject_closed(&locks) {
+        Some(status)
+    } else if let Some(lock) = locks.iter().find(|lock| {
         lock.lock_level == RowLockLevel::Columns && lock.locked_columns.iter().any(|name| name == column)
     }) {
-        let status = column_locked(tx, table_id, lock, column).await;
+        Some(column_locked(tx, table_id, lock, Some(column)).await)
+    } else {
+        None
+    };
+    if let Some(status) = refused {
         return Err(protection::at_row(tx, table_id, row_id, status).await);
     }
     if policy.owner_link_column.is_some() {
@@ -995,8 +982,16 @@ pub(crate) fn reject_sealed(locks: &[RowLockRecord]) -> Result<(), Status> {
     Ok(())
 }
 
+/// An issue closes the record it was made from as firmly as a seal, until a person unlocks it.
+fn reject_closed(locks: &[RowLockRecord]) -> Result<(), Status> {
+    match locks.iter().find(|lock| lock.lock_level != RowLockLevel::Columns && lock.closes()) {
+        Some(lock) => Err(sealed(&lock.reason)),
+        None => Ok(()),
+    }
+}
+
 fn reject_frozen(locks: &[RowLockRecord]) -> Result<(), Status> {
-    reject_sealed(locks)?;
+    reject_closed(locks)?;
     if let Some(lock) = locks
         .iter()
         .find(|lock| lock.lock_level == RowLockLevel::Frozen)
@@ -1020,12 +1015,33 @@ fn reject_frozen(locks: &[RowLockRecord]) -> Result<(), Status> {
     Ok(())
 }
 
+/// Names the record to change instead, the sentence stored with the lock, or its owner.
+/// Without a column the whole row was to be deleted.
 async fn column_locked(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,
     lock: &RowLockRecord,
-    column: &str,
+    column: Option<&str>,
 ) -> Status {
+    match crate::capabilities::registry().column_lock_source(tx, lock).await {
+        Err(status) => return status,
+        Ok(None) => {}
+        Ok(Some(id)) => match crate::catalog::repo::tables::name_by_id(&mut **tx, id).await {
+            Err(error) => return crate::error::internal(error),
+            Ok(None) => {}
+            Ok(Some(table)) => return crate::i18n::status_args(
+                Code::FailedPrecondition, "server-row-lock-source", &[("table", table)],
+            ),
+        },
+    }
+    if lock.closes() {
+        return sealed(&lock.reason);
+    }
+    let Some(column) = column else {
+        return crate::i18n::status_args(
+            Code::FailedPrecondition, "server-row-lock-columns-delete", &[("owner", lock.owner())],
+        );
+    };
     let column = column_label(tx, table_definition_id, column).await;
     crate::i18n::status_args(
         Code::FailedPrecondition,
@@ -1264,9 +1280,15 @@ async fn lock_owners(
             let state = FreezeState::parse(
                 row.try_get("freeze_state").map_err(crate::error::internal)?,
             )?;
+            let locks = if state == FreezeState::Open || access == OwnerAccess::Reference {
+                Vec::new()
+            } else {
+                list_row_locks(&mut *tx, source.schema_id, table_id, id).await?
+            };
+            let closed = reject_closed(&locks);
             let blocked = match access {
                 OwnerAccess::Change | OwnerAccess::CheckEditable => state != FreezeState::Open,
-                OwnerAccess::EnumLedger => state == FreezeState::Sealed,
+                OwnerAccess::EnumLedger => state == FreezeState::Sealed || closed.is_err(),
                 OwnerAccess::Reference => false,
             };
             if retired || blocked {
@@ -1276,9 +1298,8 @@ async fn lock_owners(
                 let mut args = vec![("table", source.relation.clone()), ("row", id.to_string())];
                 let key = if retired {
                     "server-owner-retired"
-                } else if state == FreezeState::Sealed {
-                    let locks = list_row_locks(&mut *tx, source.schema_id, table_id, id).await?;
-                    let refusal = reject_sealed(&locks).err().unwrap_or_else(|| sealed(""));
+                } else if state == FreezeState::Sealed || closed.is_err() {
+                    let refusal = closed.err().unwrap_or_else(|| sealed(""));
                     args.push(("detail", refusal.message().to_owned()));
                     "server-owner-sealed"
                 } else {

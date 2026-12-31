@@ -16,7 +16,7 @@ use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::system_table::reject_system_table_rows_by_name;
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
 use crate::table_validation::calculated::CheckSite;
-use crate::tables_data::{protection::Save, write_transaction};
+use crate::tables_data::{protection::{Save, Unlocks}, write_transaction};
 use tokio::sync::mpsc;
 use tracing::warn;
 
@@ -357,7 +357,6 @@ async fn prepare_post(
     let mut mapped_links = None;
     let mut import_changes = None;
     let mut reference_match = common::proto::kompress::tables_data::ImportReferenceMatch::Key;
-    let connected = matches!(input, IncomingRow::Connected(_));
     let site = input.site();
     let mut parsed = match input {
         IncomingRow::Import { data, links, reference_match: mode, changes, row_index } => {
@@ -544,8 +543,11 @@ async fn prepare_post(
         }
     }
     let evaluated = resolved_row.evaluate(tx, selected_by_user_id).await?;
-    let audit = Save::begin(tx, &resolved, selected_by_user_id, None, Some(evaluated.changes())).await?;
-    let audit = audit.filter(|_| !connected);
+    let mut unlocks = Unlocks::default();
+    let audit = Save::begin(
+        tx, &resolved, selected_by_user_id, None, Some(evaluated.changes()),
+        import_changes.as_mut().map_or(&mut unlocks, |(changes, _)| &mut changes.unlocks),
+    ).await?;
     let timings = evaluated.timings;
     if table_def.deferred.is_empty() {
         if let Some(review) = duplicate_review.take()

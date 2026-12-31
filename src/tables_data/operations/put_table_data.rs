@@ -361,9 +361,9 @@ async fn prepare_put(
         ));
     }
 
-    let audit = Save::begin(tx, &resolved, selected_by_user_id, Some(record_id), Some(&parsed.data)).await?;
-    let audit = audit.filter(|_| !matches!(purpose, UpdatePurpose::Mapped(..)));
-
+    let audit = Save::begin(
+        tx, &resolved, selected_by_user_id, Some(record_id), Some(&parsed.data), &mut Default::default(),
+    ).await?;
     // Explicit automatic choices on calculated links need the same review
     // as selected links, even though their destinations are computed later.
     let explicit_links = parsed.explicit_links();
