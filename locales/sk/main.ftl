@@ -665,7 +665,6 @@ server-document-link-required = Na vytvorenie dokumentu potrebuje záznam { $rec
 server-46ac361f49a7 = Zdrojový záznam dokumentu neexistuje
 server-bf86e89e03df = Dáta dokumentu musia byť objekt s veľkosťou najviac 16 MiB
 server-e4136314fb1f = Väzba dokumentu má neúplný zdroj
-server-43de97292806 = Použite ApplyInvoiceTemplateTable s typovanými tabuľkami a väzbami polí schválenými administrátorom
 server-daeed4c50d96 = Názov šablóny je povinný
 server-70b831bc5a71 = Vyžaduje sa kladný identifikátor verzie šablóny dokumentu
 server-57318ff7ee1f = Názov profilu je povinný

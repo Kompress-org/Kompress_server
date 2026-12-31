@@ -665,7 +665,6 @@ server-document-link-required = A dokumentum létrehozásához a(z) { $record } 
 server-46ac361f49a7 = A dokumentum egyik forrásrekordja nem létezik
 server-bf86e89e03df = A dokumentum adatainak legfeljebb 16 MiB-os objektumnak kell lenniük
 server-e4136314fb1f = A dokumentumkapcsolat forrása hiányos
-server-43de97292806 = Használja az ApplyInvoiceTemplateTable műveletet adminisztrátor által jóváhagyott típusos táblákkal és mezőkapcsolatokkal
 server-daeed4c50d96 = A sablon neve kötelező
 server-70b831bc5a71 = A dokumentumsablon verziójának pozitív azonosítója szükséges
 server-57318ff7ee1f = A profil neve kötelező

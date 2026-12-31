@@ -665,7 +665,6 @@ server-document-link-required = Record { $record } needs a link in column { $col
 server-46ac361f49a7 = A document source record does not exist
 server-bf86e89e03df = Document data must be an object of at most 16 MiB
 server-e4136314fb1f = Document binding has an incomplete source
-server-43de97292806 = Use ApplyInvoiceTemplateTable with administrator-approved typed tables and field bindings
 server-daeed4c50d96 = Template name is required
 server-70b831bc5a71 = A positive document template version ID is required
 server-57318ff7ee1f = Profile name is required
