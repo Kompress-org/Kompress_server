@@ -759,6 +759,72 @@ fn a_proforma_asks_for_the_money_and_names_no_tax() {
     assert_eq!(wrong["warning"], "Predfaktúra má mať typ dokladu 380.");
 }
 
+/// The finished invoice with other numbers of its order.
+fn ordered(reference: &str) -> String {
+    ordinary().replace("<cbc:ID>OBJ-1</cbc:ID>", reference)
+}
+
+#[test]
+fn every_document_names_the_order_of_the_seller_and_of_the_buyer() {
+    for (reference, order) in [
+        ("<cbc:ID>PO-1</cbc:ID><cbc:SalesOrderID>SO-1</cbc:SalesOrderID>", Some("Objednávka: SO-1/PO-1")),
+        ("<cbc:ID>N/A</cbc:ID><cbc:SalesOrderID>SO-1</cbc:SalesOrderID>", Some("Objednávka: SO-1")),
+        ("<cbc:ID>n/a</cbc:ID><cbc:SalesOrderID>SO-1</cbc:SalesOrderID>", Some("Objednávka: SO-1")),
+        ("<cbc:SalesOrderID>SO-1</cbc:SalesOrderID>", Some("Objednávka: SO-1")),
+        ("<cbc:ID>PO-1</cbc:ID>", Some("Objednávka: PO-1")),
+        ("<cbc:ID>SO-1</cbc:ID><cbc:SalesOrderID>SO-1</cbc:SalesOrderID>", Some("Objednávka: SO-1")),
+        ("<cbc:ID>N/A</cbc:ID>", None),
+        ("", None),
+    ] {
+        for document in DOCUMENTS {
+            let printed = data(document, Language::Slovak, &ordered(reference));
+            // Only the invoice names its delivery note beside the order.
+            let note = (document == Document::Invoice).then_some("Dodací list: DL-7");
+            let expected: Vec<_> = order.into_iter().chain(note).collect();
+            assert_eq!(printed["orders"], json!(expected), "{document:?} {reference}");
+            assert!(!printed.to_string().to_uppercase().contains("N/A"), "{document:?} {reference}");
+        }
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn long_order_numbers_stay_beside_the_payment() {
+    let short = ordered("<cbc:ID>PO-4500012345</cbc:ID><cbc:SalesOrderID>ZAK-2027-000123</cbc:SalesOrderID>");
+    let long = ordered(
+        "<cbc:ID>4500012345000000000000000000</cbc:ID><cbc:SalesOrderID>ZAK-2027-00000000000000000123</cbc:SalesOrderID>",
+    );
+    for document in DOCUMENTS {
+        let beside_payment = |order: &str| {
+            if document == Document::DeliveryNote {
+                order.to_owned()
+            } else {
+                format!("{order:<45}spôsob úhrady: prevod")
+            }
+        };
+        for (body, expected) in [
+            (&short, vec![beside_payment("Objednávka: ZAK-2027-000123/PO-4500012345")]),
+            // Too long for its place, so it breaks behind the slash.
+            (
+                &long,
+                vec![
+                    beside_payment("Objednávka:"),
+                    "ZAK-2027-00000000000000000123/".to_owned(),
+                    "4500012345000000000000000000".to_owned(),
+                ],
+            ),
+        ] {
+            let lines = printed_lines(document, Language::Slovak, body).await;
+            assert!(lines.iter().all(|line| line.chars().count() <= 75), "{document:?}\n{}", lines.join("\n"));
+            assert!(
+                lines.windows(expected.len()).any(|found| found == expected.as_slice()),
+                "{document:?}\n{}",
+                lines.join("\n")
+            );
+        }
+    }
+}
+
 #[test]
 fn a_delivery_note_carries_no_price_and_a_place_for_the_driver() {
     let body = format!("{}{RICH_LINE}<cbc:Note>Tajná poznámka</cbc:Note>", ordinary());

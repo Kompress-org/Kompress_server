@@ -646,9 +646,20 @@ impl<'a> Writer<'a> {
         self.labelled("currency", foreign.unwrap_or_default())
     }
 
+    /// The number the seller gave the order, behind it the one of the buyer, `SO-1/PO-1`.
+    fn order(&self) -> String {
+        let reference = part(self.root, &["OrderReference"]);
+        let sales_order = text(reference, "SalesOrderID");
+        let mut buyer_order = text(reference, "ID");
+        // UBL demands an ID, so `N/A` stands there when the buyer gave no number.
+        if buyer_order.eq_ignore_ascii_case("N/A") || buyer_order == sales_order {
+            buyer_order.clear();
+        }
+        joined([sales_order, buyer_order], "/")
+    }
+
     fn orders(&self) -> Vec<String> {
-        let mut orders =
-            vec![self.labelled("order", text(part(self.root, &["OrderReference"]), "ID"))];
+        let mut orders = vec![self.labelled("order", self.order())];
         if self.document == StandardDocument::Invoice {
             let note = text(part(self.root, &["DespatchDocumentReference"]), "ID");
             orders.push(self.labelled("delivery-note", note));
