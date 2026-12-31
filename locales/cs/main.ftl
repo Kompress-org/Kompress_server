@@ -661,7 +661,6 @@ server-document-copy-column = Tabulka { $table } v cílovém profilu nemá sloup
 server-document-lost-source = Šablona dokumentu { $template } přišla o sloupec, který potřebuje { $field }.
 server-document-collection-limit = Seznam { $collection } překračuje limit { $limit } řádků na jeden nadřazený záznam.
 server-document-record-missing = Zdrojový záznam dokumentu { $record } chybí v tabulce s ID { $table }.
-server-document-link-required = Pro vytvoření dokumentu potřebuje záznam { $record } propojení ve sloupci { $column }.
 server-46ac361f49a7 = Zdrojový záznam dokumentu neexistuje
 server-bf86e89e03df = Data dokumentu musí být objekt o velikosti nejvýše 16 MiB
 server-e4136314fb1f = Vazba dokumentu má neúplný zdroj

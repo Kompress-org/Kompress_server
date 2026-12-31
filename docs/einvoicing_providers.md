@@ -26,9 +26,10 @@ invoices. Kompress never picks an account based on its name.
 You can use the Slovak preset without connecting a postman. The same steps
 apply to invoices entered by hand, imported records and invoices from orders.
 
-1. Select the draft. Check **Issue date** and edit it on the invoice if needed.
-   A connected order can set the initial date. Subsequent changes to the order
-   preserve your choice. Choose a PDF template if several are available.
+1. Select the draft and check **Issue date**. When a connection takes it from a
+   column of the order, it always follows that column, so change it on the
+   order. Otherwise edit it on the invoice if needed.
+   Choose a PDF template if several are available.
    Preview or download the PDF and XML. Preview creates no Documents draft,
    takes no issue lock and contacts no postman.
 2. Choose **Mark as issued** and review the confirmation. An unavailable file has a

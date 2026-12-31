@@ -3525,6 +3525,90 @@ async fn invoice_paths_follow_declared_links_and_reject_scalar_hops() {
 
 #[tokio::test]
 #[serial_test::serial]
+async fn an_empty_required_link_is_null_and_the_template_decides() {
+    use common::proto::kompress::document_data::{
+        DocumentRevisionRequest, RenderDocumentPreviewRequest,
+        document_data_service_server::DocumentDataService, render_document_preview_request::Source,
+    };
+    use common::proto::kompress::table_definition::{LinkMode, SetColumnRequiredRequest};
+
+    let db = setup_isolated_db().await;
+    let profile = unique_profile_name();
+    test_support::enable_profile_modules(&db, &profile, &["documents"]).await;
+    let column = |name: &str, kind: &str| ColumnDefinition {
+        name: name.into(), field_type: kind.into(), ..Default::default()
+    };
+    let table = |name: &str, columns: Vec<ColumnDefinition>| PostTableDefinitionRequest {
+        profile_name: profile.clone(),
+        table_name: name.into(),
+        row_display_columns: vec![columns[0].name.clone()],
+        columns,
+        ..Default::default()
+    };
+    post_table_definition(&db, table("buyers", vec![column("Name", "text")])).await.unwrap();
+    let name = format!("invoice_{}", uuid::Uuid::new_v4().simple());
+    let template = register_document_template_version(&db, DocumentTemplateVersionInput {
+        template_name: name.clone(),
+        input_table_name: "invoices".into(),
+        format: DocumentFormat::Typst,
+        source_code: r#"#let kompress_fields = ("buyer.name",)
+#let kompress_render(data) = {
+  if data.buyer.name == none { [#metadata("Chýba kupujúci") <kompress-warning>] }
+  [Buyer #data.buyer.name]
+}"#.into(),
+        renderer_version: "typst 0.15.1".into(),
+        pdf_layout: None,
+        created_by: None,
+    }).await.unwrap();
+    let mut binding = regular_binding("buyer.name", "", "Buyer");
+    binding.source_table_name = "buyers".into();
+    binding.source_column_name = "Name".into();
+    apply_invoice_template_table(&db, ApplyInvoiceTemplateTableRequest {
+        issue_closure: None,
+        clear_issue_closure: false,
+        profile_name: profile.clone(), template_name: name.clone(), template_version_id: template.id,
+        existing_tables: None, detach: false,
+        tables: vec![InvoiceTemplateTableDefinition {
+            collection_path: String::new(),
+            definition: Some(table("invoices", vec![column("Number", "text"), ColumnDefinition {
+                link_mode: LinkMode::Lookup as i32, ..column("Buyer", "link(buyers)")
+            }])),
+        }],
+        field_bindings: vec![binding],
+    }).await.unwrap();
+    let invoice = insert_source_row(&db, &profile, "invoices", &[("Number", Kind::Text("1".into()))]).await;
+
+    // The row is older than the rule that requires its link.
+    let (column_id, expected_row_version): (i64, i64) = sqlx::query_as(
+        "SELECT col.id, own.row_revision FROM table_definition_columns col JOIN table_definitions own ON own.id = col.table_definition_id
+         WHERE own.id = $1 AND col.display_name = 'Buyer'",
+    ).bind(invoice.table_def_id).fetch_one(&db).await.unwrap();
+    server::table_definition::set_column_required(&db, SetColumnRequiredRequest {
+        profile_name: profile.clone(), table_name: "invoices".into(), column_id, required: true, expected_row_version,
+    }).await.unwrap();
+
+    let draft = automatic_document(&db, &profile, &name, invoice.record_id).await;
+    let refreshed = refresh_document_draft(&db, FinalizeDocumentInput {
+        profile_name: profile.clone(),
+        document_run_id: draft.document_run_id,
+        expected_version_number: draft.version_number,
+    }, None, None).await.unwrap();
+    assert_eq!(refreshed.data, json!({"buyer": {"name": null}}));
+    let service = server::documents::grpc::DocumentDataServiceImpl { db_pool: db.clone() };
+    let pdf = service.render_document_preview(test_support::superadmin_request(RenderDocumentPreviewRequest {
+        source: Some(Source::Revision(DocumentRevisionRequest {
+            profile_name: profile.clone(),
+            document_id: refreshed.document_run_id,
+            expected_version_number: refreshed.version_number,
+        })),
+        ..Default::default()
+    })).await.unwrap().into_inner();
+    assert!(pdf.content.starts_with(b"%PDF-"));
+    assert_eq!(pdf.warnings, ["Chýba kupujúci"]);
+}
+
+#[tokio::test]
+#[serial_test::serial]
 async fn lookup_refresh_preserves_the_layout_and_requires_review_before_issue() {
     use common::proto::kompress::table_definition::LinkMode;
 

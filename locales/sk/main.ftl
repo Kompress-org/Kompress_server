@@ -661,7 +661,6 @@ server-document-copy-column = Tabuľka { $table } v cieľovom profile nemá stĺ
 server-document-lost-source = Šablóna dokumentu { $template } prišla o stĺpec, ktorý potrebuje { $field }.
 server-document-collection-limit = Zoznam { $collection } prekračuje limit { $limit } riadkov na jeden nadradený záznam.
 server-document-record-missing = Zdrojový záznam dokumentu { $record } chýba v tabuľke s ID { $table }.
-server-document-link-required = Na vytvorenie dokumentu potrebuje záznam { $record } prepojenie v stĺpci { $column }.
 server-46ac361f49a7 = Zdrojový záznam dokumentu neexistuje
 server-bf86e89e03df = Dáta dokumentu musia byť objekt s veľkosťou najviac 16 MiB
 server-e4136314fb1f = Väzba dokumentu má neúplný zdroj

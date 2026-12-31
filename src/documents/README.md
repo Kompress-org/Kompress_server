@@ -220,6 +220,19 @@ pipe. The compiler can read only the supplied in-memory sources and data.
 Host fonts, local files and downloaded packages are unavailable. Compilation
 produces the PDF and physical page count in one pass.
 
+A Typst template decides itself what missing data means. An empty link reaches
+it as `none`, also when its column is required. The template can:
+
+- print a blank and say nothing,
+- print the PDF and warn: `[#metadata("Missing buyer") <kompress-warning>]`,
+- refuse the PDF: `panic("Missing buyer")`. The person sees this text as the error.
+
+A warning stands behind `set page` and prints nothing itself. `DocumentPdf`
+returns the warnings in document order, without repeats, at most 32 of
+512 characters each. The desktop shows them above the PDF. The review of an
+outgoing invoice lists them as warnings, and the invoice can still be issued.
+Warnings of the Typst compiler are not returned.
+
 At most two renders run concurrently, with one available to previews.
 If the renderer is busy, the server retries up to three times, waiting
 up to 0.5, 1.5 and 3 seconds. A free worker wakes the request early.
