@@ -199,16 +199,10 @@ async fn document(db: &DatabaseContext, sent: &Document, id: i64, case: Case) {
         assert_eq!(creditor["Scheme"], "SEPA");
         assert_eq!(creditor["Identifier"], source["SEPA creditor ID"]);
     }
-    if case == Case::Kind("381") {
-        let ids = child_ids(db, "received_accounts", "Invoice", id).await;
-        assert_eq!(ids.len(), 1);
-        assert_eq!(row(db, "received_accounts", ids[0]).await["Payment means"], "1");
-    } else {
-        children(db, "accounts", "Invoice", sent.id, id, &[
-            "Payment means", "Payment ID", "IBAN", "Account name", "Payment provider ID", "Card last 4 to 6 digits",
-            "Card network ID", "Card holder", "Mandate reference", "Debited account",
-        ]).await;
-    }
+    children(db, "accounts", "Invoice", sent.id, id, &[
+        "Payment means", "Payment ID", "IBAN", "Account name", "Payment provider ID", "Card last 4 to 6 digits",
+        "Card network ID", "Card holder", "Mandate reference", "Debited account",
+    ]).await;
     children(db, "references", "Invoice", sent.id, id, &["Original invoice number", "Original issue date"]).await;
     children(db, "attachments", "Invoice", sent.id, id, &[
         "Document ID", "Document type code", "Description", "File name", "MIME type", "Content", "URI",

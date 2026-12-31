@@ -4,7 +4,7 @@
 use uuid::Uuid;
 
 use crate::db::DatabaseContext;
-use crate::modules::einvoicing::{ID, prepared, protocol::Protocol, service, storage, ubl::Node};
+use crate::modules::einvoicing::{ID, protocol::Protocol, service, storage, ubl::Node};
 use crate::modules::xml;
 use crate::tables_data::row_locks::{self, RowLockLevel, RowLockSpec};
 use crate::tables_data::write_transaction;
@@ -32,7 +32,7 @@ pub(crate) async fn seed(
     let sources: Vec<_> = template.scopes.iter().flat_map(|scope| {
         std::iter::once(scope.table_id).chain(scope.linked.iter().map(|(_, table)| table.id))
     }).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
-    let exported = prepared::export(&mut tx, schema, &template, record, None).await.unwrap();
+    let exported = xml::service::export_template_on(&mut tx, schema, &template, record).await.unwrap();
     let (table, text) = (exported.table_id, exported.xml);
     let document = xml::parse(&text).unwrap();
     let digest = crate::digest::sha256_hex(text.as_bytes());

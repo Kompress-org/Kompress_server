@@ -3358,6 +3358,7 @@ server-outgoing-empty-template = Vybraná šablona vytvořila prázdný dokument
 server-outgoing-unavailable-validator = Místní validátor Peppol nevrátil použitelnou zprávu.
 server-outgoing-pending = Pošťák nepotvrdil výsledek předchozího odeslání. Před vystavením faktury ověřte jeho výsledek.
 server-invoice-original-required = Před použitím položek propojte již vystavenou původní fakturu.
+server-invoice-issue-date = Faktura nemá datum vystavení. Před vystavením ho doplňte.
 server-outgoing-frozen-field = Tato šablona nebo mapování XML vyžaduje údaje, které se při vystavení faktury neuložily. Vyberte jinou šablonu nebo jiné mapování.
 server-invoice-check-first = Před odesláním záznam zkontrolujte.
 server-manual-override = Potvrďte vystavení faktury i přes chyby při kontrole.

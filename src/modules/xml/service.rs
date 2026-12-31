@@ -198,16 +198,6 @@ pub(crate) async fn export_template_on(
     template: &Template,
     record_id: i64,
 ) -> Result<ExportedRecord, Status> {
-    exported(template, &load_template_on(connection, schema_id, template, record_id).await?)
-}
-
-/// What [`export_template_on`] renders, for a module that completes values first.
-pub(crate) async fn load_template_on(
-    connection: &mut PgConnection,
-    schema_id: i64,
-    template: &Template,
-    record_id: i64,
-) -> Result<Record, Status> {
     let table_id = template.scopes[0].table_id;
     let owner = crate::catalog::repo::tables::schema_id_by_id(&mut *connection, table_id)
         .await
@@ -219,10 +209,10 @@ pub(crate) async fn load_template_on(
             &[("v0", template.name.clone())],
         ));
     }
-    data::load_record(connection, template, record_id).await
+    exported(template, &data::load_record(connection, template, record_id).await?)
 }
 
-pub(crate) fn exported(template: &Template, record: &Record) -> Result<ExportedRecord, Status> {
+fn exported(template: &Template, record: &Record) -> Result<ExportedRecord, Status> {
     Ok(ExportedRecord {
         xml: render(template, record)?,
         table_id: template.scopes[0].table_id,

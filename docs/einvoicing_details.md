@@ -15,8 +15,13 @@ unchanged until you supply the new values.
 
 Set **Electronic address** and **Electronic address scheme** on the
 `einvoice_adresar` rows used to match incoming documents. For a Slovak
-company, XML preparation can fill a missing endpoint from its ten-digit
-DIČ under scheme `0245`. This leaves the stored address book unchanged.
+company, two formulas in the address book suggest its DIČ under scheme
+`0245`. You can overwrite both. If you clear them, the address stays blank
+in the XML as well.
+
+An open invoice always shows the seller and buyer from the address book.
+Correct them there. Once the invoice is locked or issued, it keeps the
+details it had.
 
 ## Price an item or service
 
@@ -26,8 +31,9 @@ For an exemption, you can give the applicable **Exemption reason code**
 alongside the **Exemption reason** on the VAT row.
 Enter **Price base quantity** 1 for a unit price. For a price of 12.00 EUR per 100
 pieces, set the base to 100. A quantity of 25 then costs 3.00 EUR before
-discounts and VAT. Use the same unit for the price and quantity. The
-preset defaults to `C62` and also accepts codes such as `HUR` for hours.
+discounts and VAT. Use the same unit for the price and quantity. Enter a
+code such as `H87` for pieces or `HUR` for hours. A blank unit stays blank
+in the XML.
 
 Use **Description** for additional product information and **Line note**
 for a comment on the transaction. **Buyer item ID**, **Seller item ID**,

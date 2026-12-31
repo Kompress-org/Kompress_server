@@ -45,7 +45,7 @@ pub(super) struct Line {
 }
 
 impl Line {
-    // A manually selected address belongs to the draft until its match keys change.
+    // A suggested seller belongs to the draft until its match keys change.
     pub async fn read(group: &api::Group, eval: &mut Eval<'_, '_>) -> Result<Self> {
         let mut line = Self {
             group: group.key.clone(),
@@ -98,7 +98,7 @@ impl Line {
         old: Option<&Record>,
         prior: Option<&Self>,
         back: Option<&api::Column>,
-    ) -> Result<Option<(Values, Vec<InputSource>)>> {
+    ) -> Result<Option<(Values, Vec<InputSource>, Vec<i64>)>> {
         if !target.can_create
             || eval
                 .rows
@@ -111,6 +111,7 @@ impl Line {
         let relation = eval.store.relation(need(&target.table)?.id).await?;
         let mut values = Values::new();
         let mut sources = Vec::new();
+        let mut keep_empty = Vec::new();
         if let Some(back) = back {
             self.locked.insert(back.id);
             if old.is_none() {
@@ -130,7 +131,7 @@ impl Line {
                 }
                 _ => false,
             };
-            if old.is_some() && !reset && matches!(expr.kind, Some(Kind::Ask(_) | Kind::Fixed(_))) {
+            if old.is_some() && !reset && matches!(expr.kind, Some(Kind::Ask(_))) {
                 continue;
             }
             let (value, kind) = match need(&expr.kind)? {
@@ -144,57 +145,45 @@ impl Line {
             if blank(&value) {
                 sources.extend(eval.blank_sources(expr, column).await?);
             }
+            // The connection supplies every cell, also a blank one. Only a question is for the person.
             let supplied = match kind {
-                Kind::Ask(_) | Kind::Fixed(_) => false,
+                Kind::Ask(_) => false,
                 Kind::Row(key) => {
                     reset = prior.is_some_and(|p| p.keys.get(key) != self.keys.get(key));
-                    if !reset
-                        && self.keys.contains_key(key)
-                        && prior.is_some_and(|p| !p.locked.contains(&column.id))
-                        && let Some(row) = old
-                        && !row.read(column)?.is_empty()
-                    {
-                        continue;
-                    }
                     !group
                         .targets
                         .iter()
                         .any(|t| t.key == *key && t.suggest_last)
                 }
-                _ => true,
+                _ => !(value.is_empty() && plan::certain::asks(expr)),
             };
+            let held = prior.is_some_and(|p| p.locked.contains(&column.id));
+            // Without its source value, the cell goes back to the question.
+            reset |= held && !supplied;
             if old.is_some() && !supplied && !reset {
                 continue;
             }
-            if matches!(kind, Kind::Today(_)) && old.is_some() {
+            if supplied {
                 self.locked.insert(column.id);
+            }
+            if matches!(kind, Kind::Today(_)) && old.is_some() {
                 continue;
             }
             let value = fit(value, relation.column(column.id)?)?;
-            let locked = supplied && (pair.lock_empty || !value.is_empty());
-            if locked {
-                self.locked.insert(column.id);
-            }
             if let Some(row) = old {
-                if value.is_empty()
-                    && !locked
-                    && !reset
-                    && !prior.is_some_and(|p| p.locked.contains(&column.id))
-                {
-                    continue;
-                }
                 // Taking over an automatic value still changes its mode, even at the same amount.
-                if row.read(column)?.same_value(&value)
-                    && prior.is_some_and(|p| p.locked.contains(&column.id)) == locked
-                {
+                if held == supplied && row.read(column)?.same_value(&value) {
                     continue;
                 }
-            } else if value.is_empty() && !pair.lock_empty {
+            } else if value.is_empty() && !supplied {
                 continue;
+            }
+            if supplied {
+                keep_empty.push(column.id);
             }
             values.insert(column.id, value);
         }
-        Ok(Some((values, sources)))
+        Ok(Some((values, sources, keep_empty)))
     }
 }
 

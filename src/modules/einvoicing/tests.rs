@@ -180,7 +180,8 @@ pub(super) mod database {
             "SELECT t.table_name FROM table_scripts s JOIN table_definitions t ON t.id = s.table_definitions_id
              WHERE t.is_global AND starts_with(t.table_name, 'einvoice')",
         ).fetch_all(&pool).await.unwrap();
-        assert!(scripts.is_empty(), "Outgoing tables with scripts: {scripts:?}");
+        // The address book suggests an electronic address. The invoice itself calculates nothing.
+        assert_eq!(scripts, ["einvoice_adresar"; 2]);
         for table in ["einvoices", RECEIVED] {
             let header = crate::catalog::shared::table_resolution::resolve_visible_table(&db, "global", table)
                 .await.unwrap();
@@ -287,26 +288,19 @@ pub(super) mod database {
         assert!(document.contains(r#"schemeID="0158">01234567</cbc:CompanyID>"#));
         assert!(document.contains(">OR 123/B</cbc:CompanyLegalForm>"));
         assert!(document.contains(">Peter</cbc:Name>"));
-        assert!(document.contains("a@example.org"));
-
-        try_type_over(&db, "global", "einvoices", invoice, &[("Seller electronic address", "")]).await.unwrap();
-        let mut tx = db.begin().await.unwrap();
-        let schema = sqlx::query_scalar("SELECT id FROM schemas WHERE name = 'global'")
-            .fetch_one(&mut *tx).await.unwrap();
-        let review = crate::modules::einvoicing::prepared::export(
-            &mut tx, schema, &template, invoice, None,
-        ).await.unwrap();
-        assert!(review.xml.contains(r#"schemeID="0245">2020123456</cbc:EndpointID>"#));
-        tx.rollback().await.unwrap();
-
-        try_type_over(&db, "global", "einvoices", invoice, &[
-            ("Buyer electronic address", "9501101530003"), ("Buyer electronic address scheme", "0088"),
+        // Each contact detail comes from the address book as it is now.
+        assert!(document.contains("b@example.org") && !document.contains("a@example.org"));
+        assert!(try_type_over(&db, "global", "einvoices", invoice, &[("Buyer electronic address", "9501101530003")]).await.is_err());
+        try_type_over(&db, "global", "adresar", customer, &[
+            ("Electronic address", "9501101530003"), ("Electronic address scheme", "0088"),
         ]).await.unwrap();
         let corrected = xml::export(&db, "global", &template, invoice).await.unwrap();
         assert!(corrected.contains(r#"schemeID="0088">9501101530003</cbc:EndpointID>"#));
-        assert_eq!(values(&db, "global", "adresar", customer, &[
-            "Electronic address", "Electronic address scheme",
-        ]).await, ["", ""]);
+
+        // A cleared address stays empty. Nothing fills in the DIČ behind it.
+        try_type_over(&db, "global", "adresar", issuer, &[("Electronic address", "")]).await.unwrap();
+        let cleared = xml::export(&db, "global", &template, invoice).await.unwrap();
+        assert!(!cleared.contains(">2020123456</cbc:EndpointID>"));
     }
 
     #[sqlx::test(migrations = false)]
@@ -1051,7 +1045,7 @@ pub(super) mod database {
         .await;
         for line in [
             ["1", "Consulting", "10", "HUR", "12.00", "120"],
-            ["2", "Travel", "1", "", "30.00", "30"],
+            ["2", "Travel", "1", "C62", "30.00", "30"],
         ] {
             insert_in(
                 db,
@@ -1102,15 +1096,39 @@ pub(super) mod database {
     }
 
     #[sqlx::test(migrations = false)]
-    async fn an_issued_party_is_a_snapshot_with_an_editable_address(pool: sqlx::PgPool) {
+    async fn an_open_invoice_reads_the_address_book_until_it_is_locked(pool: sqlx::PgPool) {
         let (db, _) = setup(&pool, &[]).await;
         build_preset(&db).await;
         let id = fill_invoice(&db, PROFILE, "2020123456").await;
-        let buyer = values(&db, PROFILE, "einvoices", id, &["Buyer"]).await[0].parse().unwrap();
-        type_over(&db, "einvoice_adresar", buyer, &[("Ulica", "Nová 8")]).await;
-        assert_eq!(values(&db, PROFILE, "einvoices", id, &["Buyer street"]).await, ["Dlhá 2"]);
-        type_over(&db, "einvoices", id, &[("Buyer street", "Nová 8")]).await;
-        assert_eq!(values(&db, PROFILE, "einvoices", id, &["Buyer street"]).await, ["Nová 8"]);
+        let book = "einvoice_adresar";
+        let party = async |role: &str| {
+            let [name, street, vat] = ["name", "street", "vat id"].map(|field| format!("{role} {field}"));
+            values(&db, PROFILE, "einvoices", id, &[&name, &street, &vat]).await
+        };
+        let mut chosen = Vec::new();
+        for (role, name, vat) in [("Seller", "Dodávateľ s.r.o.", "SK2020123456"), ("Buyer", "Odberateľ a.s.", "")] {
+            let first = values(&db, PROFILE, "einvoices", id, &[role]).await[0].parse().unwrap();
+            type_over(&db, book, first, &[("Ulica", "Nová 8")]).await;
+            assert_eq!(party(role).await, [name, "Nová 8", vat]);
+            let street = format!("{role} street");
+            assert!(try_type_over(&db, PROFILE, "einvoices", id, &[(&street, "Iná 1")]).await.is_err());
+
+            // Another party brings only its own details. What it lacks stays blank.
+            let second = insert(&db, PROFILE, book, &[("Nazov", "Druhá s.r.o."), ("Currency code", "EUR")]).await;
+            type_over(&db, "einvoices", id, &[(role, &second.to_string())]).await;
+            assert_eq!(party(role).await, ["Druhá s.r.o.", "", ""]);
+            type_over(&db, book, second, &[("Ulica", "Krátka 3")]).await;
+            assert_eq!(party(role).await, ["Druhá s.r.o.", "Krátka 3", ""]);
+            chosen.push((role, second));
+        }
+
+        let revision = values(&db, PROFILE, "einvoices", id, &["row_revision"]).await[0].parse().unwrap();
+        crate::tables_data::operations::freeze_row(&db, PROFILE, "einvoices", id, revision, None, "").await.unwrap();
+        for (role, second) in chosen {
+            type_over(&db, book, second, &[("Nazov", "Premenovaná s.r.o."), ("Ulica", "Dlhá 9"), ("IC DPH", "SK1")]).await;
+            assert_eq!(values(&db, PROFILE, book, second, &["Ulica"]).await, ["Dlhá 9"]);
+            assert_eq!(party(role).await, ["Druhá s.r.o.", "Krátka 3", ""]);
+        }
     }
 
     #[sqlx::test(migrations = false)]
@@ -1163,8 +1181,9 @@ pub(super) mod database {
         let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
         build_preset(&db).await;
         let invoice = fill_invoice(&db, PROFILE, "2020123456").await;
-        type_over(&db, "einvoices", invoice, &[
-            ("Seller legal information", "s.r.o., OR Bratislava III, oddiel Sro, vložka 123/B"),
+        let seller = values(&db, PROFILE, "einvoices", invoice, &["Seller"]).await[0].parse().unwrap();
+        type_over(&db, "einvoice_adresar", seller, &[
+            ("Register entry", "s.r.o., OR Bratislava III, oddiel Sro, vložka 123/B"),
         ]).await;
         let template = xml::template(&db, PROFILE, MAPPING).await.unwrap();
         let document = xml::export(&db, PROFILE, &template, invoice).await.unwrap();
@@ -3225,7 +3244,8 @@ pub(super) mod database {
         format.root_element = "Order".into();
         service::put_format(&db, format).await.unwrap();
         let record_id = fill_invoice(&db, PROFILE, "2020123456").await;
-        type_over(&db, "einvoices", record_id, &[("Seller street", "")]).await;
+        let seller = values(&db, PROFILE, "einvoices", record_id, &["Seller"]).await[0].parse().unwrap();
+        type_over(&db, "einvoice_adresar", seller, &[("Ulica", "")]).await;
         let review = preview(&db, PROFILE, record_id).await.unwrap();
         assert!(!review.xml.contains("Hlavná 1"));
         assert!(review.can_issue && review.requires_validation_override);

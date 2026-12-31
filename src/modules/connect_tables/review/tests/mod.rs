@@ -2,6 +2,7 @@ mod blank_inputs;
 mod certain;
 mod chain;
 mod fixture;
+mod mirror;
 mod nested;
 mod outgoing;
 mod preset;

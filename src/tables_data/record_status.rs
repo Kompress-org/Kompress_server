@@ -1,6 +1,6 @@
 //! Read models for the record actions menu. All mutations still recheck
 //! permissions, row revisions, and the complete owner chain at write time.
-use super::row_locks::{self, FreezeState};
+use super::row_locks::{self, FreezeState, RowLockLevel, RowLockRecord};
 use crate::auth::rbac::{self, action};
 use crate::catalog::shared::{
     link_paths, table_resolution::require_data_scope, table_source::{self, quote},
@@ -9,9 +9,9 @@ use crate::column_types::temporal::InstantText;
 use crate::db::DatabaseContext;
 use crate::error::internal;
 use common::proto::kompress::tables_data::{
-    GetTableDataRequest, RecordStatus, RetiredRecord, RetiredRecords, RetiredRecordsRequest, RowFreezeState, record_timestamp,
+    GetTableDataRequest, LockedColumn, RecordStatus, RetiredRecord, RetiredRecords, RetiredRecordsRequest, RowFreezeState, record_timestamp,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use tonic::{Code, Status};
 
 /// Project retirement without changing a descendant's revision, independent
@@ -146,12 +146,10 @@ pub(super) async fn get_record_status(
                      AND physical_name = $2 AND child_link_column_id IS NULL",
                 ).bind(table_id).bind(column).fetch_optional(&mut *tx).await.map_err(internal)?;
             }
-            if state == FreezeState::Frozen {
-                let locks = row_locks::list_row_locks(
-                    &mut tx, source.schema_id, table_id, id,
-                ).await?;
-                result.manually_locked = locks.iter().any(|lock| lock.owner_module == "manual" && lock.owner_ref == "freeze");
-            }
+            let locks = row_locks::list_row_locks(&mut tx, source.schema_id, table_id, id).await?;
+            result.manually_locked = state == FreezeState::Frozen
+                && locks.iter().any(|lock| lock.owner_module == "manual" && lock.owner_ref == "freeze");
+            result.locked_columns = locked_columns(&mut tx, role, table_id, &locks).await?;
         } else {
             if disclose {
                 match rbac::authorize_catalogue_on(&mut tx, role, table_id, action::READ).await {
@@ -178,6 +176,50 @@ pub(super) async fn get_record_status(
         result.delivery_reason = delivery.reason_for(db, role, &args.profile_name).await?;
     }
     Ok(result)
+}
+
+/// The columns only another record or module may change, under their public
+/// names. The write path refuses the same columns.
+pub(crate) async fn locked_columns(
+    conn: &mut sqlx::PgConnection, role: &str, table_id: i64, locks: &[RowLockRecord],
+) -> Result<Vec<LockedColumn>, Status> {
+    let mut sources = BTreeMap::<&str, String>::new();
+    for lock in locks.iter().filter(|lock| lock.lock_level == RowLockLevel::Columns) {
+        let source = match crate::capabilities::registry().column_lock_source(conn, lock).await {
+            Ok(source) => source,
+            // The record behind it is closed, so the value is not changed there either.
+            Err(error) if error.code() == Code::FailedPrecondition => None,
+            Err(error) => return Err(error),
+        };
+        let mut table = String::new();
+        if let Some(id) = source {
+            match rbac::authorize_catalogue_on(conn, role, id, action::READ).await {
+                Ok(()) => {
+                    table = crate::catalog::repo::tables::name_by_id(&mut *conn, id)
+                        .await.map_err(internal)?.unwrap_or_default();
+                }
+                Err(error) if error.code() == Code::PermissionDenied => {}
+                Err(error) => return Err(error),
+            }
+        }
+        for column in &lock.locked_columns {
+            let known = sources.entry(column).or_default();
+            if known.is_empty() {
+                known.clone_from(&table);
+            }
+        }
+    }
+    if sources.is_empty() {
+        return Ok(Vec::new());
+    }
+    let physical = sources.keys().copied().collect::<Vec<_>>();
+    let names: Vec<(String, String)> = sqlx::query_as(
+        "SELECT physical_name, display_name FROM table_definition_columns
+         WHERE table_definition_id = $1 AND physical_name = ANY($2) AND child_link_column_id IS NULL ORDER BY id",
+    ).bind(table_id).bind(&physical).fetch_all(conn).await.map_err(internal)?;
+    Ok(names.into_iter().map(|(physical, column_name)| LockedColumn {
+        column_name, source_table: sources.remove(physical.as_str()).unwrap_or_default(),
+    }).collect())
 }
 
 pub(super) async fn list_retired_records(

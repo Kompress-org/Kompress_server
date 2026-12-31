@@ -251,7 +251,7 @@ async fn new_row(plan: &mut Plan, eval: &mut Eval<'_, '_>, target: &api::Target)
         }
         values.insert(column.id, value);
     }
-    let row = plan.push(table, None, values, &[]);
+    let row = plan.push(table, None, values, Vec::new());
     eval.rows.insert(target.key.clone(), row);
     plan.edits.last_mut().ok_or_else(invalid)?.sources = sources;
     Ok(())

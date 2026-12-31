@@ -121,8 +121,9 @@ async fn copied(pool: PgPool) {
     let mut state = source("Stav");
     state["only_when"] =
         json!([{"column": {"table": {"name": "Zakazka"}, "name": "Stav"}, "values": ["k"]}]);
-    // The draft state is not locked, so it can also be changed on the copy.
-    let state = json!({"kind": {"First": {"values": [state, {"kind": {"Fixed": {"kind": {"Text": "draft"}}}}]}}});
+    // The draft state is only suggested, so it can also be changed on the copy.
+    let draft = json!({"key": "state", "label": "Stav", "initial": {"kind": {"Fixed": {"kind": {"Text": "draft"}}}}});
+    let state = json!({"kind": {"First": {"values": [state, {"kind": {"Ask": draft}}]}}});
     let mut pairs = DATES.map(|name| (name, source(name))).to_vec();
     pairs.extend([("C.Faktury", source("C.Faktury")), ("Stav", state)]);
     let f = connected(

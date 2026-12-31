@@ -85,10 +85,17 @@ async fn original_bytes_and_the_first_manual_send_remain_independent(pool: sqlx:
     if rbac::init_rbac(&pool).await.is_err() {
         rbac::reload(&pool).await.unwrap();
     }
-    let invoice = api::PreparedInvoice { record_id, number: "42".into(), ..Default::default() };
+    let mut invoice = api::PreparedInvoice { record_id, number: "42".into(), ..Default::default() };
     let snapshot = json!({ "table_ids": [table], "mapping": "original", "number": "42" });
     let (preview, mut request) = reviewed();
     request.document.as_mut().unwrap().record_id = record_id;
+    // Nothing invents a missing date.
+    let mut tx = db.begin().await.unwrap();
+    let undated = Issue { invoice: &invoice, request: &request, preview: &preview, snapshot: &snapshot };
+    let refused = store(&mut tx, schema, table, writer.actor, undated).await.unwrap_err();
+    assert_eq!(refused.code(), Code::FailedPrecondition);
+    tx.rollback().await.unwrap();
+    invoice.issue_date = "2027-01-05".into();
     let issue = || Issue { invoice: &invoice, request: &request, preview: &preview, snapshot: &snapshot };
     let mut tx = db.begin().await.unwrap();
     let first = store(&mut tx, schema, table, writer.actor, issue()).await.unwrap();

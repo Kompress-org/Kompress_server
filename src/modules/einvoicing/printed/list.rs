@@ -137,7 +137,7 @@ pub(in crate::modules::einvoicing) async fn source(
     storage::lock_channel(tx, schema, &channel.name).await?;
     let (_, base) = xml::service::mapping_on(tx, schema, &channel.mapping).await?;
     let (layout, template) = service::select_layout(tx, schema, &channel, record, base).await?;
-    let exported = prepared::export(tx, schema, &template, record, None).await?;
+    let exported = xml::service::export_template_on(tx, schema, &template, record).await?;
     Ok(Some((
         channel.table_id,
         record,

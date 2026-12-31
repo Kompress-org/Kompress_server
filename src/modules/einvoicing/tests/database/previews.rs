@@ -8,14 +8,16 @@ async fn a_missing_buyer_name_can_still_be_filled_in_after_the_preview(pool: sql
     let id = fill_invoice(&db, PROFILE, "2020123456").await;
     let complete = preview(&db, PROFILE, id).await.unwrap();
     assert_eq!(complete.xml, EXPECTED);
-    type_over(&db, "einvoices", id, &[("Buyer name", "")]).await;
+    let buyer = values(&db, PROFILE, "einvoices", id, &["Buyer"]).await[0].parse().unwrap();
+    type_over(&db, "einvoice_adresar", buyer, &[("Nazov", "")]).await;
     let seen = preview(&db, PROFILE, id).await.unwrap();
     let (_, customer) = seen.xml.split_once("<cac:AccountingCustomerParty>").unwrap();
     let (buyer_xml, _) = customer.split_once("</cac:AccountingCustomerParty>").unwrap();
     assert!(!buyer_xml.contains("RegistrationName"));
     assert_ne!(seen.review_sha256, complete.review_sha256);
     assert_eq!(record_state(&db, PROFILE, id).await, (RowFreezeState::Open, RecordDelivery::None));
-    type_over(&db, "einvoices", id, &[("Buyer name", "Odberateľ a.s.")]).await;
+    type_over(&db, "einvoice_adresar", buyer, &[("Nazov", "Odberateľ a.s.")]).await;
+    assert_eq!(preview(&db, PROFILE, id).await.unwrap().xml, EXPECTED);
 }
 
 #[sqlx::test(migrations = false)]
@@ -51,7 +53,9 @@ async fn a_record_xml_cannot_carry_stays_listed_and_its_preview_names_the_place(
     let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
     build_preset(&db).await;
     let broken = fill_invoice(&db, PROFILE, "2020123456").await;
-    type_over(&db, "einvoices", broken, &[("Number", "BROKEN"), ("Buyer name", "Firma\u{b}s.r.o.")]).await;
+    type_over(&db, "einvoices", broken, &[("Number", "BROKEN")]).await;
+    let buyer = values(&db, PROFILE, "einvoices", broken, &["Buyer"]).await[0].parse().unwrap();
+    type_over(&db, "einvoice_adresar", buyer, &[("Nazov", "Firma\u{b}s.r.o.")]).await;
     fill_invoice(&db, PROFILE, "2020123456").await;
     let seen = preview(&db, PROFILE, broken).await.unwrap();
     assert!(seen.xml.is_empty());

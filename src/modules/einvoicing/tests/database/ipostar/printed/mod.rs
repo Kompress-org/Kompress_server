@@ -853,6 +853,8 @@ async fn a_connected_issue_date_follows_the_order_until_the_reviewed_version_is_
     let first = case.preview(actor, order.invoice, None).await.unwrap();
     let original = values(db, YEAR, "orders", order.id, &["Date"]).await.remove(0);
     assert_eq!(first.issue_date, original);
+    assert!(first.issue_date_locked);
+    assert_eq!(first.issue_date_source, "orders");
     let chosen = if original == "2027-01-08" { "2027-01-09" } else { "2027-01-08" };
     try_type_over(db, YEAR, "orders", order.id, &[("Date", chosen)]).await.unwrap();
     let stale = case.issue(actor, &reviewed(order.invoice, &first)).await.unwrap_err();
@@ -874,6 +876,35 @@ async fn a_connected_issue_date_follows_the_order_until_the_reviewed_version_is_
     assert_eq!(case.files(actor, issued.id, None).await.unwrap().xml, seen.xml);
     assert!(try_type_over(db, PROFILE, "einvoices", order.invoice, &[("Issue date", "2027-02-01")]).await.is_err());
     assert!(try_type_over(db, YEAR, "orders", order.id, &[("Date", "2027-02-01")]).await.is_err());
+    case.closed(order, "fv").await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn an_invoice_without_an_issue_date_can_be_seen_but_not_issued(pool: sqlx::PgPool) {
+    let case = Case::new(&pool).await;
+    let (db, actor) = (&case.db, case.actor);
+    let order = case.order(YEAR, "F-BLANK").await;
+    try_type_over(db, YEAR, "orders", order.id, &[("Date", "")]).await.unwrap();
+    assert_eq!(values(db, PROFILE, "einvoices", order.invoice, &["Issue date"]).await, [""]);
+    let approved = async || {
+        let seen = case.preview(actor, order.invoice, None).await.unwrap();
+        let mut request = reviewed(order.invoice, &seen);
+        request.confirm_missing_file = true;
+        request.accept_validation_errors = true;
+        (seen, request)
+    };
+    let (seen, request) = approved().await;
+    assert!(seen.issue_date.is_empty() && !seen.xml.contains("IssueDate"));
+    let before = case.footprint().await;
+    let refused = case.issue(actor, &request).await.unwrap_err();
+    assert_eq!((refused.code(), key(&refused)), (Code::FailedPrecondition, "server-invoice-issue-date"));
+    assert_eq!(case.footprint().await, before);
+    assert_eq!(case.state(order).await, "k");
+
+    try_type_over(db, YEAR, "orders", order.id, &[("Date", "2027-01-08")]).await.unwrap();
+    let issued = case.issue(actor, &approved().await.1).await.unwrap();
+    assert_eq!(issued.invoice.unwrap().issue_date, "2027-01-08");
     case.closed(order, "fv").await;
 }
 
@@ -910,6 +941,7 @@ async fn a_suggested_issue_date_only_initializes_the_invoice_and_uses_normal_edi
     assert_eq!(values(db, PROFILE, "einvoices", order.invoice, &["Number", "Issue date"]).await, ["F-EDIT", chosen]);
     let seen = case.preview(case.actor, order.invoice, None).await.unwrap();
     assert_eq!(seen.issue_date, chosen);
+    assert!(!seen.issue_date_locked && seen.issue_date_source.is_empty());
     let mut request = reviewed(order.invoice, &seen);
     request.confirm_missing_file = true;
     let issued = case.issue(case.actor, &request).await.unwrap();
@@ -1129,19 +1161,17 @@ async fn a_later_template_renders_the_frozen_invoice_and_keeps_the_original_xml(
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn every_peppol_layout_shares_its_defaults_with_the_printed_fields(pool: sqlx::PgPool) {
+async fn a_missing_unit_or_payment_method_stays_blank_in_every_file(pool: sqlx::PgPool) {
     use crate::modules::einvoicing::presets::SELF_BILLING_NOTE;
 
     let case = Case::new(&pool).await;
     let db = &case.db;
-    attach(db, YEAR, "Effective values", concat!(
-        "{{ einvoices.Note }}|{{ #accounts }}{{ einvoice_accounts.Payment means }}{{ /accounts }}",
+    attach(db, YEAR, "Supplied values", concat!(
+        "{{ einvoices.Note }}|{{ #accounts }}{{ einvoice_accounts.Payment means }}{{ einvoice_accounts.Payment ID }}{{ /accounts }}",
         "|{{ #items }}{{ einvoice_lines.Unit }}{{ /items }}",
     )).await.unwrap();
-    for (code, means, note) in [
-        ("380", "30", ""), ("381", "1", ""),
-        ("389", "30", SELF_BILLING_NOTE), ("261", "1", SELF_BILLING_NOTE),
-    ] {
+    // The law fixes the wording a buyer's own invoice carries. Everything else comes from the rows.
+    for (code, note) in [("380", ""), ("381", ""), ("389", SELF_BILLING_NOTE), ("261", SELF_BILLING_NOTE)] {
         let invoice = insert(db, PROFILE, "einvoices", &[
             ("Number", &format!("DEFAULT-{code}")), ("Type code", code),
             ("Currency code", "EUR"), ("Issue date", "2027-01-03"),
@@ -1152,9 +1182,10 @@ async fn every_peppol_layout_shares_its_defaults_with_the_printed_fields(pool: s
             ("Invoice", &id), ("Line ID", "1"), ("Quantity", "3"),
         ]).await;
         let preview = case.preview(case.actor, invoice, None).await.unwrap();
-        assert_text_pdf(&preview.pdf, format!("{note}|{means}|C62")).await;
-        assert!(preview.xml.contains(&format!("<cbc:PaymentMeansCode>{means}</cbc:PaymentMeansCode>")));
-        assert!(preview.xml.contains("unitCode=\"C62\">3<"));
+        assert_text_pdf(&preview.pdf, format!("{note}|{code}|")).await;
+        assert!(preview.xml.contains(&format!("<cbc:PaymentID>{code}</cbc:PaymentID>")));
+        assert!(preview.xml.contains("Quantity>3<"));
+        assert!(!preview.xml.contains("PaymentMeansCode") && !preview.xml.contains("unitCode"));
         assert_eq!(preview.xml.contains(SELF_BILLING_NOTE), !note.is_empty());
         assert_eq!(values(db, PROFILE, "einvoice_lines", line, &["Unit"]).await, [""]);
     }
@@ -1184,6 +1215,7 @@ async fn a_late_custom_layout_gets_the_bank_and_linked_parties_as_issued(pool: s
     assert_eq!(values(db, PROFILE, book, case.seller, &["Banka", "Kontakt", "DIC"]).await,
         ["Bank B", "Adam", "3210987654"]);
     assert_eq!(values(db, PROFILE, book, case.customer, &["DIC"]).await, ["9876543210"]);
+    assert_eq!(values(db, PROFILE, "einvoices", order.invoice, &["Seller contact"]).await, ["Eva"]);
 
     // A customer's own form can still request fields outside the Peppol mapping.
     attach(db, YEAR, "Bank details", concat!(

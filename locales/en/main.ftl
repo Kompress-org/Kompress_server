@@ -3358,6 +3358,7 @@ server-outgoing-empty-template = The selected template produced an empty documen
 server-outgoing-unavailable-validator = The local Peppol validator could not return a usable report.
 server-outgoing-pending = The postman has not confirmed the outcome of an earlier submission. Resolve it before issuing this invoice.
 server-invoice-original-required = Link an issued original invoice before reusing its lines.
+server-invoice-issue-date = The invoice has no issue date. Enter it before you issue the invoice.
 server-outgoing-frozen-field = This template or XML mapping needs data that was not saved when the invoice was issued. Choose a different template or mapping.
 server-invoice-check-first = Check the record before sending it.
 server-manual-override = Confirm that you want to issue this invoice despite the validation errors.

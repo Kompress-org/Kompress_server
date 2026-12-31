@@ -6,7 +6,6 @@ use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::{Code, Status};
 
-use super::super::prepared::addresses;
 use crate::auth::rbac;
 use crate::documents::autogenerate::frozen;
 use crate::modules::xml::{self, service::{Element, Record, Template, Value}};
@@ -105,6 +104,46 @@ fn fields(template: &Template) -> Vec<Fields<'_>> {
     }).collect::<Vec<_>>();
     visit(&template.root, 0, template, &mut fields);
     fields
+}
+
+/// A link to an address book whose row takes its DIČ from the company
+/// directory, with the invoice columns that show that row.
+#[derive(sqlx::FromRow)]
+struct PartySource {
+    link: String,
+    table_id: i64,
+    tax_number: String,
+    bank: Option<String>,
+    inputs: Vec<String>,
+    outputs: Vec<String>,
+}
+
+/// The two bundled address books also carry the party's original DIČ and
+/// a seller's bank name, which a later text layout can request separately.
+async fn party_sources(tx: &mut PgConnection, table: i64) -> Result<Vec<PartySource>, Status> {
+    sqlx::query_as(
+        "SELECT DISTINCT ON (link.id) link.physical_name AS link,
+                linked.linked_table_id AS table_id, number.physical_name AS tax_number,
+                bank.physical_name AS bank,
+                array_agg(input.physical_name ORDER BY output.id) AS inputs,
+                array_agg(output.physical_name ORDER BY output.id) AS outputs
+         FROM table_definition_columns output
+         JOIN table_definition_link_projections shown ON shown.output_column_id = output.id
+         JOIN table_definition_columns input ON input.id = shown.source_column_id
+         JOIN table_definition_columns link ON link.id = shown.link_column_id
+         JOIN table_definition_links linked ON linked.column_id = link.id
+         JOIN table_definition_columns number ON number.table_definition_id = linked.linked_table_id
+         JOIN table_definition_link_projections origin ON origin.output_column_id = number.id
+         JOIN table_definition_columns source ON source.id = origin.source_column_id AND source.display_name = 'tax_id'
+         JOIN table_definitions directory ON directory.id = source.table_definition_id
+              AND directory.canonical_table_name = $2
+         LEFT JOIN table_definition_columns bank ON bank.table_definition_id = linked.linked_table_id
+              AND link.display_name = 'Seller' AND bank.display_name = 'Banka'
+         WHERE output.table_definition_id = $1
+         GROUP BY link.id, linked.linked_table_id, number.id, bank.id
+         ORDER BY link.id, number.id",
+    ).bind(table).bind(common::company_registry::DIRECTORY_TABLE)
+        .fetch_all(tx).await.map_err(crate::error::internal)
 }
 
 struct Capture<'a> {
@@ -206,32 +245,18 @@ impl Capture<'_> {
         Ok(())
     }
 
-    async fn parties(&mut self, table: i64, record: i64, mapping: Option<&Template>) -> Result<(), Status> {
-        for source in addresses::tax_sources(self.tx, table).await? {
-            if !source.is_party(mapping) { continue; }
+    async fn parties(&mut self, table: i64, record: i64) -> Result<(), Status> {
+        for source in party_sources(self.tx, table).await? {
             let Some(id) = self.data.tables[&table][&record].get(&source.link)
                 .and_then(|value| value.parse::<i64>().ok()) else { continue };
-            let projected = source.inputs.iter().cloned().zip(source.outputs.iter().cloned())
-                .collect::<BTreeMap<_, _>>();
-            let fields = std::iter::once(source.column_name.as_str()).chain(source.bank.as_deref())
+            let projected = source.inputs.into_iter().zip(source.outputs).collect::<BTreeMap<_, _>>();
+            let fields = std::iter::once(source.tax_number.as_str()).chain(source.bank.as_deref())
                 .filter(|column| !projected.contains_key(*column)).collect();
-            // Just as in the live export, an unreadable address book
-            // cannot supply a missing address.
+            // Without the right to read the address book, only the
+            // invoice's own fields are kept.
             if let Err(error) = self.linked(source.table_id, &Ids::from([id]), &fields).await {
                 if error.code() == Code::PermissionDenied { continue; }
                 return Err(error);
-            }
-            let number = match projected.get(&source.column_name) {
-                Some(output) => self.data.tables[&table][&record].get(output),
-                None => self.data.tables[&source.table_id].get(&id).and_then(|row| row.get(&source.column_name)),
-            };
-            if let Some(number) = number {
-                let mut header = Record {
-                    values: self.data.tables[&table][&record].clone().into_iter().collect(),
-                    ..Default::default()
-                };
-                source.complete(mapping, &mut header, number);
-                self.data.tables.get_mut(&table).unwrap().insert(record, header.values.into_iter().collect());
             }
             self.data.parties.push(Party {
                 owner: (table, record), link: source.link, table: source.table_id, projected,
@@ -361,7 +386,7 @@ impl Snapshot {
         mapping: Option<&Template>, print: Option<&frozen::Template>,
     ) -> Result<Self, Status> {
         let mut capture = Capture { tx, role, data: self };
-        capture.parties(table, record, mapping).await?;
+        capture.parties(table, record).await?;
         if let Some(mapping) = mapping {
             if mapping.scopes[0].table_id != table { return Err(unavailable()); }
             capture.export(mapping, record).await?;
@@ -660,7 +685,7 @@ mod tests {
     async fn later_peppol_layout_uses_the_frozen_party_tax_number(pool: sqlx::PgPool) {
         use common::proto::kompress::{common::CellWrite, tables_data::PostTableDataRequest};
         use crate::catalog::shared::cell::Cell;
-        use crate::modules::einvoicing::{prepared, tests::database::build_preset};
+        use crate::modules::einvoicing::tests::database::build_preset;
 
         let (db, _) = setup(&pool, &[]).await;
         build_preset(&db).await;
@@ -670,6 +695,7 @@ mod tests {
             profile_name: PROFILE.into(),
             table_name: "einvoice_adresar".into(),
             data: HashMap::from([
+                ("Stat".into(), CellWrite::manual(Cell::Text("SK".into()).to_proto())),
                 ("DIC".into(), CellWrite::manual(Cell::Text("2020123456".into()).to_proto())),
                 ("Banka".into(), Cell::Text("Bank A".into()).to_proto().into()),
                 ("Ucet".into(), Cell::Text("Other account".into()).to_proto().into()),
@@ -685,17 +711,17 @@ mod tests {
         let mut saved = capture(&mut tx, rbac::SUPERADMIN, table, id, None).await.unwrap();
         let with_xml = capture(&mut tx, rbac::SUPERADMIN, table, id, Some(&layout)).await.unwrap();
         assert_eq!(saved.tables, with_xml.tables);
-        let source = addresses::tax_sources(&mut tx, table).await.unwrap().into_iter()
+        let source = party_sources(&mut tx, table).await.unwrap().into_iter()
             .find(|source| source.bank.is_some()).unwrap();
         let row = &saved.tables[&source.table_id][&seller];
         assert_eq!(row[&source.bank.unwrap()], "Bank A");
-        assert_eq!(row[&source.column_name], "2020123456");
+        assert_eq!(row[&source.tax_number], "2020123456");
         assert!(!row.values().any(|value| value == "Other account"));
         let header = &saved.tables[&table][&id];
         assert!(header.values().any(|value| value == "0245"));
         assert!(header.values().any(|value| value == "2020123456"));
         let schema = service::require_enabled(&mut tx, PROFILE).await.unwrap();
-        let live = prepared::export(&mut tx, schema, &layout, id, Some(rbac::SUPERADMIN)).await.unwrap();
+        let live = service::export_template_on(&mut tx, schema, &layout, id).await.unwrap();
         tx.rollback().await.unwrap();
         assert!(live.xml.contains(r#"<cbc:EndpointID schemeID="0245">2020123456</cbc:EndpointID>"#));
         assert_eq!(render(&mut saved, table, id, &layout).unwrap().0, live.xml);

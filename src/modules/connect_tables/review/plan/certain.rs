@@ -149,6 +149,10 @@ pub(in crate::modules::connect_tables::review) fn reads_child(value: &api::Value
     nested(vec![value]).iter().any(|v| matches!(v.kind, Some(Kind::Child(_))))
 }
 
+pub(in crate::modules::connect_tables::review) fn asks(value: &api::Value) -> bool {
+    nested(vec![value]).iter().any(|v| matches!(v.kind, Some(Kind::Ask(_))))
+}
+
 /// The rows of other groups that the rows of this one are made with.
 fn needs(group: &api::Group) -> BTreeSet<&str> {
     let rows = values(group)

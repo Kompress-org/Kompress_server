@@ -177,7 +177,7 @@ fn success(def: &api::Connection, button: &api::Button, rule: &Success, scope: &
     let Some(Kind::Fixed(fixed)) = &value.kind else {
         return Err(invalid());
     };
-    if pair.lock_empty || !value.only_when.is_empty() || require(&target.table)?.global {
+    if !value.only_when.is_empty() || require(&target.table)?.global {
         return Err(invalid());
     }
     writable(catalog, column.id)?;
