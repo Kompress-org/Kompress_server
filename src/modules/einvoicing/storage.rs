@@ -120,6 +120,22 @@ impl Channel {
         Layout { mapping: self.mapping.clone(), format: self.format.clone() }
     }
 
+    /// The layout that writes this type code. A channel with a single layout
+    /// writes every type with it. Otherwise an unknown type has no XML.
+    pub(super) fn layout_for(&self, code: &str) -> Result<Layout, Status> {
+        if let Some(layout) = self.layouts.iter().find(|layout| layout.type_codes.iter().any(|own| own == code)) {
+            return Ok(Layout { mapping: layout.mapping.clone(), format: layout.format.clone() });
+        }
+        if self.layouts.is_empty() || super::presets::is_invoice(code) {
+            return Ok(self.primary_layout());
+        }
+        Err(if code.trim().is_empty() {
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-outgoing-type-missing")
+        } else {
+            crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-outgoing-type-unknown", &[("code", code.to_owned())])
+        })
+    }
+
     /// Keep header placeholders, but only report credentials that have values.
     pub(crate) fn to_proto(&self, profile: &str) -> api::Channel {
         api::Channel {

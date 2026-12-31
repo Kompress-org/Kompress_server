@@ -4,7 +4,9 @@ Use the [Slovak preset](../src/modules/einvoicing/presets/sk_efaktura_peppol_bis
 in **global** for every year. Follow the [sample invoice](einvoicing_providers.md#preview-an-invoice-for-two-chairs)
 to try it without a postman account.
 
-Create a row in `einvoices`. The **Type code** selects the XML layout.
+Create a row in `einvoices`. The **Type code** selects the XML layout. With
+no code, or with one that has no layout, the preview names the reason and
+writes no XML. You can still print the draft.
 Open **Outgoing invoices** and review the XML and both electronic addresses.
 [Issue the invoice manually](einvoicing_providers.md#issue-an-outgoing-invoice-manually)
 and handle delivery outside Kompress.
@@ -66,8 +68,8 @@ supplier can exchange Self-Billing documents.
 2. Keep the supplier in **Seller** and your company in **Buyer**. Enter the
    explicit type code from the table. For 527 and 261, identify the
    original invoice.
-3. Leave **Note** empty to use the preset wording. A custom note for a
-   Slovak supplier must include “vyhotovenie faktúry odberateľom”
+3. For a Slovak supplier, enter “vyhotovenie faktúry odberateľom” in
+   **Note**. The XML has only the note you write
    ([VAT Act §§ 72 and 74](https://static.slov-lex.sk/pdf/SK/ZZ/2004/222/ZZ_2004_222_20270101.pdf)).
 4. Check the document. Its specification and process IDs contain
    `poacc:selfbilling`. The provider routes the document from buyer to seller.

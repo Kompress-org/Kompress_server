@@ -26,6 +26,12 @@ pub(in crate::modules::einvoicing) fn is_peppol_billing(document: &XmlElement) -
     })
 }
 
+/// The UNCL1001 codes of an ordinary invoice. The main layout of a channel
+/// writes these, every other type needs a layout that names it.
+pub(in crate::modules::einvoicing) fn is_invoice(code: &str) -> bool {
+    matches!(code, "80" | "84" | "380" | "383" | "384" | "386" | "388" | "393")
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::modules::einvoicing) enum DocumentType {
     CommercialInvoice,
@@ -84,7 +90,3 @@ impl DocumentType {
         }
     }
 }
-
-#[cfg(test)]
-pub(in crate::modules::einvoicing) const SELF_BILLING_NOTE: &str =
-    "vyhotovenie faktúry odberateľom";

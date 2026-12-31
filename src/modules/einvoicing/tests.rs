@@ -387,6 +387,16 @@ pub(super) mod database {
             let (layout, _) = service::select_layout(&mut connection, schema, &channel, record, template).await.unwrap();
             assert_eq!(layout.mapping, expected, "{code}");
         }
+        let (_, saved) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+        for (code, reason) in [
+            ("", "server-outgoing-type-missing"), ("999", "server-outgoing-type-unknown"), (" 380", "server-outgoing-type-unknown"),
+        ] {
+            let refused = saved.layout_for(code).err().unwrap();
+            assert_eq!((refused.code(), message_key(&refused)), (tonic::Code::FailedPrecondition, reason), "{code}");
+        }
+        // Without alternatives there is nothing to choose, so the only layout writes every type.
+        let single = storage::Channel { layouts: Vec::new(), ..saved };
+        assert!(single.layout_for("999").unwrap() == single.primary_layout());
         let mut channel = service::list_channels(&db, PROFILE).await.unwrap().remove(0);
         channel.layouts[0].type_codes.push("261".into());
         assert!(service::put_channel(&db, channel).await.is_err());
@@ -657,6 +667,12 @@ pub(super) mod database {
         <cbc:CompanyID>SK2020123456</cbc:CompanyID>
         <cac:TaxScheme>
           <cbc:ID>VAT</cbc:ID>
+        </cac:TaxScheme>
+      </cac:PartyTaxScheme>
+      <cac:PartyTaxScheme>
+        <cbc:CompanyID>2020123456</cbc:CompanyID>
+        <cac:TaxScheme>
+          <cbc:ID>TAX</cbc:ID>
         </cac:TaxScheme>
       </cac:PartyTaxScheme>
       <cac:PartyLegalEntity>

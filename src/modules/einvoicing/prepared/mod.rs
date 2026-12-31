@@ -97,6 +97,14 @@ pub(super) async fn read(
             let rows = load(tx, role, &alternate, &matching).await?;
             summarize(tx, &alternate, rows, drafts, &mut invoices).await?;
         }
+        let number = storage::header_column(&base, "ID");
+        headers.retain(|&id, row| {
+            let known = channel.layout_for(row.values.get(kind).map_or("", String::as_str)).is_ok();
+            if !known {
+                invoices.insert(id, unreadable(id, number, row));
+            }
+            known
+        });
     }
     summarize(tx, &base, headers, drafts, &mut invoices).await?;
     Ok(invoices)
@@ -111,6 +119,19 @@ async fn load(tx: &mut PgConnection, role: &str, template: &xml::service::Templa
     xml::service::load_headers(tx, template, ids).await
 }
 
+/// Only this invoice has no XML. Its review names the reason.
+fn unreadable(record_id: i64, number: Option<&str>, row: &xml::service::Record) -> Header {
+    Header {
+        invoice: api::PreparedInvoice {
+            record_id,
+            number: number.and_then(|column| row.values.get(column)).cloned().unwrap_or_default(),
+            unreadable: true,
+            ..Default::default()
+        },
+        drafts: Vec::new(),
+    }
+}
+
 async fn summarize(tx: &mut PgConnection, template: &xml::service::Template, headers: Headers, drafts: bool, target: &mut BTreeMap<i64, Header>) -> Result<(), Status> {
     let number = storage::header_column(template, "ID");
     let drafts = drafts && !headers.is_empty() && service::draft::binding(tx, template).await?.is_some();
@@ -121,16 +142,7 @@ async fn summarize(tx: &mut PgConnection, template: &xml::service::Template, hea
                 invoice: summary(record_id, &document),
                 drafts: if drafts { service::draft::choices(&document).into_iter().map(|(kind, _)| kind).collect() } else { Vec::new() },
             },
-            // Only this invoice is broken. Its review names the place.
-            Err(_) => Header {
-                invoice: api::PreparedInvoice {
-                    record_id,
-                    number: number.and_then(|column| header.values.get(column)).cloned().unwrap_or_default(),
-                    unreadable: true,
-                    ..Default::default()
-                },
-                drafts: Vec::new(),
-            },
+            Err(_) => unreadable(record_id, number, &header),
         });
     }
     Ok(())

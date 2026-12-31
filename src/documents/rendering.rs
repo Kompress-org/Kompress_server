@@ -472,15 +472,15 @@ mod tests {
         let source = std::fs::read_to_string(path).unwrap();
         let empty = "Chýbajú údaje: číslo faktúry, názov predávajúceho, názov kupujúceho, dátum vyhotovenia, \
             dátum splatnosti, základ DPH spolu, DPH spolu, suma na úhradu, položky faktúry, rozpis DPH, \
-            adresa predávajúceho, adresa kupujúceho, IČ DPH predávajúceho, dátum dodania";
+            adresa predávajúceho, adresa kupujúceho, IČ DPH predávajúceho, dátum dodania, typ dokladu";
         let started = "Chýbajú údaje: názov predávajúceho, názov kupujúceho, dátum splatnosti, \
             základ DPH spolu, DPH spolu, suma na úhradu, adresa predávajúceho, adresa kupujúceho, \
-            IČ DPH predávajúceho, dátum dodania, množstvo položky, cena položky, sadzba DPH položky";
+            IČ DPH predávajúceho, dátum dodania, množstvo položky, cena položky, sadzba DPH položky, typ dokladu";
         for (data, gaps) in [
             ("{}", empty),
-            (r#"{"einvoices":{"Number":null,"Issue date":"","Seller":null,"Buyer":null},"einvoice_accounts":[],
+            (r#"{"einvoices":{"Number":null,"Issue date":"","Seller tax id":null,"Buyer electronic address":null},"einvoice_accounts":[],
                 "einvoice_references":[],"einvoice_lines":[],"einvoice_vat":[]}"#, empty),
-            (r#"{"einvoices":{"Number":"F-1","Issue date":"2027-01-09","Buyer":null},
+            (r#"{"einvoices":{"Number":"F-1","Issue date":"2027-01-09","Buyer electronic address":null},
                 "einvoice_lines":[{"einvoice_lines":{"Item":null,"Quantity":null,"Unit price":null,"VAT rate":null}}],
                 "einvoice_vat":[{"einvoice_vat":{"VAT rate":null}},{"einvoice_vat":{"VAT rate":"23.00"}}]}"#, started),
         ] {

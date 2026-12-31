@@ -321,6 +321,15 @@
             "value": "VAT"
           },
           {
+            "column": "Seller tax id",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyTaxScheme[2]/cbc:CompanyID"
+          },
+          {
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyTaxScheme[2]/cac:TaxScheme/cbc:ID",
+            "value": "TAX"
+          },
+          {
             "column": "Seller name",
             "direction": "export",
             "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName"
@@ -1095,6 +1104,15 @@
             "value": "VAT"
           },
           {
+            "column": "Seller tax id",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyTaxScheme[2]/cbc:CompanyID"
+          },
+          {
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyTaxScheme[2]/cac:TaxScheme/cbc:ID",
+            "value": "TAX"
+          },
+          {
             "column": "Seller name",
             "direction": "export",
             "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName"
@@ -1714,8 +1732,7 @@
           },
           {
             "column": "Note",
-            "path": "cbc:Note",
-            "value": "vyhotovenie faktúry odberateľom"
+            "path": "cbc:Note"
           },
           {
             "column": "Currency code",
@@ -1863,6 +1880,15 @@
           {
             "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyTaxScheme/cac:TaxScheme/cbc:ID",
             "value": "VAT"
+          },
+          {
+            "column": "Seller tax id",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyTaxScheme[2]/cbc:CompanyID"
+          },
+          {
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyTaxScheme[2]/cac:TaxScheme/cbc:ID",
+            "value": "TAX"
           },
           {
             "column": "Seller name",
@@ -2489,8 +2515,7 @@
           },
           {
             "column": "Note",
-            "path": "cbc:Note",
-            "value": "vyhotovenie faktúry odberateľom"
+            "path": "cbc:Note"
           },
           {
             "column": "Tax point date",
@@ -2638,6 +2663,15 @@
           {
             "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyTaxScheme/cac:TaxScheme/cbc:ID",
             "value": "VAT"
+          },
+          {
+            "column": "Seller tax id",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyTaxScheme[2]/cbc:CompanyID"
+          },
+          {
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyTaxScheme[2]/cac:TaxScheme/cbc:ID",
+            "value": "TAX"
           },
           {
             "column": "Seller name",
@@ -6133,6 +6167,13 @@
             "source_column": "IC DPH"
           },
           "name": "Seller vat id"
+        },
+        {
+          "linked_value": {
+            "link_column": "Seller",
+            "source_column": "DIC"
+          },
+          "name": "Seller tax id"
         },
         {
           "linked_value": {

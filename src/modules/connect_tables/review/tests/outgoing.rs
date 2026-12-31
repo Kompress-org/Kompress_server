@@ -911,7 +911,7 @@ async fn warehouse_order_keeps_the_chosen_contacts_and_replaces_the_seller_accou
     let other = contact(company("B").await, "Branch", "").await;
     let day = Cell::Temporal("2027-01-03".into());
     let order = f.insert(YEAR, "Zakazka", &[
-        ("C.Zakazky", text("17")), ("C.Faktury", text("20270017")), ("Obj", text("PO-1")),
+        ("C.Zakazky", text("17")), ("C.Faktury", text("20270017")), ("Typ_dokladu", text("380")), ("Obj", text("PO-1")),
         ("Odberatel", link(buyer)), ("Dodavatel", link(seller)), ("Datum_dodania", day.clone()),
         ("Datum_vystavenia", day), ("Datum_splatnosti", Cell::Temporal("2027-01-20".into())),
     ]).await;
@@ -1016,12 +1016,13 @@ async fn warehouse_versions_match_from_the_order_and_its_generated_global_invoic
     ]).await;
     let dispatch = async |number: &str, invoice: &str| {
         let order = f.insert(YEAR, "Zakazka", &[
-            ("C.Zakazky", text(number)), ("C.Faktury", text(invoice)),
+            ("C.Zakazky", text(number)), ("C.Faktury", text(invoice)), ("Typ_dokladu", text("380")),
             ("Odberatel", link(buyer)), ("Dodavatel", link(seller)), ("Datum_dodania", day.clone()),
             ("Datum_vystavenia", day.clone()), ("Datum_splatnosti", Cell::Temporal("2027-01-20".into())),
         ]).await;
         f.insert(YEAR, "Tovar", &[
             ("C.Zakazky", link(order)), ("C.Karty", link(card)), ("PocetMJ", Cell::Decimal(dec!(2))),
+            ("Kategoria_DPH", text("S")), ("Jednotka", text("H87")),
         ]).await;
         f.insert(YEAR, "Preprava", &[("Zakazka", link(order)), ("Dopravca", link(seller))]).await;
         let result = f.api.press_button(request(f.actor, api::ButtonRequest {
@@ -1119,7 +1120,7 @@ async fn warehouse_versions_match_from_the_order_and_its_generated_global_invoic
         ("C.Tovaru", link(item)), ("C.Karty", text("B")),
         ("DPH %", Cell::Decimal(dec!(23))), ("PC", money("10.00")),
     ]).await;
-    let pending = f.insert(YEAR, "Zakazka", &[("C.Zakazky", text("19"))]).await;
+    let pending = f.insert(YEAR, "Zakazka", &[("C.Zakazky", text("19")), ("Typ_dokladu", text("380"))]).await;
     f.insert(YEAR, "Tovar", &[
         ("C.Zakazky", link(pending)), ("C.Karty", link(empty)), ("PocetMJ", Cell::Decimal(dec!(1))),
     ]).await;
@@ -1152,7 +1153,7 @@ async fn warehouse_payments_follow_the_filled_invoice_links(pool: PgPool) {
     let day = Cell::Temporal("2027-01-03".into());
     let due = Cell::Temporal("2027-01-20".into());
     let order = f.insert(YEAR, "Zakazka", &[
-        ("C.Zakazky", text("17")), ("C.Faktury", text("20270017")),
+        ("C.Zakazky", text("17")), ("C.Faktury", text("20270017")), ("Typ_dokladu", text("380")),
         ("Odberatel", link(buyer)), ("Dodavatel", link(seller)), ("Datum_dodania", day.clone()),
         ("Datum_vystavenia", day.clone()), ("Datum_splatnosti", due.clone()),
     ]).await;

@@ -243,7 +243,7 @@ async fn review(
         Err(error) if requested.is_some() => return Err(error),
         Err(error) => Err(error),
     };
-    let mut data = data.with_layouts(
+    let data = data.with_layouts(
         tx, role, table, record, mapping.as_ref().ok().map(|plan| &plan.template), print.as_ref().ok(),
     ).await?;
     let tables = data.tables.keys().copied().collect::<BTreeSet<_>>();
@@ -263,7 +263,9 @@ async fn review(
         }
         Err(error) => return Err(error),
         Ok(plan) => {
-            definition = json!({"definition": plan.definition.to_proto(profile), "format": plan.format.to_proto()});
+            if plan.refused.is_none() {
+                definition = json!({"definition": plan.definition.to_proto(profile), "format": plan.format.to_proto()});
+            }
             name = plan.template.name.clone();
             let header = |field| storage::header_column(&plan.template, field)
                 .and_then(|column| data.tables.get(&table)?.get(&record)?.get(column))
@@ -272,7 +274,7 @@ async fn review(
             invoice.issue_date = header("IssueDate");
             // A linked correction still depends on an issued original even
             // when a malformed XML value leaves only the PDF or the data.
-            let rendered = match snapshot::tree(&mut data, table, record, &plan.template) {
+            let rendered = match snapshot::tree(&data, table, record, &plan.template) {
                 Err(error) => Err(error),
                 Ok((root, originals)) => {
                     for (original_table, original) in originals {
@@ -296,16 +298,21 @@ async fn review(
                 Err(error) if unavailable(&error) => preview.xml_unavailable = error.message().into(),
                 Err(error) => return Err(error),
                 Ok((text, document)) => {
-                    invoice = prepared::summary(record, &document);
-                    billing = presets::is_peppol_billing(&document);
                     if let Some(layout) = standard {
                         written = Some(standard::printable(layout.document(), layout.language(), &document)?);
                     }
-                    preview.xml = text;
-                    let check = plan.format.check(&document);
-                    preview.requires_validation_override = !check.can_send();
-                    preview.issues.extend(check.issues.iter().map(|issue| issue.to_proto()));
+                    if plan.refused.is_none() {
+                        invoice = prepared::summary(record, &document);
+                        billing = presets::is_peppol_billing(&document);
+                        preview.xml = text;
+                        let check = plan.format.check(&document);
+                        preview.requires_validation_override = !check.can_send();
+                        preview.issues.extend(check.issues.iter().map(|issue| issue.to_proto()));
+                    }
                 }
+            }
+            if let Some(error) = &plan.refused {
+                preview.xml_unavailable = error.message().into();
             }
         }
     }

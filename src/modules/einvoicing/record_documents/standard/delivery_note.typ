@@ -18,7 +18,9 @@
   "einvoices.Seller telephone",
   "einvoices.Seller contact",
   "einvoices.Seller email",
-  "einvoices.Seller.DIC",
+  "einvoices.Seller tax id",
+  "einvoices.Seller electronic address",
+  "einvoices.Seller electronic address scheme",
   "einvoices.Buyer name",
   "einvoices.Buyer street",
   "einvoices.Buyer postal code",
@@ -29,7 +31,8 @@
   "einvoices.Buyer telephone",
   "einvoices.Buyer contact",
   "einvoices.Buyer email",
-  "einvoices.Buyer.DIC",
+  "einvoices.Buyer electronic address",
+  "einvoices.Buyer electronic address scheme",
   "einvoices.Delivery name",
   "einvoices.Delivery street",
   "einvoices.Delivery postal code",
@@ -56,6 +59,8 @@
 
 // ---------- Codes of the eFaktura ----------
 
+// An electronic address of this scheme is the DIČ of a Slovak company.
+#let tax-number-scheme = "0245"
 // The properties of an item that have a column of their own.
 #let batch-property = "Šarža"
 #let expiry-property = "Expirácia"
@@ -248,7 +253,7 @@
   let items = list(data, "einvoice_lines")
   let blank(..names) = names.pos().any(name => field(invoice, name) == "")
   let gaps = (
-    (t("missing-delivery-note-number", "číslo dodacieho listu"), blank("Delivery note") and blank("Number")),
+    (t("missing-delivery-note-number", "číslo dodacieho listu"), blank("Delivery note")),
     (t("missing-supplier-name", "názov dodávateľa"), blank("Seller name")),
     (t("missing-supplier-address", "adresa dodávateľa"), blank("Seller street", "Seller city")),
     (t("missing-customer-name", "názov odberateľa"), blank("Buyer name")),
@@ -299,20 +304,27 @@
     (0, left.at(i, default: "")), (40, "|"), (45, right.at(i, default: "")),
   ))
   let company(side, start) = row((0, t("company-id", "IČO") + ":"), (start, field(invoice, side + " registration id")))
-  let tax-id(side) = t("tax-id", "DIČ") + ":" + field(part(invoice, side), "DIC")
+  // The XML has an element only for the DIČ of the seller. The one of the buyer can only be its electronic address.
+  let addressed-tax-id(side) = if field(invoice, side + " electronic address scheme") == tax-number-scheme {
+    field(invoice, side + " electronic address")
+  } else { "" }
+  let own-tax-id = field(invoice, "Seller tax id")
+  let seller-tax-id = if own-tax-id == "" { addressed-tax-id("Seller") } else { own-tax-id }
+  let buyer-tax-id = addressed-tax-id("Buyer")
+  let tax-id(number) = t("tax-id", "DIČ") + ":" + number
   let vat-id(side) = t("vat-id", "IČ DPH") + ":" + field(invoice, side + " vat id")
   // Both numbers of the buyer share a line when they end before the one in the middle.
   let buyer-ids = {
-    let tax = tax-id("Buyer") + if field(part(invoice, "Buyer"), "DIC") != "" { "," }
+    let tax = tax-id(buyer-tax-id) + if buyer-tax-id != "" { "," }
     let line = row((0, tax), before(39, 19, vat-id("Buyer")))
     if length-of(line) <= 39 { (line,) } else { wrap(tax, 39) + wrap(vat-id("Buyer"), 39) }
   }
 
   let heading = t("delivery-note", "Dodací list")
   let (own-number, invoice-number) = (field(invoice, "Delivery note"), field(invoice, "Number"))
-  let document-number = if own-number == "" { invoice-number } else { own-number }
-  let number = upper(heading) + " " + t("number", "č.") + ": " + document-number
-  let belongs = if own-number == "" or invoice-number in ("", own-number) { "" } else { t("invoice-number", "Faktúra č.") + ": " + invoice-number }
+  // The number of the invoice never stands in for the number of the delivery note.
+  let number = upper(heading) + " " + t("number", "č.") + ": " + own-number
+  let belongs = if invoice-number == "" { "" } else { t("invoice-number", "Faktúra č.") + ": " + invoice-number }
   // The invoice ends before the 13 characters of the page count. Beside a long number it goes to its own line.
   let fits = length-of(number) + length-of(belongs) <= 60
   let (beside-number, below-number) = if fits { (belongs, "") } else { ("", belongs) }
@@ -362,7 +374,7 @@
       (0, titled(t("supplier", "Dodávateľ"), company("Seller", 6), 17, 33)),
       (34, dated(t("delivered", "Dátum dodania"), delivered)),
     ),
-    row((0, tax-id("Seller")), (34, if issued == "" { "" } else { dated(t("issued", "Dátum vyhotovenia"), issued) })),
+    row((0, tax-id(seller-tax-id)), (34, if issued == "" { "" } else { dated(t("issued", "Dátum vyhotovenia"), issued) })),
     vat-id("Seller"),
     t("seat", "sídlo") + ": " + seat,
     ..(field(invoice, "Seller legal information"),).filter(text => text != ""),
@@ -450,7 +462,7 @@
       lines + ("",) * calc.max(0, limit - lines.len() - foot.len()) + foot
     }
   })
-  (title: heading + " " + document-number, spacing: spacing, pages: pages)
+  (title: heading + " " + own-number, spacing: spacing, pages: pages)
 }
 
 #let kompress_render(data) = {

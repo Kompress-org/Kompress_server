@@ -95,9 +95,11 @@ pub(super) async fn round_trip(db: &DatabaseContext, sent: &Document, id: i64) {
         if role == "Seller" {
             let taxes = child_ids(db, "received_seller_tax_ids", "Invoice", id)
             .await;
-            assert_eq!(taxes.len(), 1);
-            let tax = row(db, "received_seller_tax_ids", taxes[0]).await;
-            compare("Seller VAT ID", &source[&format!("{role} vat id")], &tax["Tax ID"]);
+            assert_eq!(taxes.len(), 2);
+            for (tax, (label, name)) in taxes.into_iter().zip([("Seller VAT ID", "vat id"), ("Seller Tax ID", "tax id")]) {
+                let tax = row(db, "received_seller_tax_ids", tax).await;
+                compare(label, &source[&format!("{role} {name}")], &tax["Tax ID"]);
+            }
         } else {
             compare("Buyer VAT ID", &source[&format!("{role} vat id")], &header["Buyer vat id"]);
         }
@@ -144,7 +146,7 @@ pub(super) async fn round_trip(db: &DatabaseContext, sent: &Document, id: i64) {
         }
     }
     report_line!(
-        "Not transferred: Seller and Buyer Tax ID, local Seller and Buyer links, line Invoice and VAT row links, VAT Invoice link."
+        "Not transferred: local Seller and Buyer links, line Invoice and VAT row links, VAT Invoice link."
     );
     assert!(equal, "Mapped values changed");
 }
@@ -182,16 +184,14 @@ async fn document(db: &DatabaseContext, sent: &Document, id: i64, case: Case) {
         "Seller legal information", "Seller contact", "Seller telephone", "Seller email",
         "Buyer name", "Buyer street", "Buyer city", "Buyer postal code", "Buyer country",
         "Buyer registration id", "Buyer registration ID scheme", "Buyer vat id", "Buyer electronic address", "Buyer electronic address scheme",
-        "Buyer contact", "Buyer telephone", "Buyer email",
+        "Buyer contact", "Buyer telephone", "Buyer email", "Note",
     ]);
-    if matches!(case, Case::Kind("389" | "527" | "261")) {
-        assert_eq!(header["Note"], crate::modules::einvoicing::presets::SELF_BILLING_NOTE);
-    } else {
-        same(&source, &header, &["Note"]);
-    }
     let taxes = child_ids(db, "received_seller_tax_ids", "Invoice", id).await;
-    assert_eq!(taxes.len(), 1);
-    assert_eq!(row(db, "received_seller_tax_ids", taxes[0]).await["Tax ID"], source["Seller vat id"]);
+    assert_eq!(taxes.len(), 2);
+    for (tax, (scheme, name)) in taxes.into_iter().zip([("VAT", "Seller vat id"), ("TAX", "Seller tax id")]) {
+        let tax = row(db, "received_seller_tax_ids", tax).await;
+        assert_eq!((&tax["Tax scheme"], &tax["Tax ID"]), (&scheme.to_owned(), &source[name]));
+    }
     if case == Case::Sepa {
         let ids = child_ids(db, "received_seller_ids", "Invoice", id).await;
         assert_eq!(ids.len(), 1);

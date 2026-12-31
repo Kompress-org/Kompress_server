@@ -678,7 +678,8 @@ enum Settled {
 /// What decides a currency column's value on one write.
 struct Decision<'a> {
     fill: &'a FillRule,
-    /// The value sent, when one was. `Some(None)` is a value cleared.
+    /// The value sent, when one was. `Some(None)` is a value cleared on a
+    /// saved row and a field left blank on a new one.
     given: Option<Option<&'static Currency>>,
     inserting: bool,
     link_changed: bool,
@@ -698,10 +699,10 @@ fn settle(decision: Decision<'_>) -> Settled {
     match fill {
         FillRule::Manual => given.map_or(Settled::Keep, Settled::Set),
         FillRule::DefaultFromSource { .. } => match given {
-            Some(Some(given)) => Settled::Set(Some(given)),
-            Some(None) => Settled::Set(from_source),
-            None if follows_source => Settled::Set(from_source),
-            None => Settled::Keep,
+            // Nobody chose the blank of a new row. A cleared currency stays blank.
+            Some(given) if given.is_some() || !inserting => Settled::Set(given),
+            _ if follows_source => Settled::Set(from_source),
+            _ => Settled::Keep,
         },
     }
 }
@@ -800,9 +801,10 @@ pub(crate) async fn settle_row_currencies(
         };
         let stored = current.as_ref().and_then(|current| current.currency);
         // Sending back what the row already holds changes nothing, even when
-        // the source has moved on since: a saved row keeps its currency.
+        // the source has moved on since: a saved row keeps its currency. A
+        // blank sent back beside a new link was not cleared either.
         let given = given
-            .filter(|given| current.is_none() || link_changed || *given != stored);
+            .filter(|given| current.is_none() || (link_changed && given.is_some()) || *given != stored);
         let settled = settle(Decision {
             fill,
             given,
@@ -1325,6 +1327,14 @@ mod tests {
             set("USD")
         );
         assert_eq!(decide(&fill, Some(None), true, false, Some("CZK")), set("CZK"));
+    }
+
+    #[test]
+    fn a_cleared_default_currency_stays_blank() {
+        let fill = default_fill();
+        for link_changed in [false, true] {
+            assert_eq!(decide(&fill, Some(None), false, link_changed, Some("CZK")), Settled::Set(None));
+        }
     }
 
     #[test]

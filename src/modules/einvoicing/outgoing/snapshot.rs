@@ -19,9 +19,6 @@ type Guards = BTreeSet<(i64, Option<i64>)>;
 pub(super) struct Snapshot {
     pub(super) tables: Rows,
     currencies: Rows,
-    // XML defaults are presentation values. Keep them separate so supplying
-    // an attribute default cannot create a missing quantity in the XML.
-    defaults: Rows,
     revisions: BTreeMap<i64, BTreeMap<i64, i64>>,
     // Looking up a parent and finding no rows is different from never
     // reading that collection. A table can also occur under several links.
@@ -56,7 +53,6 @@ fn unavailable() -> Status {
 struct Fields<'a> {
     values: BTreeSet<&'a str>,
     linked: BTreeMap<&'a str, BTreeSet<&'a str>>,
-    defaults: Vec<(&'a str, &'a str, Option<&'a str>)>,
 }
 
 fn fields(template: &Template) -> Vec<Fields<'_>> {
@@ -67,20 +63,12 @@ fn fields(template: &Template) -> Vec<Fields<'_>> {
             None if node.parent_value => template.scopes[scope].parent.expect("parent field in a repeat"),
             None => scope,
         };
-        let text_column = match node.text.export.as_ref() {
-            Some(Value::Column { physical, .. }) => Some(physical.as_str()),
-            _ => None,
-        };
-        let slots = std::iter::once((&node.text, None))
-            .chain(node.attributes.iter().map(|attribute| (&attribute.slot, text_column)));
-        for (slot, needs_text) in slots {
+        let slots = std::iter::once(&node.text).chain(node.attributes.iter().map(|attribute| &attribute.slot));
+        for slot in slots {
             let Some(value) = slot.export.as_ref() else { continue };
             match value {
-                Value::Column { physical, default } => {
+                Value::Column { physical, .. } => {
                     fields[scope].values.insert(physical);
-                    if let Some(default) = default {
-                        fields[scope].defaults.push((physical, default, needs_text));
-                    }
                 }
                 Value::Linked { via, physical, .. } => {
                     fields[scope].linked.entry(via).or_default().insert(physical);
@@ -106,25 +94,19 @@ fn fields(template: &Template) -> Vec<Fields<'_>> {
     fields
 }
 
-/// A link to an address book whose row takes its DIČ from the company
-/// directory, with the invoice columns that show that row.
+/// A link of the invoice with the linked columns the invoice shows, by
+/// position. `inputs` are columns of the linked row, `outputs` of the invoice.
 #[derive(sqlx::FromRow)]
 struct PartySource {
     link: String,
     table_id: i64,
-    tax_number: String,
-    bank: Option<String>,
     inputs: Vec<String>,
     outputs: Vec<String>,
 }
 
-/// The two bundled address books also carry the party's original DIČ and
-/// a seller's bank name, which a later text layout can request separately.
 async fn party_sources(tx: &mut PgConnection, table: i64) -> Result<Vec<PartySource>, Status> {
     sqlx::query_as(
-        "SELECT DISTINCT ON (link.id) link.physical_name AS link,
-                linked.linked_table_id AS table_id, number.physical_name AS tax_number,
-                bank.physical_name AS bank,
+        "SELECT link.physical_name AS link, linked.linked_table_id AS table_id,
                 array_agg(input.physical_name ORDER BY output.id) AS inputs,
                 array_agg(output.physical_name ORDER BY output.id) AS outputs
          FROM table_definition_columns output
@@ -132,18 +114,10 @@ async fn party_sources(tx: &mut PgConnection, table: i64) -> Result<Vec<PartySou
          JOIN table_definition_columns input ON input.id = shown.source_column_id
          JOIN table_definition_columns link ON link.id = shown.link_column_id
          JOIN table_definition_links linked ON linked.column_id = link.id
-         JOIN table_definition_columns number ON number.table_definition_id = linked.linked_table_id
-         JOIN table_definition_link_projections origin ON origin.output_column_id = number.id
-         JOIN table_definition_columns source ON source.id = origin.source_column_id AND source.display_name = 'tax_id'
-         JOIN table_definitions directory ON directory.id = source.table_definition_id
-              AND directory.canonical_table_name = $2
-         LEFT JOIN table_definition_columns bank ON bank.table_definition_id = linked.linked_table_id
-              AND link.display_name = 'Seller' AND bank.display_name = 'Banka'
          WHERE output.table_definition_id = $1
-         GROUP BY link.id, linked.linked_table_id, number.id, bank.id
-         ORDER BY link.id, number.id",
-    ).bind(table).bind(common::company_registry::DIRECTORY_TABLE)
-        .fetch_all(tx).await.map_err(crate::error::internal)
+         GROUP BY link.id, linked.linked_table_id
+         ORDER BY link.id",
+    ).bind(table).fetch_all(tx).await.map_err(crate::error::internal)
 }
 
 struct Capture<'a> {
@@ -245,21 +219,13 @@ impl Capture<'_> {
         Ok(())
     }
 
+    /// The invoice already holds these values. A later layout that asks for
+    /// one through the link gets it as the invoice shows it.
     async fn parties(&mut self, table: i64, record: i64) -> Result<(), Status> {
         for source in party_sources(self.tx, table).await? {
-            let Some(id) = self.data.tables[&table][&record].get(&source.link)
-                .and_then(|value| value.parse::<i64>().ok()) else { continue };
-            let projected = source.inputs.into_iter().zip(source.outputs).collect::<BTreeMap<_, _>>();
-            let fields = std::iter::once(source.tax_number.as_str()).chain(source.bank.as_deref())
-                .filter(|column| !projected.contains_key(*column)).collect();
-            // Without the right to read the address book, only the
-            // invoice's own fields are kept.
-            if let Err(error) = self.linked(source.table_id, &Ids::from([id]), &fields).await {
-                if error.code() == Code::PermissionDenied { continue; }
-                return Err(error);
-            }
             self.data.parties.push(Party {
-                owner: (table, record), link: source.link, table: source.table_id, projected,
+                owner: (table, record), link: source.link, table: source.table_id,
+                projected: source.inputs.into_iter().zip(source.outputs).collect(),
             });
         }
         Ok(())
@@ -283,11 +249,17 @@ impl Capture<'_> {
                 let mut table = scope.table;
                 let mut via = &field.column;
                 let mut parents = ids.clone();
-                for (target, column) in &field.source {
+                for (step, (target, column)) in field.source.iter().enumerate() {
                     let next = parents.iter().filter_map(|id| {
                         self.data.tables[&table].get(id)?.get(via)?.parse::<i64>().ok()
                     }).collect::<Ids>();
-                    let fields = self.data.linked_fields(table, &parents, via, *target, [column.as_str()]);
+                    // A link on the way is followed from its own row. Only the
+                    // value at the end can already stand on the invoice.
+                    let fields = if step + 1 < field.source.len() {
+                        BTreeSet::from([column.as_str()])
+                    } else {
+                        self.data.linked_fields(table, &parents, via, *target, [column.as_str()])
+                    };
                     self.linked(*target, &next, &fields).await?;
                     table = *target;
                     via = column;
@@ -351,23 +323,23 @@ fn select(row: &Row, columns: &BTreeSet<&str>) -> Result<HashMap<String, String>
 }
 
 impl frozen::Rows for Snapshot {
-    fn value(&self, mut table: i64, mut id: i64, field: &frozen::Binding) -> Result<serde_json::Value, Status> {
-        let mut via = &field.column;
-        let mut value = self.tables.get(&table).and_then(|rows| rows.get(&id))
-            .and_then(|row| row.get(via)).ok_or_else(unavailable)?.as_str();
-        for (target, column) in &field.source {
+    fn value(&self, table: i64, id: i64, field: &frozen::Binding) -> Result<serde_json::Value, Status> {
+        let (mut row, mut via) = ((table, id), field.column.as_str());
+        let (mut place, mut column) = (row, via);
+        let mut value = self.text(place, column)?;
+        for (step, (target, name)) in field.source.iter().enumerate() {
             if value.is_empty() { return Ok(serde_json::Value::Null); }
-            let linked = value.parse::<i64>().map_err(|_| unavailable())?;
-            value = self.linked_value((table, id), via, (*target, linked), column)?;
-            table = *target;
-            id = linked;
-            via = column;
+            let linked = (*target, value.parse::<i64>().map_err(|_| unavailable())?);
+            (place, column) = if step + 1 < field.source.len() {
+                (linked, name.as_str())
+            } else {
+                self.stored(row, via, linked, name.as_str())
+            };
+            value = self.text(place, column)?;
+            (row, via) = (linked, name.as_str());
         }
-        if value.is_empty() && field.source.is_empty() {
-            value = self.defaults.get(&table).and_then(|rows| rows.get(&id))
-                .and_then(|row| row.get(via)).map_or(value, String::as_str);
-        }
-        if let Some(currency) = self.currencies.get(&table).and_then(|rows| rows.get(&id)).and_then(|row| row.get(via)) {
+        let (table, id) = place;
+        if let Some(currency) = self.currencies.get(&table).and_then(|rows| rows.get(&id)).and_then(|row| row.get(column)) {
             if value.is_empty() { return Ok(serde_json::Value::Null); }
             let money = common::iso_money::money_from_strings(currency, value).map_err(|_| unavailable())?;
             return Ok(common::iso_money::serde::to_value(&money));
@@ -411,15 +383,27 @@ impl Snapshot {
         })).collect()
     }
 
+    fn text(&self, (table, id): (i64, i64), column: &str) -> Result<&str, Status> {
+        self.tables.get(&table).and_then(|rows| rows.get(&id))
+            .and_then(|row| row.get(column)).map(String::as_str).ok_or_else(unavailable)
+    }
+
+    /// The row and column that hold a linked value. One the invoice shows is
+    /// read from the invoice, together with the currency it has there.
+    fn stored<'a>(
+        &'a self, owner: (i64, i64), via: &str, target: (i64, i64), column: &'a str,
+    ) -> ((i64, i64), &'a str) {
+        match self.projection(owner, via, target.0, column) {
+            Some(projected) => (owner, projected.as_str()),
+            None => (target, column),
+        }
+    }
+
     fn linked_value(
         &self, owner: (i64, i64), via: &str, target: (i64, i64), column: &str,
     ) -> Result<&str, Status> {
-        let ((table, id), key) = match self.projection(owner, via, target.0, column) {
-            Some(projected) => (owner, projected.as_str()),
-            None => (target, column),
-        };
-        self.tables.get(&table).and_then(|rows| rows.get(&id))
-            .and_then(|row| row.get(key)).map(String::as_str).ok_or_else(unavailable)
+        let (place, column) = self.stored(owner, via, target, column);
+        self.text(place, column)
     }
 
     fn members(&self, parent: i64, id: i64, table: i64, link: &str) -> Result<&[i64], Status> {
@@ -430,19 +414,10 @@ impl Snapshot {
 
     fn record(
         &self, template: &Template, fields: &[Fields<'_>], scope: usize, id: i64, guards: &mut Guards,
-        defaults: &mut Rows,
     ) -> Result<Record, Status> {
         let source = &template.scopes[scope];
         let row = self.tables.get(&source.table_id).and_then(|rows| rows.get(&id)).ok_or_else(unavailable)?;
         let mut record = Record { values: select(row, &fields[scope].values)?, ..Default::default() };
-        // Resolve defaults for the same rows the selected XML layout uses.
-        // A unit attribute is meaningful only on a quantity that was supplied.
-        for &(column, default, needs_text) in &fields[scope].defaults {
-            if row[column].is_empty() && needs_text.is_none_or(|text| !row[text].is_empty()) {
-                defaults.entry(source.table_id).or_default().entry(id).or_default()
-                    .insert(column.to_owned(), default.to_owned());
-            }
-        }
         for (via, target) in &source.linked {
             let key = &record.values[via];
             if key.is_empty() { continue; }
@@ -473,7 +448,7 @@ impl Snapshot {
             let ids = self.members(owner, key, child.table_id, link)?;
             let mut rows = Vec::with_capacity(ids.len());
             for &id in ids {
-                rows.push(self.record(template, fields, index, id, guards, defaults)?);
+                rows.push(self.record(template, fields, index, id, guards)?);
             }
             record.children.insert(index, rows);
         }
@@ -482,21 +457,17 @@ impl Snapshot {
 }
 
 pub(super) fn tree(
-    data: &mut Snapshot, table: i64, record: i64, mapping: &Template,
+    data: &Snapshot, table: i64, record: i64, mapping: &Template,
 ) -> Result<(Record, Guards), Status> {
     if mapping.scopes[0].table_id != table { return Err(unavailable()); }
     let mut guards = Guards::new();
-    let mut defaults = Rows::new();
-    let root = data.record(mapping, &fields(mapping), 0, record, &mut guards, &mut defaults)?;
-    // At issue these choices become part of the archive. When both files
-    // are derived later, they share the new layout's defaults in memory.
-    data.defaults = defaults;
+    let root = data.record(mapping, &fields(mapping), 0, record, &mut guards)?;
     Ok((root, guards))
 }
 
 #[cfg(test)]
 fn render(
-    data: &mut Snapshot, table: i64, record: i64, mapping: &Template,
+    data: &Snapshot, table: i64, record: i64, mapping: &Template,
 ) -> Result<(String, Guards), Status> {
     let (root, guards) = tree(data, table, record, mapping)?;
     Ok((xml::service::render(mapping, &root)?, guards))
@@ -567,6 +538,9 @@ mod tests {
                 data.tables[&1][&8][&format!("{link}_name")]);
         }
         assert_eq!(data.linked_value((1, 8), "seller", (2, 9), "bank").unwrap(), "Bank A");
+        // An amount takes its currency from the same place as its value.
+        assert_eq!(data.stored((1, 8), "seller", (2, 9), "name"), ((1, 8), "seller_name"));
+        assert_eq!(data.stored((1, 8), "seller", (2, 9), "bank"), ((2, 9), "bank"));
         assert!(data.linked_value((1, 8), "seller", (2, 9), "private").is_err());
     }
 
@@ -620,8 +594,9 @@ mod tests {
         assert!(original.find("<Name>Z</Name>").unwrap() < original.find("<Name>A</Name>").unwrap());
         insert(&db, "serials", &[("Item", &last.to_string()), ("Code", "Late")]).await;
         assert_ne!(service::export(&db, PROFILE, &layout, id).await.unwrap(), original);
-        assert_eq!(render(&mut saved, table, id, &layout).unwrap(), (original, Guards::new()));
-        assert!(saved.defaults[&table][&id].values().any(|value| value == "No note"));
+        assert_eq!(render(&saved, table, id, &layout).unwrap(), (original, Guards::new()));
+        // The wording belongs to the XML layout. The invoice itself keeps its blank note.
+        assert!(!serde_json::to_string(&saved).unwrap().contains("No note"));
 
         // The last item had an empty group. Without that lookup even an
         // otherwise present serials table cannot prove the group was empty.
@@ -629,7 +604,7 @@ mod tests {
         let link = serials.link.as_ref().unwrap();
         let group = saved.children.get_mut(&serials.table_id).unwrap().get_mut(link).unwrap();
         assert!(group.rows.remove(&last).unwrap().is_empty());
-        assert_eq!(render(&mut saved, table, id, &layout).unwrap_err().code(), Code::FailedPrecondition);
+        assert_eq!(render(&saved, table, id, &layout).unwrap_err().code(), Code::FailedPrecondition);
     }
 
     #[sqlx::test(migrations = false)]
@@ -657,27 +632,27 @@ mod tests {
             .bind(rbac::table_object(PROFILE, "invoices")).execute(&pool).await.unwrap();
         allow_read(&pool).await;
         let mut tx = db.begin().await.unwrap();
-        let mut header = capture(&mut tx, "header_reader", table, id, None).await.unwrap();
+        let header = capture(&mut tx, "header_reader", table, id, None).await.unwrap();
         assert_eq!(header.tables.len(), 1);
-        assert_eq!(render(&mut header, table, id, &layout).unwrap_err().code(), Code::FailedPrecondition);
+        assert_eq!(render(&header, table, id, &layout).unwrap_err().code(), Code::FailedPrecondition);
         let denied = capture(&mut tx, "header_reader", table, id, Some(&layout)).await.err().unwrap();
         assert_eq!(denied.code(), Code::PermissionDenied);
-        let mut saved = capture(&mut tx, rbac::SUPERADMIN, table, id, Some(&layout)).await.unwrap();
-        let mut empty = capture(&mut tx, rbac::SUPERADMIN, table, blank, Some(&layout)).await.unwrap();
+        let saved = capture(&mut tx, rbac::SUPERADMIN, table, id, Some(&layout)).await.unwrap();
+        let empty = capture(&mut tx, rbac::SUPERADMIN, table, blank, Some(&layout)).await.unwrap();
         tx.rollback().await.unwrap();
         assert_eq!(saved.tables[&target][&original].len(), 1);
-        assert_eq!(render(&mut empty, table, blank, &layout).unwrap().1, Guards::from([(target, None)]));
+        assert_eq!(render(&empty, table, blank, &layout).unwrap().1, Guards::from([(target, None)]));
         let xml = service::export(&db, PROFILE, &layout, id).await.unwrap();
         assert!(xml.contains("<Name>Consulting</Name>"));
-        assert_eq!(render(&mut saved, table, id, &layout).unwrap(), (xml, Guards::from([(target, Some(original))])));
+        assert_eq!(render(&saved, table, id, &layout).unwrap(), (xml, Guards::from([(target, Some(original))])));
 
         nodes[0].path = "RevisedRef".into();
         let revised = template(&db, nodes.clone()).await;
-        assert!(render(&mut saved, table, id, &revised).unwrap().0.contains("<RevisedRef>F1</RevisedRef>"));
+        assert!(render(&saved, table, id, &revised).unwrap().0.contains("<RevisedRef>F1</RevisedRef>"));
         nodes[0].column = "Private".into();
         nodes[0].value = "Fallback".into();
         let missing = template(&db, nodes).await;
-        assert_eq!(render(&mut saved, table, id, &missing).unwrap_err().code(), Code::FailedPrecondition);
+        assert_eq!(render(&saved, table, id, &missing).unwrap_err().code(), Code::FailedPrecondition);
     }
 
     #[sqlx::test(migrations = false)]
@@ -697,7 +672,7 @@ mod tests {
             data: HashMap::from([
                 ("Stat".into(), CellWrite::manual(Cell::Text("SK".into()).to_proto())),
                 ("DIC".into(), CellWrite::manual(Cell::Text("2020123456".into()).to_proto())),
-                ("Banka".into(), Cell::Text("Bank A".into()).to_proto().into()),
+                ("Banka".into(), Cell::Text("Bank B".into()).to_proto().into()),
                 ("Ucet".into(), Cell::Text("Other account".into()).to_proto().into()),
                 ("Currency code".into(), Cell::Text("EUR".into()).to_proto().into()),
             ]),
@@ -705,25 +680,35 @@ mod tests {
         let id = insert(&db, "einvoices", &[
             ("Number", "F1"), ("Type code", "380"), ("Seller", &seller.to_string()),
         ]).await;
+        insert(&db, "einvoice_accounts", &[
+            ("Invoice", &id.to_string()), ("IBAN", "SK3112000000198742637541"),
+            ("Account name", "Predajca, s.r.o."), ("Payment provider ID", "TATRSKBX"),
+        ]).await;
         let layout = service::template(&db, PROFILE, "Peppol invoice").await.unwrap();
         let table = layout.scopes[0].table_id;
         let mut tx = db.begin().await.unwrap();
-        let mut saved = capture(&mut tx, rbac::SUPERADMIN, table, id, None).await.unwrap();
+        let saved = capture(&mut tx, rbac::SUPERADMIN, table, id, None).await.unwrap();
         let with_xml = capture(&mut tx, rbac::SUPERADMIN, table, id, Some(&layout)).await.unwrap();
         assert_eq!(saved.tables, with_xml.tables);
-        let source = party_sources(&mut tx, table).await.unwrap().into_iter()
-            .find(|source| source.bank.is_some()).unwrap();
-        let row = &saved.tables[&source.table_id][&seller];
-        assert_eq!(row[&source.bank.unwrap()], "Bank A");
-        assert_eq!(row[&source.tax_number], "2020123456");
-        assert!(!row.values().any(|value| value == "Other account"));
+        // The invoice shows what it needs from both parties, so the address book stays out of the archive.
+        let links = party_sources(&mut tx, table).await.unwrap();
+        assert_eq!(links.len(), 2);
+        assert!(links.iter().all(|link| !saved.tables.contains_key(&link.table_id)));
+        let kept: Vec<_> = saved.tables.values().flat_map(BTreeMap::values).flat_map(BTreeMap::values).collect();
+        for value in ["SK3112000000198742637541", "Predajca, s.r.o.", "TATRSKBX"] {
+            assert!(kept.iter().any(|kept| *kept == value), "{value}");
+        }
+        assert!(!kept.iter().any(|value| matches!(value.as_str(), "Bank B" | "Other account")));
         let header = &saved.tables[&table][&id];
         assert!(header.values().any(|value| value == "0245"));
-        assert!(header.values().any(|value| value == "2020123456"));
+        // The tax number stands on its own beside the electronic address.
+        assert_eq!(header.values().filter(|value| *value == "2020123456").count(), 2);
         let schema = service::require_enabled(&mut tx, PROFILE).await.unwrap();
         let live = service::export_template_on(&mut tx, schema, &layout, id).await.unwrap();
         tx.rollback().await.unwrap();
         assert!(live.xml.contains(r#"<cbc:EndpointID schemeID="0245">2020123456</cbc:EndpointID>"#));
-        assert_eq!(render(&mut saved, table, id, &layout).unwrap().0, live.xml);
+        assert!(live.xml.contains("<cbc:ID>SK3112000000198742637541</cbc:ID>") && live.xml.contains("<cbc:Name>Predajca, s.r.o.</cbc:Name>"));
+        assert!(live.xml.contains("<cbc:CompanyID>2020123456</cbc:CompanyID>") && live.xml.contains("<cbc:ID>TAX</cbc:ID>"));
+        assert_eq!(render(&saved, table, id, &layout).unwrap().0, live.xml);
     }
 }

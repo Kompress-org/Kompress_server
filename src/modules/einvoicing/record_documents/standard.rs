@@ -114,12 +114,15 @@ fn address(whose: &str, node: Option<Node<'_>>) -> Vec<(String, Option<String>)>
 fn party(whose: &str, node: Option<Node<'_>>) -> Vec<(String, Option<String>)> {
     let legal = part(node, &["PartyLegalEntity"]);
     let contact = part(node, &["Contact"]);
+    let endpoint = field(node, "EndpointID");
     let name = text(legal, "RegistrationName").or_else(|| text(part(node, &["PartyName"]), "Name"));
     let mut columns = address(whose, part(node, &["PostalAddress"]));
     columns.extend([
         (format!("{whose} name"), name),
         (format!("{whose} registration id"), text(legal, "CompanyID")),
         (format!("{whose} vat id"), tax_id(node, true)),
+        (format!("{whose} electronic address"), text(node, "EndpointID")),
+        (format!("{whose} electronic address scheme"), attribute(endpoint, "schemeID")),
         (format!("{whose} contact"), text(contact, "Name")),
         (format!("{whose} telephone"), text(contact, "Telephone")),
         (format!("{whose} email"), text(contact, "ElectronicMail")),
@@ -136,9 +139,6 @@ fn header(root: Option<Node<'_>>) -> Value {
     let due = text(root, "DueDate").or_else(|| {
         parts(root, "PaymentMeans").find_map(|means| text(Some(means), "PaymentDueDate"))
     });
-    let bank = parts(root, "PaymentMeans")
-        .find_map(|means| part(Some(means), &["PayeeFinancialAccount"]))
-        .and_then(|account| text(Some(account), "Name"));
     let notes = root
         .into_iter()
         .flat_map(|root| root.children(CBC, "Note"))
@@ -167,9 +167,8 @@ fn header(root: Option<Node<'_>>) -> Value {
         "Payment terms": text(part(root, &["PaymentTerms"]), "Note"),
         "Note": joined(notes, "\n"),
         "Payee name": text(part(root, &["PayeeParty", "PartyName"]), "Name"),
-        "Seller": {"DIC": tax_id(seller, false), "Banka": bank},
+        "Seller tax id": tax_id(seller, false),
         "Seller legal information": text(part(seller, &["PartyLegalEntity"]), "CompanyLegalForm"),
-        "Buyer": {"DIC": tax_id(buyer, false)},
         "Delivery name": text(part(delivery, &["DeliveryParty", "PartyName"]), "Name"),
         "Line total": money(total, "LineExtensionAmount"),
         "Tax exclusive total": money(total, "TaxExclusiveAmount"),
