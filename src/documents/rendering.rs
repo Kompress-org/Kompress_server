@@ -16,10 +16,11 @@ use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::time::timeout;
 use tonic::Status;
 use typst::diag::{FileError, FileResult, SourceDiagnostic};
-use typst::foundations::{Bytes, Datetime, Duration as TypstDuration};
+use typst::foundations::{Bytes, Datetime, Duration as TypstDuration, Label, Selector, Value};
+use typst::introspection::{Introspector, MetadataElem};
 use typst::syntax::{FileId, RootedPath, Source as TypstSource, VirtualPath, VirtualRoot, package::PackageVersion};
 use typst::text::{Font, FontBook};
-use typst::utils::LazyHash;
+use typst::utils::{LazyHash, PicoStr};
 use typst::{Library, LibraryExt, World};
 use typst_layout::PagedDocument;
 
@@ -27,7 +28,10 @@ const MAX_DATA: usize = 16 * 1024 * 1024;
 const MAX_TEMPLATE: usize = 1024 * 1024;
 const MAX_PDF: usize = 32 * 1024 * 1024;
 const MAX_REQUEST: usize = MAX_DATA + MAX_TEMPLATE + 1024;
-const MAX_RESPONSE: usize = MAX_PDF + 1024;
+const MAX_WARNINGS: usize = 32;
+const MAX_WARNING_CHARS: usize = 512;
+// A character has at most 4 bytes, the rest is the frame of the message.
+const MAX_RESPONSE: usize = MAX_PDF + MAX_WARNINGS * (MAX_WARNING_CHARS * 4 + 8) + 1024;
 
 // Previews can occupy only one of the two workers. Issues can use either.
 static SLOTS: Semaphore = Semaphore::const_new(2);
@@ -174,8 +178,30 @@ impl World for DocumentWorld {
 }
 
 fn diagnostic(errors: typst::ecow::EcoVec<SourceDiagnostic>) -> String {
-    errors.first().map(|error| error.message.chars().take(768).collect())
-        .unwrap_or_else(|| "Document compilation failed".into())
+    errors.first().map(|error| {
+        // A template refuses to print with `panic("...")`. Its own text is the whole message.
+        error.message.strip_prefix("panicked with: ").unwrap_or(&error.message).chars().take(768).collect()
+    }).unwrap_or_else(|| "Document compilation failed".into())
+}
+
+/// What the template itself warns about, in document order: `#metadata("...") <kompress-warning>`.
+/// Warnings of the compiler, such as an unknown font, are for the author of the template
+/// and stay out.
+fn template_warnings(doc: &PagedDocument) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let Some(label) = Label::new(PicoStr::intern("kompress-warning")) else { return warnings };
+    for element in doc.introspector().query(&Selector::Label(label)) {
+        if warnings.len() == MAX_WARNINGS {
+            break;
+        }
+        let Some(metadata) = element.to_packed::<MetadataElem>() else { continue };
+        let Value::Str(text) = &metadata.value else { continue };
+        let text: String = text.as_str().trim().chars().take(MAX_WARNING_CHARS).collect();
+        if !text.is_empty() && !warnings.contains(&text) {
+            warnings.push(text);
+        }
+    }
+    warnings
 }
 
 fn compile(job: Job) -> Result<DocumentPdf, String> {
@@ -192,7 +218,7 @@ fn compile(job: Job) -> Result<DocumentPdf, String> {
     if content.len() > MAX_PDF {
         return Err("Document PDF exceeds 32 MiB".into());
     }
-    Ok(DocumentPdf { content, renderer_version: compiler_version(), pages })
+    Ok(DocumentPdf { content, renderer_version: compiler_version(), pages, warnings: template_warnings(&doc) })
 }
 
 #[cfg(unix)]
@@ -374,7 +400,54 @@ mod tests {
             assert!(pdf.content.starts_with(b"%PDF-"));
             assert_eq!(pdf.pages, 1);
             assert_eq!(pdf.renderer_version, compiler_version());
+            assert!(pdf.warnings.is_empty());
         }
+    }
+
+    #[test]
+    fn a_template_warns_about_missing_data_and_still_prints() {
+        let source = r#"#let kompress_render(data) = {
+            set page(width: 100mm)
+            set text(font: "No such font")
+            if data.buyer == none { [#metadata("  Chýba kupujúci ") <kompress-warning>] }
+            [#metadata("Chýba suma") <kompress-warning>]
+            [#metadata("Chýba kupujúci") <kompress-warning>]
+            [#metadata(" ") <kompress-warning>]
+            [#metadata(42) <kompress-warning>]
+            [#metadata("Iná značka") <note>]
+            [Text <kompress-warning>]
+        }"#;
+        let job = prepare(Input::Typst(source, r#"{"buyer":null}"#)).unwrap();
+        // The compiler complains about the font. That is not for the person who prints.
+        assert!(!typst::compile::<PagedDocument>(&DocumentWorld::new(job.clone())).warnings.is_empty());
+        let pdf = compile(job).unwrap();
+        assert!(pdf.content.starts_with(b"%PDF-"));
+        assert_eq!(pdf.pages, 1);
+        assert_eq!(pdf.warnings, ["Chýba kupujúci", "Chýba suma"]);
+    }
+
+    #[test]
+    fn template_warnings_stay_few_and_short() {
+        let source = r#"#let kompress_render(data) = {
+            for i in range(40) { [#metadata(str(i) + "ž" * 600) <kompress-warning>] }
+            [Invoice]
+        }"#;
+        let pdf = compile(prepare(Input::Typst(source, "{}")).unwrap()).unwrap();
+        assert_eq!(pdf.warnings.len(), MAX_WARNINGS);
+        assert!(pdf.warnings.iter().all(|text| text.chars().count() == MAX_WARNING_CHARS));
+        assert!(pdf.warnings[0].starts_with("0ž") && pdf.warnings[MAX_WARNINGS - 1].starts_with("31ž"));
+        assert!(pdf.encoded_len() - pdf.content.len() <= MAX_RESPONSE - MAX_PDF);
+    }
+
+    #[test]
+    fn a_template_can_refuse_to_print() {
+        let source = r#"#let kompress_render(data) = panic("Chýba číslo")"#;
+        let error = compile(prepare(Input::Typst(source, "{}")).unwrap()).unwrap_err();
+        assert_eq!(error, "Chýba číslo");
+        // An error in the template itself keeps the message of the compiler.
+        let source = "#let kompress_render(data) = data.number";
+        let error = compile(prepare(Input::Typst(source, "{}")).unwrap()).unwrap_err();
+        assert!(error.contains("number"), "{error}");
     }
 
     #[test]
@@ -390,6 +463,28 @@ mod tests {
         assert_eq!(compile(job.clone()).unwrap().content, original.content);
         job.invoice_date = Some("2027-01-10".into());
         assert_ne!(compile(job).unwrap().content, original.content);
+    }
+
+    #[test]
+    #[ignore = "requires the parent checkout's Sklad a predaj invoice form"]
+    fn shipped_invoice_form_prints_an_unfinished_draft_and_names_its_gaps() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../profile_export1/sklad_a_predaj/invoice.typ");
+        let source = std::fs::read_to_string(path).unwrap();
+        let empty = "Chýbajú údaje: číslo faktúry, názov predávajúceho, názov kupujúceho, dátum vyhotovenia, \
+            dátum splatnosti, základ DPH spolu, DPH spolu, suma na úhradu, položky faktúry, rozpis DPH";
+        let started = "Chýbajú údaje: názov predávajúceho, názov kupujúceho, dátum splatnosti, \
+            základ DPH spolu, DPH spolu, suma na úhradu";
+        for (data, gaps) in [
+            ("{}", empty),
+            (r#"{"einvoices":{"Number":null,"Issue date":"","Seller":null,"Buyer":null},"einvoice_accounts":[],
+                "einvoice_references":[],"einvoice_lines":[],"einvoice_vat":[]}"#, empty),
+            (r#"{"einvoices":{"Number":"F-1","Issue date":"2027-01-09","Buyer":null},
+                "einvoice_lines":[{"einvoice_lines":{"Item":null,"Quantity":null,"Unit price":null,"VAT rate":null}}],
+                "einvoice_vat":[{"einvoice_vat":{"VAT rate":null}},{"einvoice_vat":{"VAT rate":"23.00"}}]}"#, started),
+        ] {
+            let pdf = compile(prepare(Input::Typst(&source, data)).unwrap()).unwrap();
+            assert_eq!((pdf.pages, pdf.warnings), (1, vec![gaps.to_owned()]));
+        }
     }
 
     #[test]

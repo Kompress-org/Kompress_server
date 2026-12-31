@@ -87,6 +87,12 @@ impl Review {
                 Ok(rendered) => {
                     preview.pdf_pages = rendered.pages;
                     pdf = rendered.content;
+                    // What the template warns about stands with the other findings and never stops the issue.
+                    preview.issues.extend(rendered.warnings.into_iter().map(|message| api::Issue {
+                        severity: api::Severity::Warning.into(),
+                        path: String::new(),
+                        message,
+                    }));
                 }
                 Err(error) if render::missing_pdf(&error) => preview.pdf_unavailable = error.message().into(),
                 Err(error) => return Err(error),
