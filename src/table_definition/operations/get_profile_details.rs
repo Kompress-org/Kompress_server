@@ -480,6 +480,8 @@ pub async fn get_profile_details(
 
     let postings_by_column =
         crate::ledgers::posting::details(db_pool, &visible_table_ids).await?;
+    let mut row_currencies =
+        crate::column_types::row_currency::definitions(db_pool, &visible_table_ids).await?;
 
     let requirements_by_table = crate::table_script::derived::display_requirements(db_pool, &visible_table_ids).await?;
 
@@ -533,6 +535,7 @@ pub async fn get_profile_details(
                 })?;
             for column in &mut columns {
                 column.link_conditions = conditions.remove(&(rec.id, column.name.clone())).unwrap_or_default();
+                column.row_currency = row_currencies.remove(&(rec.id, column.name.clone()));
                 column.ledger_postings = postings_by_column
                     .get(&(rec.id, column.name.clone()))
                     .cloned()

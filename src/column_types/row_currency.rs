@@ -192,6 +192,88 @@ fn fill_rule_from_definition(
     }
 }
 
+/// What the per-row money of these tables was declared with, by table and
+/// column: the reverse of [`from_declaration`]. Columns are named as they are
+/// today, a source column by the linked table, whichever profile that is in.
+pub(crate) async fn definitions(
+    executor: impl sqlx::PgExecutor<'_>,
+    table_ids: &[i64],
+) -> Result<
+    std::collections::HashMap<(i64, String), common::proto::kompress::table_definition::RowCurrencyDefinition>,
+    Status,
+> {
+    let rows = sqlx::query!(
+        r#"SELECT own.table_definition_id, own.physical_name, own.display_name,
+                  own.currency_column, own.currency_fill, own.currency_source_link, own.currency_source_column,
+                  link_column.display_name AS "link_name?", source.display_name AS "source_name?"
+           FROM table_definition_columns own
+           LEFT JOIN table_definition_columns link_column
+             ON link_column.table_definition_id = own.table_definition_id
+            AND link_column.physical_name = own.currency_source_link
+           LEFT JOIN table_definition_links link ON link.column_id = link_column.id
+           LEFT JOIN table_definition_columns source
+             ON source.table_definition_id = link.linked_table_id
+            AND source.physical_name = own.currency_source_column
+           WHERE own.table_definition_id = ANY($1)
+             AND (own.currency_column IS NOT NULL OR own.currency_fill IS NOT NULL)"#,
+        table_ids,
+    )
+    .fetch_all(executor)
+    .await
+    .map_err(crate::error::internal)?;
+    let mut definitions = std::collections::HashMap::new();
+    let mut currencies = std::collections::HashMap::new();
+    let mut amounts = Vec::new();
+    for row in rows {
+        let table = row.table_definition_id;
+        let row_currency = decode(
+            row.currency_column,
+            row.currency_fill,
+            row.currency_source_link,
+            row.currency_source_column,
+        )
+        .map_err(crate::error::internal)?;
+        let (source_link_column, source_column) = match (row_currency.source(), row.link_name, row.source_name) {
+            (None, ..) => Default::default(),
+            (Some(_), Some(link), Some(column)) => (link, column),
+            (Some(source), ..) => {
+                return Err(crate::error::internal(format!(
+                    "The currency source of '{}' does not exist: {source:?}",
+                    row.display_name
+                )));
+            }
+        };
+        let definition = |column: String, fill: CurrencyFill| {
+            common::proto::kompress::table_definition::RowCurrencyDefinition {
+                column,
+                fill: fill as i32,
+                source_link_column,
+                source_column,
+            }
+        };
+        match row_currency {
+            RowCurrency::None => {}
+            RowCurrency::Amount { currency_column } => {
+                amounts.push((table, row.display_name, currency_column));
+            }
+            RowCurrency::SourceAmount { field, .. } => {
+                definitions.insert((table, row.display_name), definition(field, CurrencyFill::LockedToSource));
+            }
+            RowCurrency::Currency { fill } => {
+                currencies.insert((table, row.physical_name), definition(row.display_name, fill.to_proto()));
+            }
+        }
+    }
+    // The currency column says who fills it, for every amount sharing it.
+    for (table, amount, currency_column) in amounts {
+        let definition = currencies.get(&(table, currency_column)).cloned().ok_or_else(|| {
+            crate::error::internal(format!("The currency column of '{amount}' does not exist"))
+        })?;
+        definitions.insert((table, amount), definition);
+    }
+    Ok(definitions)
+}
+
 /// Only a currency column can give a row its currency, because its writes are
 /// checked to be ISO codes, so a row can never take anything else from it.
 fn can_be_currency_source(field_type: &common::field_type::FieldType) -> bool {

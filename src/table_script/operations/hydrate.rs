@@ -236,6 +236,16 @@ pub async fn hydrate_script_dependencies(
     for column in &mut columns {
         column.column = naming.column_to_alias(&column.target_table, &column.column)?;
     }
+    columns.extend(
+        hydrate_source_currencies(
+            &mut transaction,
+            resolved.table_definition_id,
+            &mappings,
+            &row_data,
+            seen_columns,
+        )
+        .await?,
+    );
     let mut aggregates = Vec::with_capacity(requested_aggregates.len());
     for aggregate in requested_aggregates {
         let result_currency = match mappings.iter().find(|m| m.physical_name == aggregate.result_column) {
@@ -339,6 +349,84 @@ async fn hydrate_column_values(
             column: column.column,
             value: Some(value.to_proto()),
             field_type: column.field_type.to_string(),
+        });
+    }
+    Ok(hydrated)
+}
+
+/// The linked currencies the amounts these scripts calculate or read are in,
+/// read the way the save does. No script names them, but a client cannot
+/// calculate an amount without its currency. `seen` holds the link and column
+/// of every linked value the scripts name themselves.
+async fn hydrate_source_currencies(
+    transaction: &mut Transaction<'_, Postgres>,
+    table_definition_id: i64,
+    mappings: &[crate::catalog::shared::column_mapping::TableColumnMapping],
+    row_data: &PhysicalRow<Cell>,
+    mut seen: HashSet<(String, String)>,
+) -> Result<Vec<HydratedColumnValue>, Status> {
+    let scripted = sqlx::query_scalar!(
+        r#"SELECT target_column AS "column!" FROM table_scripts WHERE table_definitions_id = $1
+           UNION
+           SELECT dependency.context_info->>'column'
+           FROM table_scripts script
+           JOIN script_dependencies dependency ON dependency.script_id = script.id
+           WHERE script.table_definitions_id = $1
+             AND dependency.dependency_type = 'column_access' AND dependency.link_column_id IS NULL"#,
+        table_definition_id,
+    )
+    .fetch_all(&mut **transaction)
+    .await
+    .map_err(crate::error::internal)?
+    .into_iter()
+    .collect::<HashSet<_>>();
+    let mut hydrated = Vec::new();
+    for amount in mappings.iter().filter(|mapping| scripted.contains(&mapping.physical_name)) {
+        let source = match amount.row_currency.stored_currency_column() {
+            Some(currency_column) => mappings
+                .iter()
+                .find(|mapping| mapping.physical_name == currency_column)
+                .and_then(|currency| currency.row_currency.source()),
+            None => amount.row_currency.amount_source(),
+        };
+        let Some(source) = source else { continue };
+        // An account is sent as its number, whose currency ResolveRowCurrency gives.
+        let Some(row_id) = row_data.get(&source.link_column).and_then(Cell::link_id) else {
+            continue;
+        };
+        if !seen.insert((source.link_column.clone(), source.source_column.clone())) {
+            continue;
+        }
+        // The linked table may be global, so its names are not the profile's.
+        let target = sqlx::query!(
+            "SELECT target.table_name, column_meta.display_name, column_meta.field_type
+             FROM table_definition_links link
+             JOIN table_definition_columns link_column ON link_column.id = link.column_id
+             JOIN table_definitions target ON target.id = link.linked_table_id
+             JOIN table_definition_columns column_meta ON column_meta.table_definition_id = target.id
+             WHERE link_column.table_definition_id = $1 AND link_column.physical_name = $2
+               AND column_meta.physical_name = $3",
+            table_definition_id,
+            &source.link_column,
+            &source.source_column,
+        )
+        .fetch_one(&mut **transaction)
+        .await
+        .map_err(crate::error::internal)?;
+        let currency = crate::column_types::row_currency::source_currency(
+            &mut **transaction,
+            table_definition_id,
+            source,
+            row_id,
+        )
+        .await?;
+        let value = currency.map_or(Cell::Empty, |currency| Cell::Text(currency.iso_alpha_code.to_string()));
+        hydrated.push(HydratedColumnValue {
+            target_table: target.table_name,
+            row_id,
+            column: target.display_name,
+            value: Some(value.to_proto()),
+            field_type: crate::table_definition::models::parse_field_type(&target.field_type)?.to_string(),
         });
     }
     Ok(hydrated)
