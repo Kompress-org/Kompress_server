@@ -230,6 +230,30 @@ impl AuthorizedSearchService {
         }
         Ok(())
     }
+
+    async fn authorize_count(&self, request: &Request<SearchRequest>) -> Result<(), Status> {
+        let profile_name = &request.get_ref().profile_name;
+        let table_name = request.get_ref().table_name.as_deref().ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-23e0bbdc6c2f")
+        })?;
+        rbac::authorize_table(&self.db_pool, request, profile_name, table_name, rbac::action::READ).await?;
+        self.authorize_related_tables(request).await
+    }
+
+    async fn count_in_index(&self, mut request: Request<SearchRequest>) -> Result<u64, Status> {
+        resolve_option_alias_constraints(&self.db_pool, request.get_mut()).await?;
+        self.require_ready()?;
+        self.inner.count(request.into_inner()).await.map_err(|error| crate::error::from_error(&error))
+    }
+
+    /// Records show these counts beside their child tables.
+    async fn count_for_record(&self, request: Request<SearchRequest>) -> Result<u64, Status> {
+        self.authorize_count(&request).await?;
+        match super::linked_count::count_linked_rows(&self.db_pool, request.get_ref()).await? {
+            Some(count) => Ok(count),
+            None => self.count_in_index(request).await,
+        }
+    }
 }
 
 #[tonic::async_trait]
@@ -379,8 +403,8 @@ impl Searcher for AuthorizedSearchService {
         let results = stream::iter(batch.requests.into_iter().map(|query| {
             let request = Request::from_parts(metadata.clone(), extensions.clone(), query);
             async move {
-                let outcome = match self.count(request).await {
-                    Ok(response) => Outcome::Count(response.into_inner().count),
+                let outcome = match self.count_for_record(request).await {
+                    Ok(count) => Outcome::Count(count),
                     Err(error) => Outcome::Error(error.to_string()),
                 };
                 BatchCountResult {
@@ -396,28 +420,10 @@ impl Searcher for AuthorizedSearchService {
 
     async fn count(
         &self,
-        mut request: Request<SearchRequest>,
+        request: Request<SearchRequest>,
     ) -> Result<Response<SearchCountResponse>, Status> {
-        let profile_name = request.get_ref().profile_name.clone();
-        let table_name = request.get_ref().table_name.clone().ok_or_else(|| {
-            crate::i18n::status(tonic::Code::InvalidArgument, "server-23e0bbdc6c2f")
-        })?;
-        rbac::authorize_table(
-            &self.db_pool,
-            &request,
-            &profile_name,
-            &table_name,
-            rbac::action::READ,
-        )
-        .await?;
-        self.authorize_related_tables(&request).await?;
-        resolve_option_alias_constraints(&self.db_pool, request.get_mut()).await?;
-        self.require_ready()?;
-        let count = self
-            .inner
-            .count(request.into_inner())
-            .await
-            .map_err(|error| crate::error::from_error(&error))?;
+        self.authorize_count(&request).await?;
+        let count = self.count_in_index(request).await?;
         Ok(Response::new(SearchCountResponse { count }))
     }
 }
