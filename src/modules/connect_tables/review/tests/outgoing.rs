@@ -940,10 +940,10 @@ async fn warehouse_order_keeps_the_chosen_contacts_and_replaces_the_seller_accou
     };
     expect(seller, buyer, "A", iban).await;
     assert_eq!(get(&f, "einvoices", invoice).await.data["Issue date"], "2027-01-03");
-    let chosen = Cell::Temporal("2027-01-05".into()).to_proto();
-    edit(&f, "einvoices", invoice, &[("Issue date", chosen.clone().into())]).await.unwrap();
-    assert!(edit(&f, "einvoices", invoice, &[("Due date", chosen.into())]).await.is_err());
-    assert_eq!(get(&f, "Zakazka", order).await.data["Datum_vystavenia"], "2027-01-03");
+    let typed = Cell::Temporal("2027-01-05".into()).to_proto();
+    for column in ["Issue date", "Due date"] {
+        assert!(edit(&f, "einvoices", invoice, &[(column, typed.clone().into())]).await.is_err());
+    }
     edit(&f, "Zakazka", order, &[("Datum_vystavenia", Cell::Temporal("2027-01-06".into()).to_proto().into())])
         .await.unwrap();
     let choose = async |column: &str, contact: i64| {
@@ -971,7 +971,7 @@ async fn warehouse_order_keeps_the_chosen_contacts_and_replaces_the_seller_accou
         let links = version_edges(&f, YEAR, table, id, true).await;
         assert!(links.iter().any(|e| (e.table, e.row) == (orders, order) && e.main && e.incoming));
     }
-    assert_eq!(get(&f, "einvoices", invoice).await.data["Issue date"], "2027-01-05");
+    assert_eq!(get(&f, "einvoices", invoice).await.data["Issue date"], "2027-01-06");
     assert_eq!(get(&f, "Fakturacia", posting).await.data["Datum_vystavenia"], "2027-01-06");
     edit(&f, "Zakazka", order, &[("Datum_splatnosti", Cell::Empty.to_proto().into())]).await.unwrap();
     assert!(draft().await.is_none());

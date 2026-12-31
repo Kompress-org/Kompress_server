@@ -830,7 +830,7 @@ async fn unavailable_layout_keeps_the_mapped_date_on_a_data_only_issue(pool: sql
     let (db, actor) = (&case.db, case.actor);
     let order = case.order(YEAR, "F-DATE").await;
     let chosen = "2027-01-09";
-    try_type_over(db, PROFILE, "einvoices", order.invoice, &[("Issue date", chosen)]).await.unwrap();
+    try_type_over(db, YEAR, "orders", order.id, &[("Date", chosen)]).await.unwrap();
     let mut mapping = xml::get_mapping(db, PROFILE, MAPPING).await.unwrap();
     mapping.nodes.retain(|node| node.path != "cbc:InvoiceTypeCode");
     xml::put_mapping(db, mapping).await.unwrap();
@@ -845,7 +845,7 @@ async fn unavailable_layout_keeps_the_mapped_date_on_a_data_only_issue(pool: sql
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn a_connected_issue_date_is_editable_until_the_reviewed_version_is_issued(pool: sqlx::PgPool) {
+async fn a_connected_issue_date_follows_the_order_until_the_reviewed_version_is_issued(pool: sqlx::PgPool) {
     let case = Case::new(&pool).await;
     let (db, actor) = (&case.db, case.actor);
     attach(db, YEAR, "Faktúra", TEXT).await.unwrap();
@@ -854,14 +854,15 @@ async fn a_connected_issue_date_is_editable_until_the_reviewed_version_is_issued
     let original = values(db, YEAR, "orders", order.id, &["Date"]).await.remove(0);
     assert_eq!(first.issue_date, original);
     let chosen = if original == "2027-01-08" { "2027-01-09" } else { "2027-01-08" };
-    try_type_over(db, PROFILE, "einvoices", order.invoice, &[("Issue date", chosen)]).await.unwrap();
+    try_type_over(db, YEAR, "orders", order.id, &[("Date", chosen)]).await.unwrap();
     let stale = case.issue(actor, &reviewed(order.invoice, &first)).await.unwrap_err();
     assert_eq!(stale.code(), Code::Aborted);
     assert_eq!(case.state(order).await, "k");
-    assert!(try_type_over(db, PROFILE, "einvoices", order.invoice, &[("Delivery date", chosen)]).await.is_err());
-    try_type_over(db, YEAR, "orders", order.id, &[("Date", "2027-01-06")]).await.unwrap();
+    for column in ["Issue date", "Delivery date"] {
+        assert!(try_type_over(db, PROFILE, "einvoices", order.invoice, &[(column, "2027-01-06")]).await.is_err());
+    }
     assert_eq!(values(db, PROFILE, "einvoices", order.invoice, &["Issue date", "Delivery date"]).await,
-        [chosen, "2027-01-06"]);
+        [chosen, chosen]);
     assert_eq!(case.offered(order).await.issue_date, chosen);
     let seen = case.preview(actor, order.invoice, None).await.unwrap();
     assert_eq!(seen.issue_date, chosen);
@@ -872,32 +873,25 @@ async fn a_connected_issue_date_is_editable_until_the_reviewed_version_is_issued
     assert_eq!(issued.invoice.as_ref().unwrap().issue_date, chosen);
     assert_eq!(case.files(actor, issued.id, None).await.unwrap().xml, seen.xml);
     assert!(try_type_over(db, PROFILE, "einvoices", order.invoice, &[("Issue date", "2027-02-01")]).await.is_err());
+    assert!(try_type_over(db, YEAR, "orders", order.id, &[("Date", "2027-02-01")]).await.is_err());
     case.closed(order, "fv").await;
 }
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn today_only_initializes_the_invoice_and_the_date_uses_normal_edit_rights(pool: sqlx::PgPool) {
+async fn a_suggested_issue_date_only_initializes_the_invoice_and_uses_normal_edit_rights(pool: sqlx::PgPool) {
     use crate::catalog::shared::cell::Cell;
     use common::proto::kompress::tables_data::{PutTableDataRequest, tables_data_server::TablesData};
 
     let case = Case::new(&pool).await;
     let db = &case.db;
     sqlx::query("UPDATE table_connections SET definition = jsonb_set(definition, '{groups,0,targets,0,pairs,2,value,kind}', $1)")
-        .bind(serde_json::json!({"Today": {}})).execute(&pool).await.unwrap();
+        .bind(serde_json::json!({"Ask": {"key": "day", "label": "Issue date", "initial": {"kind": {"Today": {}}}}}))
+        .execute(&pool).await.unwrap();
     let order = case.order(YEAR, "F-TODAY").await;
     let initial = values(db, PROFILE, "einvoices", order.invoice, &["Issue date", "row_revision"]).await;
     assert!(!initial[0].is_empty());
     let chosen = if initial[0] == "2027-01-08" { "2027-01-09" } else { "2027-01-08" };
-    // A connection can predate the installation of the invoice mapping.
-    let locked = sqlx::query(
-        "UPDATE table_row_locks l SET locked_columns = array_append(l.locked_columns, c.physical_name)
-         FROM table_definition_columns c JOIN table_definitions t ON t.id = c.table_definition_id
-         WHERE t.table_name = 'einvoices' AND c.display_name = 'Issue date'
-           AND l.table_definition_id = t.id AND l.owner_module = $1 AND l.row_id = $2
-           AND NOT (c.physical_name = ANY(l.locked_columns))",
-    ).bind(crate::modules::connect_tables::ID).bind(order.invoice).execute(&pool).await.unwrap();
-    assert_eq!(locked.rows_affected(), 1);
     let rows = crate::tables_data::grpc::TablesDataService {
         db_pool: db.clone(), indexer_tx: case.service.indexer_tx.clone(),
     };

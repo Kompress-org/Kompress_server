@@ -396,10 +396,10 @@ pub(super) async fn save_channel_if_current(
     Ok(())
 }
 
-/// Only a directly exported CBC IssueDate on the invoice header belongs
-/// to the user. Match namespace bindings, including prefixes chosen by the
+/// The column a CBC IssueDate on the invoice header is directly exported
+/// from. Match namespace bindings, including prefixes chosen by the
 /// installer, and leave an ambiguous or incomplete setup alone.
-pub(crate) async fn issue_date_column(
+pub(super) async fn issue_date_column(
     connection: &mut PgConnection,
     table: i64,
 ) -> Result<Option<i64>, Status> {
