@@ -6,7 +6,7 @@ pub(crate) use state::expire;
 pub(crate) use state::{join_unlocks, start_expiry};
 pub(super) use state::{reconnectable, temporarily_open};
 pub(super) use state::{unlock, relock};
-pub(super) use audit::disclose;
+pub(super) use audit::{disclose, Save};
 use owner::Owner;
 pub(super) use owner::guard_removal;
 pub(crate) use owner::{Owner as LockOwner, issue_level};

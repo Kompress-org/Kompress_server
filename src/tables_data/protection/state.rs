@@ -344,6 +344,9 @@ async fn restore_holds(
             continue;
         }
         if lock.owner_module == crate::modules::sales::ID {
+            let installed: bool = sqlx::query_scalar("SELECT to_regclass('sales_line_rules') IS NOT NULL")
+                .fetch_one(&mut **tx).await.map_err(internal)?;
+            if !installed { continue; }
             let hold = LookupHold::Sales {
                 table,
                 document: lock.row_id,

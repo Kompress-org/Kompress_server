@@ -269,7 +269,8 @@ async fn followed_invoice_line_requires_the_source_for_deletion_only(pool: sqlx:
         expected_revision: opened.row_revision,
     };
     assert!(case.tables().delete_table_data(case.asks(case.actor, request)).await.is_err());
-    try_type_over(&case.db, YEAR, "orders", order.id, &[("Number", "F-EDIT")]).await.unwrap();
+    let save = case.correction("orders", order.id, "Number", crate::catalog::shared::cell::Cell::Text("F-EDIT".into())).await;
+    case.tables().put_table_data(case.asks(case.actor, save)).await.unwrap();
 }
 
 impl Case {

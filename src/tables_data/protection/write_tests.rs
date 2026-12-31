@@ -7,6 +7,8 @@ use tonic::Request;
 
 fn request<T>(actor: Uuid, input: T) -> Request<T> {
     let mut r = Request::new(input);
+    r.metadata_mut().insert("idempotency-key", Uuid::new_v4().to_string().parse().unwrap());
+    r.metadata_mut().insert("operation-created-at", jiff::Timestamp::now().to_string().parse().unwrap());
     r.extensions_mut().insert(crate::auth::jwt::Claims {
         sub: actor,
         exp: i64::MAX,
@@ -226,3 +228,483 @@ async fn retarget_reviews_and_recaptures_only_the_selected_lookup(pool: sqlx::Pg
     assert_eq!(f.read("pair", row, "price2").await, "11");
 }
 
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn confirmed_line_recalculates_order_preserving_holds_and_auditing_money(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    holds::define_sale(&f, "order").await;
+    let [product, order, line] = holds::insert_sale(
+        &f,
+        r#"(money-mul (steel_get_column "product" "price") (steel_get_column "quantity"))"#,
+    )
+    .await;
+    let (api, actor) = user(&f).await;
+    f.update("deal", order, vec![("approval", text("confirmed"))])
+        .await;
+    let buyer = f.insert("customer", vec![("name", text("Boris"))]).await;
+    let mixed = f.try_update("deal", order, vec![
+        ("approval", text("cancelled")), ("customer", link(buyer)),
+    ]).await.unwrap_err();
+    assert_eq!(mixed.message(), crate::i18n::text("server-bfa7fe33634d"));
+    assert!(common::grpc_error::protected_record(&mixed).is_none());
+    let frozen = holds(&f).await;
+    f.update("product", product, vec![("price", eur("13"))])
+        .await;
+    let plain = f
+        .try_update("deal_line", line, vec![("quantity", int(3))])
+        .await
+        .unwrap_err();
+    assert_eq!(
+        common::grpc_error::protected_record(&plain).unwrap().id,
+        line
+    );
+    let r = review(&f, &api, actor, "deal_line", line).await;
+    assert_eq!(r.reasons[0].cause(), wire::ProtectionCause::SalesDocument);
+    unlock(&f, &api, actor, "deal_line", line).await;
+    let save = edit(&f, "deal_line", line, vec![("quantity", int(3)), ("amount", eur("30"))]).await;
+    api.put_table_data(request(actor, save)).await.unwrap();
+    assert_eq!(f.read("deal", order, "total").await, "30.00");
+    assert_eq!(f.read("deal_line", line, "price").await, "10.00");
+    let events:Vec<(Uuid,i64,serde_json::Value)>=sqlx::query_as(
+        "SELECT actor_id,row_revision,details FROM row_audit_events WHERE table_definition_id = $1 AND row_id = $2 AND event_kind = 'unlocked_change'"
+    ).bind(f.ids("deal_line").await.1).bind(line).fetch_all(&f.pool).await.unwrap();
+    assert_eq!(events.len(), 1);
+    let listed = api.list_row_audit_events(request(actor, wire::ListRowAuditEventsRequest {
+        profile_name: PROFILE.into(), table_name: "deal_line".into(), id: line, limit: 0,
+    })).await.unwrap().into_inner();
+    assert!(listed.events.iter().any(|e| e.event_kind() == wire::RowAuditEventKind::UnlockedChange && e.actor_name == "editor"));
+    let (who, rev, details) = &events[0];
+    assert_eq!(*who, actor);
+    assert_eq!(*rev, f.revision("deal_line", line).await);
+    let reasons: serde_json::Value = sqlx::query_scalar(
+        "SELECT details FROM row_audit_events WHERE event_kind = 'record_unlocked'"
+    ).fetch_one(&f.pool).await.unwrap();
+    assert_eq!(reasons["reasons"][0]["cause"], "PROTECTION_CAUSE_SALES_DOCUMENT");
+    let amount = details["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["column"] == "amount")
+        .unwrap();
+    assert_eq!(amount["before"]["kind"]["Money"]["amount"], "20.00");
+    assert_eq!(amount["after"]["kind"]["Money"]["amount"], "30.00");
+    assert_eq!(amount["after"]["kind"]["Money"]["currency"], "EUR");
+
+    let add = wire::PostTableDataRequest {
+            profile_name: PROFILE.into(),
+            table_name: "deal_line".into(),
+            data: [
+                ("deal".into(), link(order)),
+                ("product".into(), link(product)),
+                ("quantity".into(), int(1)),
+                ("amount".into(), eur("13")),
+            ]
+            .into(),
+    };
+    let added = api.post_table_data(request(actor, add)).await.unwrap().into_inner();
+    api.relock_record(request(actor, record("deal", order))).await.unwrap();
+    assert_eq!(holds(&f).await[0], frozen[0]);
+    f.update("product", product, vec![("price", eur("16"))])
+        .await;
+    assert_eq!(
+        f.read("deal_line", added.inserted_id, "price").await,
+        "13.00"
+    );
+    assert_eq!(f.read("deal_line", line, "price").await, "10.00");
+    assert_eq!(f.read("deal", order, "total").await, "43.00");
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn locked_order_refuses_import_and_connection_then_accepts_insert_and_delete(
+    pool: sqlx::PgPool,
+) {
+    let f = Fixture::new(pool).await;
+    f.priced_lines().await;
+    f.own("line", "invoice").await;
+    let (api, actor) = user(&f).await;
+    let root = f.invoice("N").await;
+    lock(&f, "invoice", root, "manual", "freeze", None).await;
+    let data = [("invoice", link(root)), ("amount", eur("3"))];
+    assert!(
+        f.import(vec![("line", vec![import_row(data.clone())])])
+            .await
+            .is_err()
+    );
+    let mut batch = f.batch().await;
+    let mapped = crate::catalog::shared::row_data::PhysicalRow::from_storage(
+        [(
+            f.physical("line", "invoice").await,
+            crate::catalog::shared::cell::Cell::Link {
+                id: root,
+                version: None,
+            },
+        )]
+        .into(),
+    );
+    let mut insert = holds::row("line", vec![]);
+    insert.row = IncomingRow::Connected(crate::tables_data::operations::row_batch::MappedRow {
+        data: mapped,
+        sources: &[],
+    });
+    assert!(batch.insert(insert).await.is_err());
+    drop(batch);
+    unlock(&f, &api, actor, "invoice", root).await;
+    let save = wire::PostTableDataRequest {
+        profile_name: PROFILE.into(), table_name: "line".into(),
+        data: data.into_iter().map(|(k, v)| (k.to_owned(), v)).collect(),
+    };
+    let line = api.post_table_data(request(actor, save)).await.unwrap().into_inner();
+    assert_eq!(f.read("invoice", root, "total").await, "3.00");
+    let id = line.inserted_id;
+    let delete = DeleteTableDataRequest {
+        profile_name: PROFILE.into(), table_name: "line".into(), record_id: id,
+        expected_revision: f.revision("line", id).await,
+    };
+    api.delete_table_data(request(actor, delete)).await.unwrap();
+    assert_ne!(f.read("invoice", root, "total").await, "3.00");
+    let count:i64=sqlx::query_scalar("SELECT count(*) FROM row_audit_events WHERE event_kind = 'unlocked_change' AND row_id = $1 AND details->'changes' <> '[]'::jsonb")
+        .bind(id).fetch_one(&f.pool).await.unwrap();
+    assert_eq!(count, 2);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn unlock_never_opens_an_unrelated_ledger_or_waives_its_limit(pool: sqlx::PgPool) {
+    use crate::table_definition::{
+        lifecycle_policy::TableLifecyclePolicy, set_table_lifecycle_policy,
+    };
+    let f = Fixture::new(pool).await;
+    f.stock(vec![column("unit", "text")]).await;
+    let (api, actor) = user(&f).await;
+    let revision = sqlx::query_scalar("SELECT row_revision FROM table_definitions WHERE id = $1")
+        .bind(f.ids("product").await.1)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    set_table_lifecycle_policy(
+        &f.pool,
+        PROFILE,
+        "product",
+        TableLifecyclePolicy {
+            nonnegative_ledger_columns: ["stock".to_string()].into(),
+            ..Default::default()
+        },
+        revision,
+    )
+    .await
+    .unwrap();
+    let product = f.insert("product", vec![("unit", text("piece"))]).await;
+    let row = f
+        .insert(
+            "movement",
+            vec![("product", link(product)), ("quantity", int(5))],
+        )
+        .await;
+    lock(&f, "movement", row, "manual", "freeze", None).await;
+    unlock(&f, &api, actor, "movement", row).await;
+    let save = edit(&f, "movement", row, vec![("quantity", int(-1))]).await;
+    let error = api
+        .put_table_data(request(actor, save))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    assert_eq!(f.read("product", product, "stock").await, "5");
+    lock(&f, "product", product, "manual", "freeze", None).await;
+    let save = edit(&f, "movement", row, vec![("quantity", int(7))]).await;
+    let error = api
+        .put_table_data(request(actor, save))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        common::grpc_error::protected_record(&error)
+            .unwrap()
+            .table_name,
+        "product"
+    );
+    assert_eq!(f.read("product", product, "stock").await, "5");
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_locked_formula_recomputes_on_the_next_save_after_unlock(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("product", vec![column("price", "int")]).await;
+    f.define(
+        "offer",
+        vec![
+            column("product", "link(product)"),
+            column("quantity", "int"),
+            column("sum", "int"),
+        ],
+    )
+    .await;
+    f.formula(
+        "offer",
+        "sum",
+        r#"(decimal-mul (steel_get_column "product" "price") (steel_get_column "quantity"))"#,
+    )
+    .await;
+    let (api, actor) = user(&f).await;
+    let product = f.insert("product", vec![("price", int(5))]).await;
+    let row = f
+        .insert(
+            "offer",
+            vec![("product", link(product)), ("quantity", int(2))],
+        )
+        .await;
+    lock(&f, "offer", row, "sales", "document_state", Some("sum")).await;
+    f.update("product", product, vec![("price", int(8))]).await;
+    assert_eq!(f.read("offer", row, "sum").await, "10");
+    let unconfirmed = f
+        .try_update("offer", row, vec![("quantity", int(3))])
+        .await
+        .unwrap_err();
+    assert_eq!(
+        common::grpc_error::protected_record(&unconfirmed)
+            .unwrap()
+            .id,
+        row
+    );
+    assert_eq!(f.read("offer", row, "sum").await, "10");
+    unlock(&f, &api, actor, "offer", row).await;
+    let save = edit(
+        &f,
+        "offer",
+        row,
+        vec![("quantity", int(3)), ("sum", int(24))],
+    )
+    .await;
+    api.put_table_data(request(actor, save))
+        .await
+        .unwrap();
+    assert_eq!(f.read("offer", row, "sum").await, "24");
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn nested_insert_reviews_the_direct_owner_and_still_requires_move_review(
+    pool: sqlx::PgPool,
+) {
+    let f = Fixture::new(pool).await;
+    f.invoices().await;
+    f.own("vat_row", "invoice").await;
+    f.own("line", "vat_row").await;
+    let (api, actor) = user(&f).await;
+    let root = f.invoice("A").await;
+    let vat = f.vat_row(root, 20).await;
+    let other = f.vat_row(f.invoice("B").await, 20).await;
+    let product = f.insert("product", vec![("price", eur("5"))]).await;
+    lock(&f, "invoice", root, "manual", "freeze", None).await;
+    let data = vec![
+        ("vat_row", link(vat)),
+        ("product", link(product)),
+        ("quantity", int(2)),
+    ];
+    let mut batch = f.batch().await;
+    let refused = batch
+        .insert(holds::row("line", data.clone()))
+        .await
+        .unwrap_err();
+    drop(batch);
+    let target = common::grpc_error::protected_record(&refused).unwrap();
+    assert_eq!((target.table_name.as_str(), target.id), ("vat_row", vat));
+    unlock(&f, &api, actor, "vat_row", vat).await;
+    let insert = wire::PostTableDataRequest {
+        profile_name: PROFILE.into(), table_name: "line".into(),
+        data: data.into_iter().map(|(name, value)| (name.to_owned(), value)).collect(),
+    };
+    let line = api.post_table_data(request(actor, insert)).await.unwrap().into_inner();
+    assert_eq!(f.read("invoice", root, "total").await, "12.00");
+    let moved = edit(&f, "line", line.inserted_id, vec![("vat_row", link(other))]).await;
+    assert_review(&api.put_table_data(request(actor, moved)).await.unwrap_err());
+    let delete = DeleteTableDataRequest {
+        profile_name: PROFILE.into(), table_name: "invoice".into(), record_id: root,
+        expected_revision: f.revision("invoice", root).await,
+    };
+    assert!(api.delete_table_data(request(actor, delete)).await.is_err());
+    assert_eq!(f.read("invoice", root, "total").await, "12.00");
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn ordinary_priced_saves_keep_the_decision_history_during_an_unlock(pool: sqlx::PgPool) {
+    use crate::modules::pricing::grpc::PricingService;
+    use common::proto::kompress::{
+        pricing::{self, PricingChoiceKind, pricing_server::Pricing},
+        table_definition::{ModuleScope, SetModuleConfigurationRequest, module_scope},
+    };
+
+    let f = Fixture::new(pool).await;
+    sqlx::query("INSERT INTO schemas (name) VALUES ($1)").bind(PROFILE).execute(&f.pool).await.unwrap();
+    crate::capabilities::runtime::configuration::set_configuration(&f.pool, SetModuleConfigurationRequest {
+        scope: Some(ModuleScope { target: Some(module_scope::Target::ProfileName(PROFILE.into())) }),
+        enabled_modules: vec!["pricing".into()],
+        ..Default::default()
+    }).await.unwrap();
+    f.define("items", vec![column("name", "text")]).await;
+    f.define("entries", vec![
+        column("list", "link(price_lists)"), column("item", "link(items)"),
+        column("quantity", "numeric"), money("price"),
+    ]).await;
+    f.define("invoice", vec![column("number", "text")]).await;
+    f.define("line", vec![
+        column("invoice", "link(invoice)"), column("item", "link(items)"),
+        column("quantity", "numeric"), column("day", "date"), money("price"),
+    ]).await;
+    f.own("line", "invoice").await;
+    let policy = f.set_up("price_rules", vec![
+        ("name", text("Quoted")), ("selection_strategy", text("customer_then_quantity")),
+        ("missing_price", text("allow_manual")), ("manual_price", text("allowed")),
+        ("require_manual_reason", cell(Kind::Boolean(true))), ("rounding", text("none")),
+    ]).await;
+    let source = f.set_up("sources", vec![
+        ("name", text("Catalog")), ("entry_table_id", int(f.ids("entries").await.1)),
+        ("list_column_id", int(f.column_id("entries", "list").await)),
+        ("item_column_id", int(f.column_id("entries", "item").await)),
+        ("quantity_column_id", int(f.column_id("entries", "quantity").await)),
+        ("price_column_id", int(f.column_id("entries", "price").await)),
+    ]).await;
+    let binding_id = f.set_up("price_links", vec![
+        ("name", text("Unit price")), ("source_id", link(source)), ("policy_id", link(policy)),
+        ("sale_table_id", int(f.ids("line").await.1)),
+        ("item_column_id", int(f.column_id("line", "item").await)),
+        ("quantity_column_id", int(f.column_id("line", "quantity").await)),
+        ("date_column_id", int(f.column_id("line", "day").await)),
+        ("price_column_id", int(f.column_id("line", "price").await)),
+        ("enabled", cell(Kind::Boolean(true))),
+    ]).await;
+    let (api, actor) = user(&f).await;
+    let prices = PricingService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let item = f.insert("items", vec![("name", text("File"))]).await;
+    let invoice = f.invoice("F-PRICE").await;
+    lock(&f, "invoice", invoice, "manual", "freeze", None).await;
+    unlock(&f, &api, actor, "invoice", invoice).await;
+    let quantity = |value: &str| cell(Kind::Decimal(value.into()));
+    let choices = |kind: PricingChoiceKind, reason: &str| vec![pricing::PricingChoice {
+        binding_id, kind: kind.into(), reason: reason.into(), ..Default::default()
+    }];
+    let add = pricing::PostPricedRecordRequest {
+        choices: choices(PricingChoiceKind::Manual, "By agreement"),
+        row: Some(wire::PostTableDataRequest {
+            profile_name: PROFILE.into(), table_name: "line".into(),
+            data: [
+                ("invoice".into(), link(invoice)), ("item".into(), link(item)),
+                ("day".into(), cell(Kind::Temporal("2026-11-02".into()))),
+                ("quantity".into(), quantity("2")), ("price".into(), eur("7")),
+            ].into(),
+        }),
+    };
+    let mut invalid = add.clone();
+    invalid.choices[0].reason.clear();
+    let error = prices.post_priced_record(request(actor, invalid)).await.unwrap_err();
+    assert_eq!(error.code(), Code::InvalidArgument);
+    let line = prices.post_priced_record(request(actor, add)).await.unwrap().into_inner().inserted_id;
+    let update = edit(&f, "line", line, vec![("quantity", quantity("3"))]).await;
+    let mut save = pricing::PutPricedRecordRequest {
+        row: Some(update), choices: choices(PricingChoiceKind::Keep, "Same agreement"),
+        owner_move: Some(OwnerMoveReview::default()),
+    };
+    let preview = prices.preview_priced_owner_move(request(actor, save.clone())).await.unwrap().into_inner();
+    assert_eq!(f.read("line", line, "quantity").await, "2");
+    save.owner_move = Some(OwnerMoveReview { preview_token: preview.preview_token, ..Default::default() });
+    let mut changed = save.clone();
+    changed.choices[0].reason = "Different agreement".into();
+    assert!(prices.put_priced_record(request(actor, changed)).await.is_err());
+    prices.put_priced_record(request(actor, save)).await.unwrap();
+    assert_eq!(f.read("line", line, "quantity").await, "3");
+    assert_eq!(f.read("line", line, "price").await, "7.00");
+    let history = prices.get_pricing_history(request(actor, pricing::GetPricingHistoryRequest {
+        profile_name: PROFILE.into(), table_name: "line".into(), record_id: line, ..Default::default()
+    })).await.unwrap().into_inner();
+    assert_eq!(history.decisions.len(), 2);
+    assert_eq!(history.decisions[0].origin(), pricing::PriceOrigin::Retained);
+    assert_eq!(history.decisions[0].reason, "Same agreement");
+    assert_eq!(history.decisions[1].origin(), pricing::PriceOrigin::Manual);
+    assert_eq!(history.decisions[1].reason, "By agreement");
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn only_the_unlocker_can_change_add_or_delete_but_an_editor_can_relock(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.priced_lines().await;
+    f.own("line", "invoice").await;
+    let (api, actor) = user(&f).await;
+    let other = sqlx::query_scalar("INSERT INTO users (username, role, phone_country) VALUES ('other', 'accountant', 'SK') RETURNING id")
+        .fetch_one(&f.pool).await.unwrap();
+    let order = f.invoice("A").await;
+    let line = f.insert("line", vec![("invoice", link(order)), ("amount", eur("1"))]).await;
+    lock(&f, "invoice", order, "manual", "freeze", None).await;
+    unlock(&f, &api, actor, "invoice", order).await;
+    let status = api.get_record_status(request(other, GetTableDataRequest {
+        profile_name: PROFILE.into(), table_name: "line".into(), id: line,
+    })).await.unwrap().into_inner().unlock.unwrap();
+    assert!(!status.by_you);
+    assert_eq!(status.unlocked_by, "editor");
+    let put = edit(&f, "line", line, vec![("amount", eur("3"))]).await;
+    let add = wire::PostTableDataRequest {
+        profile_name: PROFILE.into(), table_name: "line".into(),
+        data: [("invoice".into(), link(order)), ("amount".into(), eur("2"))].into(),
+    };
+    let delete = DeleteTableDataRequest {
+        profile_name: PROFILE.into(), table_name: "line".into(), record_id: line,
+        expected_revision: f.revision("line", line).await,
+    };
+    for refusal in [
+        api.put_table_data(request(other, put)).await.unwrap_err(),
+        api.post_table_data(request(other, add)).await.unwrap_err(),
+        api.delete_table_data(request(other, delete)).await.unwrap_err(),
+    ] {
+        assert!(refusal.message().contains("editor"));
+    }
+    api.relock_record(request(other, record("line", line))).await.unwrap();
+    assert_eq!(f.read("invoice", order, "total").await, "1.00");
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM row_audit_events WHERE event_kind = 'unlocked_change'")
+        .fetch_one(&f.pool).await.unwrap(), 0);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn bank_columns_stay_locked_and_unlock_requires_update_permission(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("payment", vec![column("amount", "int"), column("note", "text")]).await;
+    let row = f.insert("payment", vec![("amount", int(1))]).await;
+    let (api, actor) = user(&f).await;
+    lock(&f, "payment", row, "manual", "freeze", None).await;
+    let old = unlock_request(&f, &api, actor, "payment", row).await;
+    lock(&f, "payment", row, "bank_reconciliation", "match:11", Some("amount")).await;
+    stale(api.unlock_record(request(actor, old)).await.unwrap_err());
+    let open = unlock(&f, &api, actor, "payment", row).await;
+    assert_eq!(open.protections.len(), 1);
+    assert_eq!(open.protections[0].columns, ["amount"]);
+    assert!(!open.protections[0].covers_lines);
+    let change = edit(&f, "payment", row, vec![("amount", int(9))]).await;
+    assert!(api.put_table_data(request(actor, change)).await.is_err());
+    let note = edit(&f, "payment", row, vec![("note", text("new"))]).await;
+    api.put_table_data(request(actor, note.clone())).await.unwrap();
+    let stale_save = api.put_table_data(request(actor, note)).await.unwrap_err();
+    assert_eq!(stale_save.metadata().get(common::grpc_error::ERROR_REASON_METADATA_KEY).unwrap(),
+        common::grpc_error::ROW_STALE_REASON);
+    api.relock_record(request(actor, record("payment", row))).await.unwrap();
+    let input = unlock_request(&f, &api, actor, "payment", row).await;
+    sqlx::query("DELETE FROM role_permissions WHERE role = 'accountant' AND action = 'update'")
+        .execute(&f.pool).await.unwrap();
+    rbac::reload(&f.pool).await.unwrap();
+    assert_eq!(api.unlock_record(request(actor, input)).await.unwrap_err().code(), Code::PermissionDenied);
+    assert_eq!(f.read("payment", row, "amount").await, "1");
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_column_lock_rejects_reuse_of_the_code_after_relock(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("offer", vec![column("number", "text")]).await;
+    let id = f.insert("offer", vec![("number", text("A"))]).await;
+    let (api, actor) = user(&f).await;
+    lock(&f, "offer", id, "sales", "document_state", Some("number")).await;
+    let input = unlock_request(&f, &api, actor, "offer", id).await;
+    api.unlock_record(request(actor, input.clone())).await.unwrap();
+    api.relock_record(request(actor, record("offer", id))).await.unwrap();
+    stale(api.unlock_record(request(actor, input)).await.unwrap_err());
+}

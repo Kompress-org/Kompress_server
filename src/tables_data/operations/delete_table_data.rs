@@ -1,6 +1,6 @@
 // src/tables_data/operations/delete_table_data.rs
 use crate::tables_data::audit_events::{RowAuditEventKind, RowAuditEventSpec, record_row_audit_event};
-use crate::tables_data::write_transaction;
+use crate::tables_data::{protection::Save, write_transaction};
 use crate::catalog::shared::system_table::reject_system_table_rows_by_id;
 use crate::search::{
     IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer,
@@ -162,15 +162,7 @@ async fn delete_table_data_attempt_with_transaction(
             ],
         ));
     }
-    crate::tables_data::protection::guard_removal(
-        tx, resolved.schema_id, resolved.table_definition_id, request.record_id,
-    ).await?;
-    if matches!(purpose, DeletePurpose::Ordinary)
-        && crate::capabilities::registry().made_rows(tx, resolved.table_definition_id, &[request.record_id])
-            .await?.rows.contains_key(&request.record_id)
-    {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-protection-source-delete"));
-    }
+    let audit = Save::begin(tx, &resolved, actor_id, Some(request.record_id), None).await?;
     crate::tables_data::row_locks::guard_row_mutation(
         &mut tx,
         resolved.schema_id,
@@ -180,6 +172,15 @@ async fn delete_table_data_attempt_with_transaction(
         crate::tables_data::row_locks::RowMutationKind::Delete,
     )
     .await?;
+    crate::tables_data::protection::guard_removal(
+        tx, resolved.schema_id, resolved.table_definition_id, request.record_id,
+    ).await?;
+    if matches!(purpose, DeletePurpose::Ordinary)
+        && crate::capabilities::registry().made_rows(tx, resolved.table_definition_id, &[request.record_id])
+            .await?.rows.contains_key(&request.record_id)
+    {
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-protection-source-delete"));
+    }
     let lifecycle = crate::table_definition::lifecycle_policy::load_table_lifecycle_policy(
         &mut **tx,
         resolved.table_definition_id,
@@ -336,6 +337,9 @@ async fn delete_table_data_attempt_with_transaction(
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
+        if let Some(audit) = audit && matches!(purpose, DeletePurpose::Ordinary) {
+            audit.finish(tx, request.record_id, source_row_revision, crate::capabilities::RowMutation::Delete).await?;
+        }
         record_row_audit_event(
             &mut tx,
             RowAuditEventSpec {

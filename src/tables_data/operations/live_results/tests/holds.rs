@@ -70,7 +70,7 @@ impl Fixture {
     }
 
     /// Products with these columns and a stock that movements post into.
-    async fn stock(&self, mut columns: Vec<ColumnDefinition>) {
+    pub(super) async fn stock(&self, mut columns: Vec<ColumnDefinition>) {
         columns.push(ColumnDefinition { quantity_ledger: true, ..column("stock", "int") });
         self.define("product", columns).await;
         self.define(

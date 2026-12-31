@@ -16,7 +16,7 @@ use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::system_table::reject_system_table_rows_by_name;
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
 use crate::table_validation::calculated::CheckSite;
-use crate::tables_data::write_transaction;
+use crate::tables_data::{protection::Save, write_transaction};
 use tokio::sync::mpsc;
 use tracing::warn;
 
@@ -295,6 +295,7 @@ enum PostStage {
 }
 
 struct PreparedPost {
+    audit: Option<Box<Save>>,
     table_id: i64,
     table_name: String,
     script_fetch_ms: u128,
@@ -356,6 +357,7 @@ async fn prepare_post(
     let mut mapped_links = None;
     let mut import_changes = None;
     let mut reference_match = common::proto::kompress::tables_data::ImportReferenceMatch::Key;
+    let connected = matches!(input, IncomingRow::Connected(_));
     let site = input.site();
     let mut parsed = match input {
         IncomingRow::Import { data, links, reference_match: mode, changes, row_index } => {
@@ -542,6 +544,8 @@ async fn prepare_post(
         }
     }
     let evaluated = resolved_row.evaluate(tx, selected_by_user_id).await?;
+    let audit = Save::begin(tx, &resolved, selected_by_user_id, None, Some(evaluated.changes())).await?;
+    let audit = audit.filter(|_| !connected);
     let timings = evaluated.timings;
     if table_def.deferred.is_empty() {
         if let Some(review) = duplicate_review.take()
@@ -575,7 +579,7 @@ async fn prepare_post(
     let stock = crate::modules::eshop::StockTarget::lock(&mut **tx, capability_values).await?;
     stored.save_temporal_inputs(tx).await?;
     if let Some((changes, index)) = import_changes {
-        changes.push(tx, stored, index, import_assertions.unwrap()).await?;
+        changes.push(tx, stored, index, import_assertions.unwrap(), audit).await?;
         changes.schema = Some(table_def);
         return Ok(PostStage::Early(PostTableDataResponse { success: true, inserted_id, ..Default::default() }));
     }
@@ -623,6 +627,7 @@ async fn prepare_post(
     }
     let quantity_reconciliation_ms = quantity_reconciliation_started.elapsed().as_millis();
     Ok(PostStage::Ready(Box::new(PreparedPost {
+        audit,
         table_id: table_def.id,
         table_name,
         script_fetch_ms: table_def.script_fetch_ms,
@@ -685,6 +690,7 @@ async fn post_table_data_attempt(
         )).await),
     };
     let PreparedPost {
+        audit,
         table_id,
         table_name,
         script_fetch_ms,
@@ -712,6 +718,9 @@ async fn post_table_data_attempt(
     ).await?;
     let tx = transaction.as_mut();
     let committed = pending.finish(tx, &profile_name).await?;
+    if let Some(audit) = audit {
+        audit.finish(tx, committed.id, committed.revision, crate::capabilities::RowMutation::Insert).await?;
+    }
     let row_revision = committed.revision;
     if let Some(idempotency) = &idempotency {
         let updated = sqlx::query!(

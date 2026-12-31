@@ -746,6 +746,7 @@ pub(crate) struct ImportChanges {
 }
 
 struct ImportedRow {
+    audit: Option<Box<crate::tables_data::protection::Save>>,
     id: i64,
     index: usize,
     changes: PhysicalRow<Cell>,
@@ -761,6 +762,7 @@ impl ImportChanges {
         stored: StoredRow<'_>,
         index: usize,
         linked: link_projections::ImportAssertions,
+        audit: Option<Box<crate::tables_data::protection::Save>>,
     ) -> Result<(), Status> {
         let schema = stored.row.schema;
         let change = live_results::Change::whole(schema.id, stored.id);
@@ -769,7 +771,7 @@ impl ImportChanges {
         self.balances.rows.extend(balances.rows);
         stored.enqueue(tx, &schema.table.schema_name).await?;
         self.rows.push(ImportedRow {
-            id: stored.id, index, linked,
+            id: stored.id, index, linked, audit,
             changes: stored.row.changes,
             projections: stored.row.links.projections,
             assertions: stored.row.assertions,
@@ -834,6 +836,9 @@ impl ImportChanges {
                     capabilities::registry().record_event(
                         &mut super::super::row_batch::TransactionScope::Borrowed(tx), schema.id, id, event,
                     ).await?;
+                }
+                if let Some(audit) = pending.audit {
+                    audit.finish(tx, id, revision, RowMutation::Insert).await?;
                 }
                 Ok(())
             }.await;

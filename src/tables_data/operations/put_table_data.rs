@@ -16,7 +16,7 @@ use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::system_table::reject_system_table_rows_by_name;
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
 use crate::table_validation::calculated::CheckSite;
-use crate::tables_data::write_transaction;
+use crate::tables_data::{protection::Save, write_transaction};
 use tokio::sync::mpsc;
 
 use super::owner_move::stale as stale_move;
@@ -173,6 +173,7 @@ enum PutStage {
 }
 
 struct PreparedPut {
+    audit: Option<Box<Save>>,
     table_id: i64,
     table_name: String,
     current_row_data: PhysicalRow<Cell>,
@@ -359,6 +360,9 @@ async fn prepare_put(
             ],
         ));
     }
+
+    let audit = Save::begin(tx, &resolved, selected_by_user_id, Some(record_id), Some(&parsed.data)).await?;
+    let audit = audit.filter(|_| !matches!(purpose, UpdatePurpose::Mapped(..)));
 
     // Explicit automatic choices on calculated links need the same review
     // as selected links, even though their destinations are computed later.
@@ -599,6 +603,7 @@ async fn prepare_put(
     let pending = stored.into_pending();
     let table_id = table_def.id;
     Ok(PutStage::Ready(Box::new(PreparedPut {
+        audit,
         table_id,
         table_name,
         current_row_data,
@@ -664,6 +669,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         )).await),
     };
     let PreparedPut {
+        audit,
         table_id,
         table_name,
         current_row_data,
@@ -687,6 +693,9 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     ).await?;
     let tx = transaction.as_mut();
     let committed = pending.finish(tx, &profile_name).await?;
+    if let Some(audit) = audit {
+        audit.finish(tx, committed.id, committed.revision, crate::capabilities::RowMutation::Update).await?;
+    }
     if let TransactionScope::Owned(tx) = transaction {
         write_transaction::commit_rows(tx, selected_by_user_id, &profile_name).await?;
     }
