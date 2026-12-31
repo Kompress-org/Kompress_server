@@ -87,3 +87,51 @@ async fn an_invoice_follows_its_order_until_it_was_handed_over(pool: sqlx::PgPoo
     try_type_over(&db, SALES, "orders", order, &[("Customer", &wrong)]).await.unwrap();
     assert_eq!(values(&db, PROFILE, "einvoices", draft.record_id, &["Buyer name"]).await, ["Wrong"]);
 }
+
+/// The invoice never keeps an issue date of its own while the order supplies it.
+#[sqlx::test(migrations = false)]
+async fn the_issue_date_always_matches_the_order(pool: sqlx::PgPool) {
+    let (db, actor) = profile(&pool).await;
+    if crate::auth::rbac::init_rbac(&pool).await.is_err() {
+        crate::auth::rbac::reload(&pool).await.unwrap();
+    }
+    // The delivery date has a column of its own here, so each date shows where it comes from.
+    let mut sales: serde_json::Value = serde_json::from_str(include_str!("fixtures/orders.json")).unwrap();
+    let issue = &mut sales["profile"]["table_connections"][0]["groups"][0]["targets"][0]["pairs"][2];
+    assert_eq!(issue["column"]["name"], "Issue date");
+    issue["value"]["kind"]["Source"]["name"] = "Datum_vystavenia".into();
+    sales["tables"][0]["columns"].as_array_mut().unwrap()
+        .push(serde_json::json!({"name": "Datum_vystavenia", "field_type": "date"}));
+    import_blueprint(&db, SALES, &sales.to_string(), actor).await;
+    let address = async |name: &str| {
+        synthetic_party(&db, tax_id(SENDER), name, "Testovacia 1", "Bratislava", "81101").await.to_string()
+    };
+    let (seller, customer) = (address("Seller").await, address("Customer").await);
+
+    // The draft exists before the order has an issue date.
+    let delivered = "2027-01-03";
+    let order = insert(&db, SALES, "orders", &[
+        ("Number", "ORDER-1"), ("Date", delivered), ("Seller", &seller), ("Customer", &customer),
+    ]).await;
+    let invoice: i64 = sqlx::query_scalar("SELECT target_id FROM table_connection_reviews WHERE source_id = $1")
+        .bind(order).fetch_one(&pool).await.unwrap();
+    let dates = async || values(&db, PROFILE, "einvoices", invoice, &["Issue date", "Delivery date"]).await;
+    assert_eq!(dates().await, ["", delivered]);
+
+    // Filled in for the first time, then moved to a later day.
+    for day in ["2027-01-05", "2027-01-08"] {
+        try_type_over(&db, SALES, "orders", order, &[("Datum_vystavenia", day)]).await.unwrap();
+        assert_eq!(dates().await, [day, delivered]);
+        for column in ["Issue date", "Delivery date"] {
+            let refused = try_type_over(&db, PROFILE, "einvoices", invoice, &[(column, "2027-02-01")]).await.unwrap_err();
+            assert_eq!(message_key(&refused), "server-row-lock-source");
+        }
+        assert_eq!(dates().await, [day, delivered]);
+    }
+
+    // Another change of the order leaves it alone, and clearing it clears the invoice too.
+    try_type_over(&db, SALES, "orders", order, &[("Number", "ORDER-2")]).await.unwrap();
+    assert_eq!(dates().await, ["2027-01-08", delivered]);
+    try_type_over(&db, SALES, "orders", order, &[("Datum_vystavenia", "")]).await.unwrap();
+    assert_eq!(dates().await, ["", delivered]);
+}
