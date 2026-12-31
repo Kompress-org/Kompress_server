@@ -491,7 +491,7 @@ async fn a_locked_formula_recomputes_on_the_next_save_after_unlock(pool: sqlx::P
             vec![("product", link(product)), ("quantity", int(2))],
         )
         .await;
-    lock(&f, "offer", row, "sales", "document_state", Some("sum")).await;
+    lock(&f, "offer", row, "documents", "1:1", Some("sum")).await;
     f.update("product", product, vec![("price", int(8))]).await;
     assert_eq!(f.read("offer", row, "sum").await, "10");
     let unconfirmed = f
@@ -738,7 +738,7 @@ async fn a_column_lock_rejects_reuse_of_the_code_after_relock(pool: sqlx::PgPool
     f.define("offer", vec![column("number", "text")]).await;
     let id = f.insert("offer", vec![("number", text("A"))]).await;
     let (api, actor) = user(&f).await;
-    lock(&f, "offer", id, "sales", "document_state", Some("number")).await;
+    lock(&f, "offer", id, "documents", "1:1", Some("number")).await;
     let input = unlock_request(&f, &api, actor, "offer", id).await;
     api.unlock_record(request(actor, input.clone())).await.unwrap();
     relock(&api, actor, "offer", id).await;
@@ -891,6 +891,31 @@ async fn only_the_database_state_ends_an_unlock(pool: sqlx::PgPool) {
     let wait = crate::tables_data::protection::expire(&f.pool).await.unwrap();
     assert!(wait <= std::time::Duration::from_secs(30 * 60));
     assert_eq!(unlocks(&f).await, 1);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_sent_document_is_locked_in_columns_added_later(pool: sqlx::PgPool) {
+    use common::proto::kompress::table_definition::AddTableColumnsRequest;
+    let f = Fixture::new(pool).await;
+    holds::define_sale(&f, "quote").await;
+    let [_, deal, _] = holds::insert_sale(
+        &f, r#"(money-mul (steel_get_column "product" "price") (steel_get_column "quantity"))"#,
+    ).await;
+    f.update("deal", deal, vec![("approval", text("sent"))]).await;
+    crate::table_definition::add_table_columns(&f.pool, AddTableColumnsRequest {
+        profile_name: PROFILE.into(), table_name: "deal".into(), columns: vec![column("note", "text")],
+        ..Default::default()
+    }).await.unwrap();
+    let refusal = f.try_update("deal", deal, vec![("note", text("late"))]).await.unwrap_err();
+    assert_eq!(refusal.message(), crate::i18n::text("server-bfa7fe33634d"));
+    assert_eq!(common::grpc_error::protected_record(&refusal), Some(record("deal", deal)));
+    let (api, actor) = user(&f).await;
+    unlock(&f, &api, actor, "deal", deal).await;
+    let save = edit(&f, "deal", deal, vec![("note", text("late"))]).await;
+    api.put_table_data(request(actor, save)).await.unwrap();
+    // The save kept the document unlocked and took the new column into its lock.
+    assert!(relock(&api, actor, "deal", deal).await.protections[0].columns.contains(&"note".to_owned()));
 }
 
 #[sqlx::test(migrations = false)]
