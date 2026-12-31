@@ -45,6 +45,7 @@ standard-store-customer = A vevő raktárának címe
 standard-order = Rendelés
 standard-period = Időszak
 standard-payment-terms = Fizetési feltételek
+standard-attachments = Mellékletek
 standard-payment = fizetési mód
 standard-payment-cash = készpénz
 standard-payment-transfer = átutalás

@@ -45,6 +45,7 @@ standard-store-customer = Customer's warehouse address
 standard-order = Order
 standard-period = Period
 standard-payment-terms = Payment terms
+standard-attachments = Attachments
 standard-payment = payment method
 standard-payment-cash = cash
 standard-payment-transfer = transfer

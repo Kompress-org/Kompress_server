@@ -516,11 +516,21 @@ fn prepaid(amount: &str) -> String {
 const REFERENCE: &str = "<cac:BillingReference><cac:InvoiceDocumentReference><cbc:ID>2600009</cbc:ID>\
     <cbc:IssueDate>2026-12-01</cbc:IssueDate></cac:InvoiceDocumentReference></cac:BillingReference>";
 
+/// One with a file and one that only has its number.
+const ATTACHMENTS: &str = r#"<cac:AdditionalDocumentReference><cbc:ID>P-1</cbc:ID><cac:Attachment>
+    <cbc:EmbeddedDocumentBinaryObject mimeCode="application/pdf" filename="Cenník jar 2027.pdf">JVBERg==</cbc:EmbeddedDocumentBinaryObject></cac:Attachment></cac:AdditionalDocumentReference>
+    <cac:AdditionalDocumentReference><cbc:ID>P-2</cbc:ID><cac:Attachment>
+    <cac:ExternalReference><cbc:URI>https://example.com/slip</cbc:URI></cac:ExternalReference></cac:Attachment></cac:AdditionalDocumentReference>"#;
+
+/// A meter that is invoiced and the project of a credit note.
+const OTHER_REFERENCES: &str = "<cac:AdditionalDocumentReference><cbc:ID>MERAC-1</cbc:ID><cbc:DocumentTypeCode>130</cbc:DocumentTypeCode></cac:AdditionalDocumentReference>\
+    <cac:AdditionalDocumentReference><cbc:ID>PROJEKT-1</cbc:ID><cbc:DocumentTypeCode>50</cbc:DocumentTypeCode></cac:AdditionalDocumentReference>";
+
 /// An invoice with a row in every list the templates read.
 fn everything() -> String {
     let lines = format!("{RICH_LINE}{LINE}");
     format!(
-        "{}{REFERENCE}<cac:InvoicePeriod><cbc:StartDate>2027-02-01</cbc:StartDate><cbc:EndDate>2027-02-28</cbc:EndDate></cac:InvoicePeriod>\
+        "{}{REFERENCE}{ATTACHMENTS}{OTHER_REFERENCES}<cac:InvoicePeriod><cbc:StartDate>2027-02-01</cbc:StartDate><cbc:EndDate>2027-02-28</cbc:EndDate></cac:InvoicePeriod>\
         <cac:PaymentTerms><cbc:Note>bez skonta</cbc:Note></cac:PaymentTerms>",
         prepaid("5").replace(LINE, &lines)
     )
@@ -611,6 +621,16 @@ fn the_raw_data_say_what_the_xml_says() {
             "IBAN": "SK3112000000198742637541", "Account name": null, "Payment ID": "2700001",
             "Payment means": "30", "Payment means text": null, "Payment provider ID": null,
         }}])
+    );
+    let attachment = |number: &str, code: Option<&str>, file: Option<&str>| {
+        json!({"einvoice_attachments": {"Document ID": number, "Document type code": code, "File name": file}})
+    };
+    assert_eq!(
+        data["einvoice_attachments"],
+        json!([
+            attachment("P-1", None, Some("Cenník jar 2027.pdf")), attachment("P-2", None, None),
+            attachment("MERAC-1", Some("130"), None), attachment("PROJEKT-1", Some("50"), None),
+        ])
     );
     assert_eq!(
         data["einvoice_discounts"],
@@ -1027,6 +1047,35 @@ async fn the_payment_is_the_text_of_the_xml_or_a_word_for_the_code_alone() {
         let offsets = LANGUAGES.map(|language| standard_print(document, language, "Invoice", &method("97", "")));
         assert_eq!(answers(&offsets, words).await, ["OFFSET", "ZÁPOČET", "ZÁPOČET", "BESZÁMÍTÁS"], "{document:?}");
     }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn the_invoice_and_the_proforma_list_their_attachments_by_name() {
+    let labels = ["Prílohy", "Přílohy", "Mellékletek", "Attachments"];
+    let attached = format!("{}{ATTACHMENTS}{OTHER_REFERENCES}", ordinary());
+    // Without an attachment there is no label either.
+    let none = [ordinary(), format!("{}{OTHER_REFERENCES}", ordinary())];
+    let name = format!("{}-{}.pdf", "a".repeat(60), "b".repeat(20));
+    let long = format!("{}{}", ordinary(), ATTACHMENTS.replace("Cenník jar 2027.pdf", &name));
+    for document in [Document::Invoice, Document::Proforma] {
+        let languages = [Language::Slovak, Language::Czech, Language::Hungarian, Language::English];
+        let prints = languages.map(|language| standard_print(document, language, "Invoice", &attached));
+        assert_eq!(
+            answers(&prints, &lines_with(&labels)).await,
+            labels.map(|label| format!("{label}: Cenník jar 2027.pdf, P-2")),
+            "{document:?}"
+        );
+        let prints = none.each_ref().map(|body| slovak(document, body));
+        assert_eq!(answers(&prints, &lines_with(&[labels[0], "MERAC", "PROJEKT"])).await, ["", ""], "{document:?}");
+
+        // A name too long for its line breaks behind the hyphen.
+        let lines = printed_lines(document, Language::Slovak, &long).await;
+        let expected = ["Prílohy:".to_owned(), format!("{}-", "a".repeat(60)), format!("{}.pdf, P-2", "b".repeat(20))];
+        assert!(lines.windows(3).any(|found| found == expected), "{document:?}\n{}", lines.join("\n"));
+    }
+    let delivery_note = [slovak(Document::DeliveryNote, &attached)];
+    assert_eq!(answers(&delivery_note, &lines_with(&[labels[0], "Cenník"])).await, [""]);
 }
 
 #[tokio::test]

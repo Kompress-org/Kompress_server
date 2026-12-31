@@ -210,6 +210,18 @@ fn account(means: Node<'_>) -> Value {
     }})
 }
 
+fn attachment(reference: Node<'_>) -> Value {
+    let reference = Some(reference);
+    // A name without its file is wrong, but a draft shows it all the same.
+    let file = part(reference, &["Attachment"])
+        .and_then(|attachment| attachment.children(CBC, "EmbeddedDocumentBinaryObject").next());
+    json!({"einvoice_attachments": {
+        "Document ID": text(reference, "ID"),
+        "Document type code": text(reference, "DocumentTypeCode"),
+        "File name": attribute(file, "filename"),
+    }})
+}
+
 /// The discounts and charges of the invoice or of one line, as rows of `table`.
 fn discounts(table: &str, node: Option<Node<'_>>) -> Vec<Value> {
     parts(node, "AllowanceCharge")
@@ -288,6 +300,7 @@ fn data(language: &LanguageIdentifier, invoice: &XmlElement) -> Value {
         "einvoices": header(root),
         "einvoice_references": parts(root, "BillingReference").map(reference).collect::<Vec<_>>(),
         "einvoice_accounts": parts(root, "PaymentMeans").map(account).collect::<Vec<_>>(),
+        "einvoice_attachments": parts(root, "AdditionalDocumentReference").map(attachment).collect::<Vec<_>>(),
         "einvoice_discounts": discounts("einvoice_discounts", root),
         "einvoice_lines": lines.map(line).collect::<Vec<_>>(),
         "einvoice_vat": subtotals.map(vat).collect::<Vec<_>>(),
