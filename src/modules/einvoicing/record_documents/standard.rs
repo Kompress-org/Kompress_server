@@ -96,6 +96,14 @@ fn tax_id(party: Option<Node<'_>>, vat: bool) -> Option<String> {
         .find_map(|tax| text(tax, "CompanyID"))
 }
 
+/// The identifier of a party, or the one its bank gave it for SEPA direct debits.
+fn identifier(party: Option<Node<'_>>, sepa: bool) -> Option<String> {
+    parts(party, "PartyIdentification")
+        .map(Some)
+        .filter(|id| (attribute(field(*id, "ID"), "schemeID").as_deref() == Some("SEPA")) == sepa)
+        .find_map(|id| text(id, "ID"))
+}
+
 /// The columns of an address. Their names begin with whose it is, `Buyer city`.
 fn address(whose: &str, node: Option<Node<'_>>) -> Vec<(String, Option<String>)> {
     let street = [
@@ -128,6 +136,29 @@ fn party(whose: &str, node: Option<Node<'_>>) -> Vec<(String, Option<String>)> {
         (format!("{whose} email"), text(contact, "ElectronicMail")),
     ]);
     columns
+}
+
+/// The other numbers of the invoice, each from an element of its own.
+fn numbers(root: Option<Node<'_>>) -> Vec<(String, Option<String>)> {
+    let (seller, payee) = (part(root, &[SELLER, "Party"]), part(root, &["PayeeParty"]));
+    let document = |name: &'static str| text(part(root, &[name]), "ID");
+    // A credit note has no element for its project, so it stands there as a reference with the code 50.
+    let project = document("ProjectReference").or_else(|| {
+        parts(root, "AdditionalDocumentReference")
+            .map(Some)
+            .filter(|reference| text(*reference, "DocumentTypeCode").as_deref() == Some("50"))
+            .find_map(|reference| text(reference, "ID"))
+    });
+    vec![
+        ("Contract reference".into(), document("ContractDocumentReference")),
+        ("Project reference".into(), project),
+        ("Receipt reference".into(), document("ReceiptDocumentReference")),
+        ("Tender reference".into(), document("OriginatorDocumentReference")),
+        ("Delivery location ID".into(), text(part(root, &["Delivery", "DeliveryLocation"]), "ID")),
+        ("SEPA creditor ID".into(), identifier(seller, true).or_else(|| identifier(payee, true))),
+        ("Payee identifier".into(), identifier(payee, false)),
+        ("Payee registration ID".into(), text(part(payee, &["PartyLegalEntity"]), "CompanyID")),
+    ]
 }
 
 fn header(root: Option<Node<'_>>) -> Value {
@@ -180,7 +211,7 @@ fn header(root: Option<Node<'_>>) -> Value {
         "Payable amount": money(total, "PayableAmount"),
     });
     let place = part(delivery, &["DeliveryLocation", "Address"]);
-    let sides = [party("Seller", seller), party("Buyer", buyer), address("Delivery", place)];
+    let sides = [party("Seller", seller), party("Buyer", buyer), address("Delivery", place), numbers(root)];
     for (column, value) in sides.concat() {
         columns[column] = value.into();
     }
@@ -197,6 +228,8 @@ fn reference(billing: Node<'_>) -> Value {
 
 fn account(means: Node<'_>) -> Value {
     let account = part(Some(means), &["PayeeFinancialAccount"]);
+    let card = part(Some(means), &["CardAccount"]);
+    let mandate = part(Some(means), &["PaymentMandate"]);
     // A text without its code is wrong, but a draft shows it all the same.
     let code = means.children(CBC, "PaymentMeansCode").next();
     json!({"einvoice_accounts": {
@@ -206,6 +239,11 @@ fn account(means: Node<'_>) -> Value {
         "Payment means": text(Some(means), "PaymentMeansCode"),
         "Payment means text": attribute(code, "name"),
         "Payment provider ID": text(part(account, &["FinancialInstitutionBranch"]), "ID"),
+        "Card last 4 to 6 digits": text(card, "PrimaryAccountNumberID"),
+        "Card network ID": text(card, "NetworkID"),
+        "Card holder": text(card, "HolderName"),
+        "Mandate reference": text(mandate, "ID"),
+        "Debited account": text(part(mandate, &["PayerFinancialAccount"]), "ID"),
     }})
 }
 
@@ -217,7 +255,9 @@ fn attachment(reference: Node<'_>) -> Value {
     json!({"einvoice_attachments": {
         "Document ID": text(reference, "ID"),
         "Document type code": text(reference, "DocumentTypeCode"),
+        "Description": text(reference, "DocumentDescription"),
         "File name": attribute(file, "filename"),
+        "URI": text(part(reference, &["Attachment", "ExternalReference"]), "URI"),
     }})
 }
 
@@ -243,6 +283,14 @@ fn property(property: Node<'_>) -> Value {
     }})
 }
 
+fn code(classification: Node<'_>) -> Value {
+    let classification = Some(classification);
+    json!({"einvoice_line_codes": {
+        "Code": text(classification, "ItemClassificationCode"),
+        "Scheme": attribute(field(classification, "ItemClassificationCode"), "listID"),
+    }})
+}
+
 fn line(line: Node<'_>) -> Value {
     let line = Some(line);
     let item = part(line, &["Item"]);
@@ -256,7 +304,11 @@ fn line(line: Node<'_>) -> Value {
     json!({
         "einvoice_lines": {
             "Line ID": text(line, "ID"),
+            "Order line reference": text(part(line, &["OrderLineReference"]), "LineID"),
+            "Buyer item ID": text(part(item, &["BuyersItemIdentification"]), "ID"),
             "Seller item ID": text(part(item, &["SellersItemIdentification"]), "ID"),
+            "EAN": text(part(item, &["StandardItemIdentification"]), "ID"),
+            "Origin country": text(part(item, &["OriginCountry"]), "IdentificationCode"),
             "Item": text(item, "Name"),
             "Description": text(item, "Description"),
             "Line note": text(line, "Note"),
@@ -271,6 +323,7 @@ fn line(line: Node<'_>) -> Value {
             "VAT rate": text(category, "Percent"),
             "Line amount": money(line, "LineExtensionAmount"),
         },
+        "einvoice_line_codes": parts(item, "CommodityClassification").map(code).collect::<Vec<_>>(),
         "einvoice_line_properties": parts(item, "AdditionalItemProperty").map(property).collect::<Vec<_>>(),
         "einvoice_line_discounts": discounts("einvoice_line_discounts", line),
     })

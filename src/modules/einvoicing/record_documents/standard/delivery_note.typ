@@ -7,6 +7,11 @@
   "einvoices.Delivery date",
   "einvoices.Order reference",
   "einvoices.Sales order reference",
+  "einvoices.Buyer reference",
+  "einvoices.Contract reference",
+  "einvoices.Project reference",
+  "einvoices.Receipt reference",
+  "einvoices.Tender reference",
   "einvoices.Seller name",
   "einvoices.Seller street",
   "einvoices.Seller postal code",
@@ -38,12 +43,19 @@
   "einvoices.Delivery postal code",
   "einvoices.Delivery city",
   "einvoices.Delivery country",
+  "einvoices.Delivery location ID",
   "einvoice_lines[].einvoice_lines.Seller item ID",
+  "einvoice_lines[].einvoice_lines.Buyer item ID",
+  "einvoice_lines[].einvoice_lines.EAN",
+  "einvoice_lines[].einvoice_lines.Origin country",
+  "einvoice_lines[].einvoice_lines.Order line reference",
   "einvoice_lines[].einvoice_lines.Item",
   "einvoice_lines[].einvoice_lines.Description",
   "einvoice_lines[].einvoice_lines.Line note",
   "einvoice_lines[].einvoice_lines.Quantity",
   "einvoice_lines[].einvoice_lines.Unit",
+  "einvoice_lines[].einvoice_line_codes[].einvoice_line_codes.Code",
+  "einvoice_lines[].einvoice_line_codes[].einvoice_line_codes.Scheme",
   "einvoice_lines[].einvoice_line_properties[].einvoice_line_properties.Name",
   "einvoice_lines[].einvoice_line_properties[].einvoice_line_properties.Value",
 )
@@ -64,6 +76,8 @@
 // The first property of an item with one of these names has a column of its own.
 #let batch-property = "Šarža"
 #let expiry-property = "Expirácia"
+// The code of an item in one of these lists is its customs code. Any other code names its list.
+#let customs-lists = ("TSP", "HS")
 
 // ---------- Placing text on the 75 character grid ----------
 
@@ -124,6 +138,19 @@
 // Breaks only the lines that would run off the page.
 #let fold(lines) = lines.map(line => if length-of(line) > width { wrap(line, width) } else { (line,) }).flatten()
 
+// `label: value` for every pair that has a value.
+#let labelled(..pairs) = pairs.pos().filter(((_, value)) => value != "").map(((label, value)) => label + ": " + value)
+
+// Puts as many of the texts on a line as fit there whole, with commas between them.
+#let pack(texts, limit) = {
+  let lines = ()
+  for text in texts {
+    let longer = lines.at(-1, default: "") + ", " + text
+    if lines.len() > 0 and length-of(longer) <= limit { lines.at(-1) = longer } else { lines.push(text) }
+  }
+  lines
+}
+
 // Two columns side by side, for texts that may need more lines.
 #let beside(left, right) = range(calc.max(left.len(), right.len())).map(i => row(
   (0, left.at(i, default: "")), (45, right.at(i, default: "")),
@@ -168,7 +195,8 @@
     )
     let lines = range(calc.max(..cells.map(cell => cell.len()))).map(i => line(..cells.map(cell => cell.at(i, default: ""))))
     // Everything else about a product stands under its name and may use the rest of the line.
-    let details = product.details.map(text => wrap(text, width - name-start)).flatten()
+    let room = width - name-start
+    let details = (..product.details, ..pack(product.codes, room)).map(text => wrap(text, room)).flatten()
     lines + details.map(text => row((name-start, text)))
   })
   (head: line(heads.card, heads.name, heads.batch, heads.expiry, heads.unit, heads.count), rows: rows)
@@ -212,6 +240,28 @@
   numbers.filter(text => text != "").join("/", default: "")
 }
 
+// The other numbers the invoice names. Each one stands there only when the invoice has it.
+#let other-numbers(t, invoice) = pack(labelled(
+  (t("buyer-reference", "Referencia zákazníka"), field(invoice, "Buyer reference")),
+  (t("contract", "Zmluva"), field(invoice, "Contract reference")),
+  (t("project", "Projekt"), field(invoice, "Project reference")),
+  (t("tender", "Verejná zákazka"), field(invoice, "Tender reference")),
+  (t("receipt", "Príjemka"), field(invoice, "Receipt reference")),
+  (t("delivery-location", "ID miesta dodania"), field(invoice, "Delivery location ID")),
+), width)
+
+// The codes of an item, which share their lines.
+#let item-codes(t, item) = labelled(
+  (t("ean", "EAN"), field(item, "EAN")),
+  ..list(item, "einvoice_line_codes").map(code => {
+    let name = field(code, "Scheme")
+    (if name in customs-lists { t("customs-code", "Colný kód") } else { clean(t("code", "Kód") + " " + name) }, field(code, "Code"))
+  }),
+  (t("origin", "Krajina pôvodu"), field(item, "Origin country")),
+  (t("buyer-item", "Kód tovaru u zákazníka"), field(item, "Buyer item ID")),
+  (t("order-line", "Riadok objednávky"), field(item, "Order line reference")),
+)
+
 // 20.00 -> 20
 #let plain-number(raw) = if raw.contains(".") { raw.trim("0", at: std.end).trim(".", at: std.end) } else { raw }
 
@@ -239,7 +289,7 @@
   (
     C62: pieces, H87: pieces, EA: pieces, NAR: pieces, PCE: pieces, XPP: pieces,
     KGM: "kg", GRM: "g", TNE: "t", LTR: "l", MLT: "ml", MTR: "m", KMT: "km", MTK: "m2", MTQ: "m3", KWH: "kWh",
-    HUR: t("hour", "hod"), DAY: t("day", "deň"), SET: t("set", "sada"), PR: t("pair", "pár"),
+    HUR: t("hour", "hod"), DAY: t("day", "deň"), MON: t("month", "mes"), SET: t("set", "sada"), PR: t("pair", "pár"),
     XPK: t("pack", "bal"), XBX: t("box", "krab"), XCT: t("carton", "kart"), XPX: t("pallet", "pal"),
   )
 }
@@ -348,6 +398,7 @@
       unit: upper(units.at(code, default: code)),
       count: plain-number(field(item, "Quantity")),
       details: (field(item, "Description"), ..others, field(item, "Line note")).filter(text => text != ""),
+      codes: item-codes(t, item),
     )
   })
   let table = goods-table(products, (
@@ -390,6 +441,7 @@
     t("store-customer", "Adresa skladu odberateľa") + ": " + field(invoice, "Delivery name"),
     ..beside(delivery, wrap(buyer-contact, 30)),
     t("order", "Objednávka") + ": " + order-number(invoice),
+    ..other-numbers(t, invoice),
     ..goods-head,
   ))
 

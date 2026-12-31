@@ -13,6 +13,11 @@
   "einvoices.Period end",
   "einvoices.Order reference",
   "einvoices.Sales order reference",
+  "einvoices.Buyer reference",
+  "einvoices.Contract reference",
+  "einvoices.Project reference",
+  "einvoices.Receipt reference",
+  "einvoices.Tender reference",
   "einvoices.Delivery note",
   "einvoices.Payment terms",
   "einvoices.Note",
@@ -47,7 +52,11 @@
   "einvoices.Delivery postal code",
   "einvoices.Delivery city",
   "einvoices.Delivery country",
+  "einvoices.Delivery location ID",
   "einvoices.Payee name",
+  "einvoices.Payee identifier",
+  "einvoices.Payee registration ID",
+  "einvoices.SEPA creditor ID",
   "einvoices.Tax exclusive total",
   "einvoices.Tax total",
   "einvoices.VAT in EUR",
@@ -63,13 +72,24 @@
   "einvoice_accounts[].einvoice_accounts.Payment means",
   "einvoice_accounts[].einvoice_accounts.Payment means text",
   "einvoice_accounts[].einvoice_accounts.Payment provider ID",
+  "einvoice_accounts[].einvoice_accounts.Card last 4 to 6 digits",
+  "einvoice_accounts[].einvoice_accounts.Card network ID",
+  "einvoice_accounts[].einvoice_accounts.Card holder",
+  "einvoice_accounts[].einvoice_accounts.Mandate reference",
+  "einvoice_accounts[].einvoice_accounts.Debited account",
   "einvoice_attachments[].einvoice_attachments.Document ID",
   "einvoice_attachments[].einvoice_attachments.Document type code",
+  "einvoice_attachments[].einvoice_attachments.Description",
   "einvoice_attachments[].einvoice_attachments.File name",
+  "einvoice_attachments[].einvoice_attachments.URI",
   "einvoice_discounts[].einvoice_discounts.Charge",
   "einvoice_discounts[].einvoice_discounts.Reason",
   "einvoice_discounts[].einvoice_discounts.Amount",
   "einvoice_lines[].einvoice_lines.Seller item ID",
+  "einvoice_lines[].einvoice_lines.Buyer item ID",
+  "einvoice_lines[].einvoice_lines.EAN",
+  "einvoice_lines[].einvoice_lines.Origin country",
+  "einvoice_lines[].einvoice_lines.Order line reference",
   "einvoice_lines[].einvoice_lines.Item",
   "einvoice_lines[].einvoice_lines.Description",
   "einvoice_lines[].einvoice_lines.Line note",
@@ -79,8 +99,11 @@
   "einvoice_lines[].einvoice_lines.Unit",
   "einvoice_lines[].einvoice_lines.Unit price",
   "einvoice_lines[].einvoice_lines.Price base quantity",
+  "einvoice_lines[].einvoice_lines.Line amount",
   "einvoice_lines[].einvoice_lines.VAT category",
   "einvoice_lines[].einvoice_lines.VAT rate",
+  "einvoice_lines[].einvoice_line_codes[].einvoice_line_codes.Code",
+  "einvoice_lines[].einvoice_line_codes[].einvoice_line_codes.Scheme",
   "einvoice_lines[].einvoice_line_properties[].einvoice_line_properties.Name",
   "einvoice_lines[].einvoice_line_properties[].einvoice_line_properties.Value",
   "einvoice_lines[].einvoice_line_discounts[].einvoice_line_discounts.Charge",
@@ -118,11 +141,15 @@
 #let transfers = ("30", "42", "58")
 // An electronic address of this scheme is the DIČ of a Slovak company.
 #let tax-number-scheme = "0245"
+// An item names its category of VAT only when it is another one.
+#let usual-category = "S"
 // A reference with one of these codes names a project or what is invoiced. It is no attachment.
 #let other-references = ("50", "130")
 // The first property of an item with one of these names has a column of its own.
 #let batch-property = "Šarža"
 #let expiry-property = "Expirácia"
+// The code of an item in one of these lists is its customs code. Any other code names its list.
+#let customs-lists = ("TSP", "HS")
 
 // ---------- Placing text on the 75 character grid ----------
 
@@ -183,6 +210,19 @@
 // Breaks only the lines that would run off the page.
 #let fold(lines) = lines.map(line => if length-of(line) > width { wrap(line, width) } else { (line,) }).flatten()
 
+// `label: value` for every pair that has a value.
+#let labelled(..pairs) = pairs.pos().filter(((_, value)) => value != "").map(((label, value)) => label + ": " + value)
+
+// Puts as many of the texts on a line as fit there whole, with commas between them.
+#let pack(texts, limit) = {
+  let lines = ()
+  for text in texts {
+    let longer = lines.at(-1, default: "") + ", " + text
+    if lines.len() > 0 and length-of(longer) <= limit { lines.at(-1) = longer } else { lines.push(text) }
+  }
+  lines
+}
+
 // Two columns side by side, for texts that may need more lines.
 #let beside(left, right) = range(calc.max(left.len(), right.len())).map(i => row(
   (0, left.at(i, default: "")), (45, right.at(i, default: "")),
@@ -200,7 +240,7 @@
   let price = widest("price", calc.max(length-of(heads.price), length-of(heads.net)), width)
 
   let name-start = card + rate + 2
-  let price-end = width - widest("count", length-of(heads.count), width) - 2
+  let price-end = width - widest("count", calc.max(length-of(heads.count), length-of(heads.total)), width) - 2
   let last-unit-start = price-end - price - unit - 2
   let before-expiry(start) = if expiry == 0 { start } else { start - expiry - 2 }
   let unit-start = calc.min(52, last-unit-start)
@@ -231,7 +271,7 @@
   )
   let head = (
     line("", heads.rate, heads.name, heads.batch, heads.expiry, heads.unit, heads.price, heads.count),
-    line("", "%", "", "", "", "", heads.net, ""),
+    line("", "%", "", "", "", "", heads.net, heads.total),
   )
   let rows = products.map(product => {
     let cells = (
@@ -240,8 +280,15 @@
     )
     let lines = range(calc.max(..cells.map(cell => cell.len()))).map(i => line(..cells.map(cell => cell.at(i, default: ""))))
     // Everything else about a product stands under its name and may use the rest of the line.
-    let details = product.details.map(text => wrap(text, width - name-start)).flatten()
-    lines + details.map(text => row((name-start, text)))
+    let room = width - name-start
+    let details = (..product.details, ..pack(product.codes, room)).map(text => wrap(text, room)).flatten()
+    lines += details.map(text => row((name-start, text)))
+    if product.total == "" { return lines }
+    // The amount stands right below the count, beside another text when both have room there.
+    let below = lines.at(1, default: "")
+    let shared = lines.len() > 1 and length-of(below) + 2 + length-of(product.total) <= width
+    let second = row((0, if shared { below } else { "" }), end(width, product.total))
+    (lines.first(), second, ..lines.slice(if shared { 2 } else { 1 }))
   })
   (head: head, rows: rows)
 }
@@ -318,6 +365,29 @@
   numbers.filter(text => text != "").join("/", default: "")
 }
 
+// The other numbers the invoice names. Each one stands there only when the invoice has it.
+#let other-numbers(t, invoice) = pack(labelled(
+  (t("buyer-reference", "Referencia zákazníka"), field(invoice, "Buyer reference")),
+  (t("contract", "Zmluva"), field(invoice, "Contract reference")),
+  (t("project", "Projekt"), field(invoice, "Project reference")),
+  (t("tender", "Verejná zákazka"), field(invoice, "Tender reference")),
+  (t("receipt", "Príjemka"), field(invoice, "Receipt reference")),
+  (t("delivery-location", "ID miesta dodania"), field(invoice, "Delivery location ID")),
+), width)
+
+// The codes of an item, which share their lines.
+#let item-codes(t, item) = labelled(
+  (t("ean", "EAN"), field(item, "EAN")),
+  ..list(item, "einvoice_line_codes").map(code => {
+    let name = field(code, "Scheme")
+    (if name in customs-lists { t("customs-code", "Colný kód") } else { clean(t("code", "Kód") + " " + name) }, field(code, "Code"))
+  }),
+  (t("origin", "Krajina pôvodu"), field(item, "Origin country")),
+  (t("buyer-item", "Kód tovaru u zákazníka"), field(item, "Buyer item ID")),
+  (t("order-line", "Riadok objednávky"), field(item, "Order line reference")),
+  (t("vat-category", "Kategória DPH"), if field(item, "VAT category") == usual-category { "" } else { field(item, "VAT category") }),
+)
+
 // The currency of the invoice. Without it the amounts name theirs.
 #let currency-of(invoice) = {
   let amounts = ("Payable amount", "Tax exclusive total", "Tax total").map(name => field(part(invoice, name), "currency"))
@@ -369,22 +439,32 @@
   iban.replace(regex(".{4}"), part => part.text + " ").trim()
 }
 
-// Every account once, with the holder, the number and the BIC of its own row.
+// Every account once, with everything its own row says about the payment.
 #let account-lines(t, accounts) = accounts.map(account => {
-  let parts = (
+  let parts = labelled(
     (t("account-holder", "majiteľ účtu"), field(account, "Account name")),
     (t("account", "č. účtu-IBAN"), account-number(field(account, "IBAN"))),
     (t("bic", "BIC"), field(account, "Payment provider ID")),
-  ).filter(((_, value)) => value != "").map(((label, value)) => label + ": " + value)
+    (t("reference", "VS"), field(account, "Payment ID")),
+    (t("mandate", "mandát"), field(account, "Mandate reference")),
+    (t("debited-account", "inkaso z účtu"), account-number(field(account, "Debited account"))),
+    (t("payment-card", "karta"), clean(field(account, "Card network ID") + " " + field(account, "Card last 4 to 6 digits"))),
+    (t("card-holder", "držiteľ karty"), field(account, "Card holder")),
+  )
   let line = parts.join(", ", default: "")
   // A long name keeps its own line, so that no account number breaks in two.
-  if length-of(line) <= width or parts.len() == 1 { (line,) } else { (parts.first(), parts.slice(1).join(", ")) }
+  if length-of(line) <= width { (line,) } else { (parts.first(), ..pack(parts.slice(1), width)) }
 }).dedup().flatten()
 
 // The attachments by the names of their files. One without a file has only its number.
+// The description and the address of an attachment stand behind its name.
 #let attachment-names(data) = {
   let files = list(data, "einvoice_attachments").filter(file => field(file, "Document type code") not in other-references)
-  let names = files.map(file => ("File name", "Document ID").map(name => field(file, name)).filter(text => text != "").first(default: ""))
+  let names = files.map(file => {
+    let name = ("File name", "Document ID").map(name => field(file, name)).filter(text => text != "").first(default: "")
+    let about = ("Description", "URI").map(name => field(file, name)).filter(text => text != "").join(", ", default: "")
+    if about == "" { name } else { clean(name + " (" + about + ")") }
+  })
   names.filter(text => text != "").join(", ", default: "")
 }
 
@@ -395,13 +475,13 @@
   (
     C62: pieces, H87: pieces, EA: pieces, NAR: pieces, PCE: pieces, XPP: pieces,
     KGM: "kg", GRM: "g", TNE: "t", LTR: "l", MLT: "ml", MTR: "m", KMT: "km", MTK: "m2", MTQ: "m3", KWH: "kWh",
-    HUR: t("hour", "hod"), DAY: t("day", "deň"), SET: t("set", "sada"), PR: t("pair", "pár"),
+    HUR: t("hour", "hod"), DAY: t("day", "deň"), MON: t("month", "mes"), SET: t("set", "sada"), PR: t("pair", "pár"),
     XPK: t("pack", "bal"), XBX: t("box", "krab"), XCT: t("carton", "kart"), XPX: t("pallet", "pal"),
   )
 }
 
 // The methods of payment, each once. The text of the invoice is printed exactly as it is, only a code alone gets a word.
-// A code without one is printed as it is. An account without a method, or with an undefined one, names none.
+// A code without one is printed as it is, also 1 for an undefined method. An account without a method names none.
 #let payment-words(t, accounts) = {
   let (transfer, card, debit) = (t("payment-transfer", "prevod"), t("payment-card", "karta"), t("payment-debit", "inkaso"))
   let words = (
@@ -410,7 +490,7 @@
   )
   accounts.map(account => {
     let (code, text) = (field(account, "Payment means"), field(account, "Payment means text"))
-    if text != "" { text } else if code in undefined-payments { "" } else { upper(words.at(code, default: code)) }
+    if text != "" { text } else { upper(words.at(code, default: code)) }
   }).filter(text => text != "").dedup().join(", ", default: "")
 }
 
@@ -489,6 +569,7 @@
     if found == none { "" } else { field(found, "Value") }
   }
   let with-expiry = items.any(item => property(item, expiry-property) != "")
+  let with-total = items.any(item => money(item, "Line amount") != "")
 
   // The dates stand below each other, the due date behind them.
   let dated(label, raw) = padded(label, 17) + ":" + short-date(raw)
@@ -584,6 +665,7 @@
       unit: upper(units.at(code, default: code)),
       price: price + if price == "" or base in ("", "1") { "" } else { "/" + base },
       count: plain-number(field(item, "Quantity")),
+      total: money(item, "Line amount"),
       details: (
         field(item, "Description"),
         ..others,
@@ -591,6 +673,7 @@
         field(item, "Line note"),
         ..price-changes(t, item, "einvoice_line_discounts").map(change => change.label + ": " + change.amount),
       ).filter(text => text != ""),
+      codes: item-codes(t, item),
     )
   })
   let table = goods-table(products, (
@@ -602,6 +685,7 @@
     price: t("unit-price", "JCzaMJ"),
     net: t("unit-price-net", "bezDPH"),
     count: t("count", "Počet"),
+    total: if with-total { t("together", "Spolu") } else { "" },
   ))
   let goods-head = (rule, ..table.head, "")
 
@@ -639,7 +723,12 @@
     ..(
       field(invoice, "Seller legal information"),
       ..account-lines(t, accounts),
-      with-label(t("payee", "Príjemca platby"), field(invoice, "Payee name")),
+      with-label(t("creditor", "SEPA ID veriteľa"), field(invoice, "SEPA creditor ID")),
+      ..pack(labelled(
+        (t("payee", "Príjemca platby"), field(invoice, "Payee name")),
+        (t("payee-id", "ID príjemcu"), field(invoice, "Payee identifier")),
+        (t("payee-company-id", "IČO príjemcu"), field(invoice, "Payee registration ID")),
+      ), width),
     ).filter(text => text != ""),
     contact,
     rule,
@@ -653,6 +742,7 @@
     t("store-buyer", "Adresa skladu kupujúceho") + ": " + field(invoice, "Delivery name"),
     ..beside(delivery, wrap(buyer-contact, 30)),
     ..beside(ordered, if payment == "" { () } else { wrap(payment, 30) }),
+    ..other-numbers(t, invoice),
     ..if period(invoice) == "" { () } else { (t("period", "Obdobie") + ": " + period(invoice),) },
     ..goods-head,
   ))
