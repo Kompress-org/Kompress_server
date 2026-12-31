@@ -853,6 +853,8 @@ async fn a_connected_issue_date_follows_the_order_until_the_reviewed_version_is_
     let first = case.preview(actor, order.invoice, None).await.unwrap();
     let original = values(db, YEAR, "orders", order.id, &["Date"]).await.remove(0);
     assert_eq!(first.issue_date, original);
+    assert!(first.issue_date_locked);
+    assert_eq!(first.issue_date_source, "orders");
     let chosen = if original == "2027-01-08" { "2027-01-09" } else { "2027-01-08" };
     try_type_over(db, YEAR, "orders", order.id, &[("Date", chosen)]).await.unwrap();
     let stale = case.issue(actor, &reviewed(order.invoice, &first)).await.unwrap_err();
@@ -939,6 +941,7 @@ async fn a_suggested_issue_date_only_initializes_the_invoice_and_uses_normal_edi
     assert_eq!(values(db, PROFILE, "einvoices", order.invoice, &["Number", "Issue date"]).await, ["F-EDIT", chosen]);
     let seen = case.preview(case.actor, order.invoice, None).await.unwrap();
     assert_eq!(seen.issue_date, chosen);
+    assert!(!seen.issue_date_locked && seen.issue_date_source.is_empty());
     let mut request = reviewed(order.invoice, &seen);
     request.confirm_missing_file = true;
     let issued = case.issue(case.actor, &request).await.unwrap();

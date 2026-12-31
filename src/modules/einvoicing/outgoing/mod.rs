@@ -9,7 +9,9 @@ pub(super) use render::{missing_pdf, render_missing};
 
 use std::collections::BTreeSet;
 
-use common::proto::kompress::{document_data::DocumentPdf, einvoicing::{self as api, invoice_document_request::Layout}};
+use common::proto::kompress::{
+    document_data::DocumentPdf, einvoicing::{self as api, invoice_document_request::Layout}, tables_data::LockedColumn,
+};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 use tonic::{Code, Status};
@@ -168,6 +170,17 @@ async fn mapped_issue_date(
         .and_then(|row| row.get(&field.physical_name)).cloned())
 }
 
+/// The lock on the mapped issue date, when another record fills it in.
+async fn issue_date_lock(
+    tx: &mut Transaction<'_, Postgres>, role: &str, schema: i64, table: i64, record: i64,
+) -> Result<Option<LockedColumn>, Status> {
+    let Some(id) = storage::issue_date_column(tx, table).await? else { return Ok(None) };
+    let Some(field) = crate::catalog::repo::columns::by_id(&mut **tx, id).await? else { return Ok(None) };
+    let locks = row_locks::list_row_locks(tx, schema, table, record).await?;
+    let locked = crate::tables_data::locked_columns(tx, role, table, &locks).await?;
+    Ok(locked.into_iter().find(|column| column.column_name == field.display_name))
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Operation {
     /// Any document of an invoice in any state.
@@ -298,6 +311,12 @@ async fn review(
     }
 
     preview.issue_date = invoice.issue_date.clone();
+    if operation != Operation::Print
+        && let Some(lock) = issue_date_lock(tx, role, schema, table, record).await?
+    {
+        preview.issue_date_locked = true;
+        preview.issue_date_source = lock.source_table;
+    }
     invoice.source_profile = offer.source_profile;
     let mut bindings = Value::Null;
     let print = match print.and_then(|plan| {

@@ -4,6 +4,7 @@ use super::{
     outgoing::{edit, get},
     *,
 };
+use common::proto::kompress::tables_data as rows;
 use serde_json::{Value, json};
 
 const COLUMNS: [&str; 7] = ["Item", "Label", "Value", "Kind", "Number", "Unit", "Day"];
@@ -105,6 +106,26 @@ impl Mirror {
         }
     }
 
+    /// What the open form learns about its read only fields.
+    async fn locked(&self, person: uuid::Uuid) -> Vec<(String, String)> {
+        use rows::tables_data_server::TablesData;
+        let service = tables_data::grpc::TablesDataService {
+            db_pool: self.f.api.db.clone(),
+            indexer_tx: self.f.api.indexer.clone(),
+        };
+        let input = rows::GetTableDataRequest {
+            profile_name: YEAR.into(),
+            table_name: "copies".into(),
+            id: self.copy,
+        };
+        let status = service.get_record_status(request(person, input)).await;
+        let columns = status.unwrap().into_inner().locked_columns;
+        columns
+            .into_iter()
+            .map(|column| (column.column_name, column.source_table))
+            .collect()
+    }
+
     async fn expect(&self, values: [&str; 7]) {
         let data = get(&self.f, "copies", self.copy).await.data;
         let found =
@@ -184,4 +205,40 @@ async fn an_older_connection_and_its_copies_follow_the_same_way(pool: PgPool) {
     copy.supply("Item", "Ink").await;
     copy.expect(["Ink", "", "", "380", "", "H87", ""]).await;
     copy.refused(&SUPPLIED).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn the_record_status_names_locked_columns_and_the_table_they_come_from(pool: PgPool) {
+    use crate::auth::rbac;
+
+    let copy = Mirror::new(pool, false).await;
+    let (db, actor) = (&copy.f.api.db, copy.f.actor);
+    let from = |columns: &[&str], table: &str| -> Vec<(String, String)> {
+        columns.iter().map(|column| ((*column).into(), table.into())).collect()
+    };
+    assert_eq!(copy.locked(actor).await, from(&SUPPLIED, "goods"));
+    // The number is a question only while the source has no answer.
+    copy.supply("Number", "22").await;
+    let supplied = ["Item", "Label", "Value", "Kind", "Number", "Day"];
+    assert_eq!(copy.locked(actor).await, from(&supplied, "goods"));
+
+    // Someone who may not read the source still sees what is locked, but not where it is from.
+    sqlx::query("INSERT INTO roles (name, kind, built_in) VALUES ('copies_only', 'data', FALSE)")
+        .execute(db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('copies_only', $1, 'read')")
+        .bind(rbac::table_object(YEAR, "copies"))
+        .execute(db)
+        .await
+        .unwrap();
+    let reader = sqlx::query_scalar(
+        "INSERT INTO users (username, role, phone_country) VALUES ('reader', 'copies_only', 'SK') RETURNING id",
+    )
+    .fetch_one(db)
+    .await
+    .unwrap();
+    rbac::reload(db).await.unwrap();
+    assert_eq!(copy.locked(reader).await, from(&supplied, ""));
 }

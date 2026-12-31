@@ -7,7 +7,7 @@ pub mod changes;
 mod data_menu;
 mod direct_navigation;
 mod record_status;
-pub(crate) use record_status::RetirementView;
+pub(crate) use record_status::{RetirementView, locked_columns};
 mod deletion_blockers;
 pub(crate) mod ledger_position;
 pub mod grpc;
