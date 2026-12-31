@@ -155,7 +155,7 @@ pub fn has_meaningful_validation(validation: &FieldValidation) -> bool {
         || validation
             .pattern
             .as_ref()
-            .is_some_and(|pattern| !pattern.rules.is_empty())
+            .is_some_and(|pattern| !pattern.rules.is_empty() || pattern.description.is_some())
         || validation
             .mask
             .as_ref()
@@ -653,6 +653,7 @@ fn core_mask_to_proto(mask: CoreDisplayMask) -> pb::DisplayMask {
 ///
 /// Examples:
 /// - empty descriptions become `None`
+/// - a pattern without rules stays only when its description guides the reader
 /// - zero-value limits become `None`
 /// - empty allowed-values lists become `None`
 fn normalize_field_validation(validation: &mut FieldValidation) {
@@ -675,7 +676,7 @@ fn normalize_field_validation(validation: &mut FieldValidation) {
             pattern.description = None;
         }
 
-        if pattern.rules.is_empty() {
+        if pattern.rules.is_empty() && pattern.description.is_none() {
             validation.pattern = None;
         }
     }
@@ -769,7 +770,7 @@ fn validate_character_limits(
 fn validate_pattern_rules(
     pattern: &common::proto::kompress::table_validation::PatternRules,
 ) -> Result<(), Status> {
-    if pattern.rules.is_empty() {
+    if pattern.rules.is_empty() && pattern.description.is_none() {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-ea0a91b4dcc3",
@@ -978,7 +979,45 @@ async fn load_table_column_names(
 #[cfg(test)]
 mod tests {
     use common::field_type::FieldType;
-    use super::{apply_field_validation_patch, default_field_validation, empty_field_validation};
+    use super::{
+        apply_field_validation_changes, apply_field_validation_patch, default_field_validation, deserialize_field_validation,
+        empty_field_validation, field_validation_changes, has_meaningful_validation, merge_reusable_validations, pb,
+        validate_and_normalize_reusable_validation,
+    };
+
+    /// What a blueprint declares for a column whose codes need explaining.
+    fn explained_codes() -> serde_json::Map<String, serde_json::Value> {
+        let changes = serde_json::json!({
+            "allowed_values": { "values": ["H87", "KGM"], "allow_empty": true, "case_insensitive": false },
+            "pattern": { "description": "H87 je kus.\nKGM je kilogram.", "rules": [] }
+        });
+        changes.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn a_guide_stays_beside_the_allowed_values_without_pattern_rules() {
+        let base = empty_field_validation(String::new());
+        let config = apply_field_validation_changes(&base, &explained_codes()).unwrap();
+        let declared = deserialize_field_validation(String::new(), config).unwrap();
+        let stored = validate_and_normalize_reusable_validation(declared).unwrap();
+        // The export repeats the blueprint, so importing it again finds no difference.
+        assert_eq!(field_validation_changes(&FieldType::Text, &base, &stored).unwrap(), explained_codes());
+        // A set of rules keeps it as well.
+        let merged = merge_reusable_validations("", vec![stored.clone()]).unwrap();
+        assert_eq!(merged.pattern, stored.pattern);
+        assert_eq!(merged.allowed_values, stored.allowed_values);
+    }
+
+    #[test]
+    fn a_description_alone_is_kept_and_a_blank_one_is_not() {
+        for (description, kept) in [("Kód jednotky.", true), (" \n", false)] {
+            let mut validation = empty_field_validation(String::new());
+            validation.pattern = Some(pb::PatternRules { rules: Vec::new(), description: Some(description.into()) });
+            let stored = validate_and_normalize_reusable_validation(validation).unwrap();
+            assert_eq!(stored.pattern.is_some(), kept);
+            assert_eq!(has_meaningful_validation(&stored), kept);
+        }
+    }
 
     #[test]
     fn account_balance_side_gets_its_intrinsic_options() {

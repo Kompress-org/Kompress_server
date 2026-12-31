@@ -577,6 +577,21 @@ mod tests {
     }
 
     #[test]
+    fn a_guide_without_rules_leaves_only_the_allowed_values_to_check() {
+        use common::proto::kompress::table_validation::{AllowedValues, PatternRules};
+        let mut validation = crate::table_validation::config::empty_field_validation("unit".to_string());
+        validation.allowed_values = Some(AllowedValues {
+            values: vec!["H87".to_string()], allow_empty: true, case_insensitive: false,
+        });
+        validation.pattern = Some(PatternRules { rules: Vec::new(), description: Some("H87 je kus.".to_string()) });
+        let accepts = |value: &str| {
+            validate_field_value("unit", Storage::Text, &Cell::Text(value.to_string()), &validation).is_ok()
+        };
+        assert!(accepts("H87"));
+        assert!(!accepts("ks"));
+    }
+
+    #[test]
     fn masked_raw_values_may_be_partial() {
         let mask = DisplayMask {
             pattern: "n-n-n".to_string(),

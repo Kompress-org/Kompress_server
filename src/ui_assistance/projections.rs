@@ -63,7 +63,7 @@ pub(super) fn validation(
     if value.limits.is_some() {
         categories.push(ValidationCategory::Length);
     }
-    if value.pattern.is_some() {
+    if value.pattern.as_ref().is_some_and(|pattern| !pattern.rules.is_empty()) {
         categories.push(ValidationCategory::Pattern);
     }
     if value.allowed_values.is_some() {
@@ -133,6 +133,15 @@ mod ui_guide_tests {
                 .contains("HOSTILE")
         );
         assert!(projected[0].locked);
+    }
+    #[test]
+    fn a_guide_without_rules_is_no_pattern() {
+        let mut rule = crate::table_validation::config::empty_field_validation("unit".into());
+        rule.pattern = Some(common::proto::kompress::table_validation::PatternRules {
+            rules: Vec::new(),
+            description: Some("H87 je kus.".into()),
+        });
+        assert!(validation("column", &rule, false).is_empty());
     }
     #[test]
     fn field_names_are_bounded_untrusted_text() {
