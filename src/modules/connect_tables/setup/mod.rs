@@ -67,6 +67,10 @@ async fn enabled(conn: &mut PgConnection, profile: &str) -> Result<i64, Status> 
     require_data_scope(conn, profile).await
 }
 
+pub(super) async fn connections(connection: &mut PgConnection, schema_id: i64) -> Result<Vec<api::Connection>, Status> {
+    storage::read(connection, schema_id, None).await
+}
+
 pub(super) async fn load(
     connection: &mut PgConnection,
     schema_id: i64,

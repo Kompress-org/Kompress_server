@@ -1,10 +1,12 @@
 use common::proto::kompress::connect_tables as api;
 
 mod capability;
+mod followed;
 mod review;
 mod setup;
 
 pub(crate) use capability::ConnectTablesCapability;
+pub(crate) use followed::{Followed, followed};
 pub(crate) use review::grpc::ReviewService;
 pub(crate) use review::{
     Created, Direction, Held, Known, LinkedRow, Measure, Number, OpenRows, Person, Refusals, create, held, labels,

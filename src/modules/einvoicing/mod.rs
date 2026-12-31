@@ -31,6 +31,7 @@ mod providers;
 mod received;
 mod received_files;
 mod received_list;
+mod record_documents;
 pub(crate) mod schema;
 mod sending;
 mod service;

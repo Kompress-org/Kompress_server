@@ -1,4 +1,4 @@
-use fluent_templates::{Loader, langid, static_loader};
+use fluent_templates::{LanguageIdentifier, Loader, langid, static_loader};
 use tonic::{Code, Status};
 
 static_loader! {
@@ -19,6 +19,12 @@ pub(crate) fn status(code: Code, key: &'static str) -> Status {
 
 pub(crate) fn text(key: &str) -> String {
     LOCALES.lookup(&langid!("en"), key)
+}
+
+/// For text that leaves the server finished, such as a printed document.
+/// Everything else is translated by the client from its key.
+pub(crate) fn text_in(language: &LanguageIdentifier, key: &str) -> String {
+    LOCALES.lookup(language, key)
 }
 
 pub fn text_args(key: &str, args: &[(&str, String)]) -> String {

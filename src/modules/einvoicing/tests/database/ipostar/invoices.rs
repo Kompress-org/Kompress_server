@@ -424,7 +424,7 @@ async fn review(db: &DatabaseContext, record_id: i64, validator: Validator) -> a
                 rbac::reload(db).await.unwrap();
             }
             crate::modules::einvoicing::outgoing::preview(db, rbac::SUPERADMIN, &api::PreviewOutgoingInvoiceRequest {
-                profile_name: PROFILE.into(), record_id, template: None,
+                profile_name: PROFILE.into(), record_id, ..Default::default()
             }).await
         }
     };
