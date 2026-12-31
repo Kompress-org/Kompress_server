@@ -2,9 +2,7 @@
 
 use super::*;
 use crate::modules::einvoicing::record_documents::standard;
-use api::{
-    DocumentLanguage as Language, StandardDocument as Document, invoice_document_request::Layout,
-};
+use api::{DocumentLanguage as Language, StandardDocument as Document};
 
 const DELIVERY: &str = "DODACI LIST {{einvoices.Number}}\n\n{{#items}}{{einvoice_lines.Item}} {{einvoice_lines.Quantity}}\n\n{{/items}}";
 
@@ -35,23 +33,18 @@ impl Case {
         record_id: i64,
         layout: Layout,
     ) -> Result<docs::DocumentPdf, Status> {
-        let request = api::InvoiceDocumentRequest {
-            profile_name: PROFILE.into(),
-            record_id,
-            layout: Some(layout),
-        };
         Ok(self
             .service
-            .render_invoice_document(self.asks(person, request))
+            .render_invoice_document(self.asks(person, document(record_id, Some(layout))))
             .await?
             .into_inner())
     }
 }
 
-fn standard_layout(document: Document) -> Layout {
+fn standard_layout(document: Document, language: Language) -> Layout {
     Layout::Standard(api::StandardLayout {
         document: document.into(),
-        language: Language::Slovak.into(),
+        language: language.into(),
     })
 }
 
@@ -129,7 +122,7 @@ async fn every_document_prints_the_current_draft_and_changes_nothing(pool: sqlx:
     let mut drafts = Vec::new();
     for document in DOCUMENTS {
         let pdf = case
-            .print(actor, order.invoice, standard_layout(document))
+            .print(actor, order.invoice, standard_layout(document, Language::Slovak))
             .await
             .unwrap();
         assert_eq!(pdf.pages, 1);
@@ -159,7 +152,7 @@ async fn every_document_prints_the_current_draft_and_changes_nothing(pool: sqlx:
     )
     .await;
     assert_ne!(
-        case.print(actor, order.invoice, standard_layout(Document::Invoice))
+        case.print(actor, order.invoice, standard_layout(Document::Invoice, Language::Slovak))
             .await
             .unwrap()
             .content,
@@ -194,11 +187,14 @@ async fn every_document_prints_the_current_draft_and_changes_nothing(pool: sqlx:
     case.print(
         actor,
         order.invoice,
-        standard_layout(Document::DeliveryNote),
+        standard_layout(Document::DeliveryNote, Language::Slovak),
     )
     .await
     .unwrap();
 
+    // Reading is enough to print, not to issue.
+    let reader = person(db, "citatel", &[("data:*", "read")]).await;
+    assert!(!case.documents(reader, YEAR, "orders", order.id).await.unwrap().may_issue);
     let stranger = person(db, "cudzi", &[]).await;
     assert_eq!(
         case.documents(stranger, YEAR, "orders", order.id)
@@ -208,7 +204,7 @@ async fn every_document_prints_the_current_draft_and_changes_nothing(pool: sqlx:
         Code::PermissionDenied
     );
     let refused = case
-        .print(stranger, order.invoice, standard_layout(Document::Invoice))
+        .print(stranger, order.invoice, standard_layout(Document::Invoice, Language::Slovak))
         .await
         .unwrap_err();
     assert_eq!(refused.code(), Code::PermissionDenied);
@@ -264,38 +260,35 @@ async fn the_standard_invoice_is_issued_exactly_as_reviewed(pool: sqlx::PgPool) 
             .is_empty()
     );
 
-    let request = api::PreviewOutgoingInvoiceRequest {
-        profile_name: PROFILE.into(),
-        record_id: order.invoice,
-        standard_language: Language::Slovak.into(),
-        ..Default::default()
-    };
-    let seen = case
-        .service
-        .preview_outgoing_invoice(case.asks(actor, request))
-        .await
-        .unwrap()
-        .into_inner();
+    let review = async |layout| case.service
+        .preview_outgoing_invoice(case.asks(actor, document(order.invoice, Some(layout)))).await;
+    let slovak = standard_layout(Document::Invoice, Language::Slovak);
+    let seen = review(slovak.clone()).await.unwrap().into_inner();
     assert!(
         seen.can_issue && seen.template.is_none() && seen.pdf_unavailable.is_empty(),
         "{seen:?}"
     );
     assert_eq!(
         seen.pdf,
-        case.print(actor, order.invoice, standard_layout(Document::Invoice))
+        case.print(actor, order.invoice, slovak.clone())
             .await
             .unwrap()
             .content
     );
+    // Only the invoice itself can be reviewed and archived as one.
+    for other in [Document::DeliveryNote, Document::Proforma] {
+        assert_eq!(review(standard_layout(other, Language::Slovak)).await.unwrap_err().code(), Code::InvalidArgument);
+    }
 
     // Another language is another PDF, so it needs its own review.
     let mut request = reviewed(order.invoice, &seen);
-    request.standard_language = Language::Hungarian.into();
+    let layout = |request: &mut api::IssueOutgoingInvoiceRequest, layout| request.document.as_mut().unwrap().layout = Some(layout);
+    layout(&mut request, standard_layout(Document::Invoice, Language::Hungarian));
     assert_eq!(
         case.issue(actor, &request).await.unwrap_err().code(),
         Code::Aborted
     );
-    request.standard_language = Language::Slovak.into();
+    layout(&mut request, slovak);
     let issued = case.issue(actor, &request).await.unwrap();
     assert_eq!(issued.pdf_sha256, sha256_hex(&seen.pdf));
     let files = case.files(actor, issued.id, None).await.unwrap();

@@ -9,7 +9,7 @@ use common::proto::kompress::document_data::document_data_service_server::Docume
 use crate::modules::einvoicing::grpc::EinvoicingService;
 use crate::modules::legal_archive::service as archive;
 use crate::table_definition as definitions;
-use api::einvoicing_server::Einvoicing;
+use api::{einvoicing_server::Einvoicing, invoice_document_request::Layout};
 use common::proto::kompress::{
     document_data as docs, table_definition as td, tables_data::GetTableDataRequest,
 };
@@ -303,12 +303,7 @@ impl Case {
         record_id: i64,
         template: Option<&api::InvoiceTemplate>,
     ) -> Result<api::OutgoingInvoicePreview, Status> {
-        let request = api::PreviewOutgoingInvoiceRequest {
-            profile_name: PROFILE.into(),
-            record_id,
-            template: template.cloned(),
-            ..Default::default()
-        };
+        let request = document(record_id, template.cloned().map(Layout::Template));
         Ok(self
             .service
             .preview_outgoing_invoice(self.asks(person, request))
@@ -510,14 +505,16 @@ async fn assert_layout_pdf(bytes: &[u8], expected: String, layout: common::text_
     assert_eq!(sha256_hex(bytes), sha256_hex(&pdf.content));
 }
 
+fn document(record_id: i64, layout: Option<Layout>) -> api::InvoiceDocumentRequest {
+    api::InvoiceDocumentRequest { profile_name: PROFILE.into(), record_id, layout }
+}
+
 fn reviewed(
     record_id: i64,
     preview: &api::OutgoingInvoicePreview,
 ) -> api::IssueOutgoingInvoiceRequest {
     api::IssueOutgoingInvoiceRequest {
-        profile_name: PROFILE.into(),
-        record_id,
-        template: preview.template.clone(),
+        document: Some(document(record_id, preview.template.clone().map(Layout::Template))),
         review_sha256: preview.review_sha256.clone(),
         ..Default::default()
     }
@@ -546,7 +543,6 @@ async fn preview_is_read_only_and_only_the_reviewed_invoice_can_be_issued(pool: 
     let version = attach(db, YEAR, "Faktúra", TEXT).await.unwrap();
     let order = case.order(YEAR, "F-1").await;
     let list = case.prepared(actor).await.unwrap();
-    assert!(list.may_issue);
     let [offered] = list.invoices.as_slice() else { panic!("{list:?}") };
     assert_eq!(offered.record_id, order.invoice);
     assert_eq!((offered.number.as_str(), offered.source_profile.as_str()), ("F-1", YEAR));
@@ -1023,7 +1019,7 @@ async fn a_replaced_template_invalidates_the_review_without_creating_a_draft(poo
     assert_ne!(seen.review_sha256, old.review_sha256);
     assert_eq!(seen.xml, old.xml);
     let mut swapped = reviewed(order.invoice, &old);
-    swapped.template = Some(corrected);
+    swapped.document.as_mut().unwrap().layout = Some(Layout::Template(corrected));
     assert_eq!(case.issue(actor, &swapped).await.unwrap_err().code(), Code::Aborted);
     assert_eq!(case.footprint().await, unchanged);
     case.issue(actor, &reviewed(order.invoice, &seen)).await.unwrap();
@@ -1386,7 +1382,7 @@ async fn text_and_typst_offer_the_same_invoice_and_archive_only_the_reviewed_pdf
     assert_ne!(seen.pdf, plain.pdf);
     assert_ne!(seen.review_sha256, plain.review_sha256);
     let mut swapped = reviewed(order.invoice, &plain);
-    swapped.template = Some(typst.clone());
+    swapped.document.as_mut().unwrap().layout = Some(Layout::Template(typst.clone()));
     swapped.confirm_missing_file = true;
     assert_eq!(case.issue(actor, &swapped).await.unwrap_err().code(), Code::Aborted);
     let issued = case.issue(actor, &reviewed(order.invoice, &seen)).await.unwrap();
@@ -1754,7 +1750,7 @@ async fn each_year_prints_its_own_invoices_and_rights_decide(pool: sqlx::PgPool)
     let seen = case.preview(actor, next.invoice, Some(&own)).await.unwrap();
     assert_text_pdf(&seen.pdf, expected("F-9")).await;
     let mut wrong_year = reviewed(next.invoice, &seen);
-    wrong_year.template = Some(foreign.clone());
+    wrong_year.document.as_mut().unwrap().layout = Some(Layout::Template(foreign.clone()));
     assert_eq!(key(&case.issue(actor, &wrong_year).await.unwrap_err()), "server-printed-template");
     let issued = case.issue(actor, &reviewed(next.invoice, &seen)).await.unwrap();
     assert_eq!(issued.invoice.as_ref().unwrap().source_profile, NEXT);
@@ -1769,7 +1765,7 @@ async fn each_year_prints_its_own_invoices_and_rights_decide(pool: sqlx::PgPool)
     let invoices = rbac::table_object(PROFILE, "einvoices");
     let reader = person(db, "citatel", &[("data:*", "read")]).await;
     let list = case.prepared(reader).await.unwrap();
-    assert!(!list.may_issue && list.invoices.len() == 1);
+    assert_eq!(list.invoices.len(), 1);
     let review = case.preview(reader, first.invoice, Some(&foreign)).await.unwrap();
     assert!(!review.can_issue);
     assert_text_pdf(&review.pdf, expected("F-1")).await;

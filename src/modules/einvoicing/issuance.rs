@@ -27,15 +27,15 @@ pub(super) struct Issue<'a> {
     pub snapshot: &'a Value,
 }
 
-impl Issue<'_> {
-    fn confirm(&self) -> Result<(), Status> {
+impl<'a> Issue<'a> {
+    /// The document as the person reviewed and approved it.
+    fn confirm(&self) -> Result<&'a api::InvoiceDocumentRequest, Status> {
         let request = self.request;
         let preview = self.preview;
-        if request.record_id != self.invoice.record_id || preview.review_sha256.is_empty()
-            || request.review_sha256 != preview.review_sha256
-        {
-            return Err(crate::i18n::status(Code::Aborted, "server-document-review-again"));
-        }
+        let document = request.document.as_ref()
+            .filter(|document| document.record_id == self.invoice.record_id && !preview.review_sha256.is_empty()
+                && request.review_sha256 == preview.review_sha256)
+            .ok_or_else(|| crate::i18n::status(Code::Aborted, "server-document-review-again"))?;
         let refuse = |key| crate::i18n::status(Code::FailedPrecondition, key);
         if !preview.can_issue {
             return Err(refuse("server-review-required"));
@@ -46,7 +46,7 @@ impl Issue<'_> {
         if (preview.pdf.is_empty() || preview.xml.is_empty()) && !request.confirm_missing_file {
             return Err(refuse("server-manual-missing"));
         }
-        Ok(())
+        Ok(document)
     }
 }
 
@@ -125,9 +125,8 @@ pub(super) async fn of(db: &mut PgConnection, schema: i64, table: i64, record: i
 pub(super) async fn store(
     tx: &mut Transaction<'_, Postgres>, schema: i64, table: i64, actor: Uuid, input: Issue<'_>,
 ) -> Result<api::IssuedInvoice, Status> {
-    input.confirm()?;
+    let profile = &input.confirm()?.profile_name;
     let Issue { invoice, preview, request, snapshot } = input;
-    let profile = &request.profile_name;
     if legal_archive::service::require_enabled(tx, profile).await? != schema {
         return Err(crate::error::internal("Invoice and archive profiles differ"));
     }

@@ -271,7 +271,7 @@ impl Einvoicing for EinvoicingService {
 
     async fn preview_outgoing_invoice(
         &self,
-        request: Request<PreviewOutgoingInvoiceRequest>,
+        request: Request<InvoiceDocumentRequest>,
     ) -> Result<Response<OutgoingInvoicePreview>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let preview = super::outgoing::preview(&self.db_pool, &role, request.get_ref()).await?;
@@ -334,7 +334,7 @@ impl Einvoicing for EinvoicingService {
         request: Request<InvoiceDocumentRequest>,
     ) -> Result<Response<DocumentPdf>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
-        Ok(Response::new(record_documents::render(&self.db_pool, &role, request.get_ref()).await?))
+        Ok(Response::new(super::outgoing::print(&self.db_pool, &role, request.get_ref()).await?))
     }
 
     async fn create_invoice_draft(

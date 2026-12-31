@@ -39,12 +39,10 @@ pub(super) async fn page(db: &DatabaseContext, role: &str, request: &api::ListPr
         .fetch_all(&mut *tx).await.map_err(crate::error::database)?;
     let next_before_id = if ids.len() > PAGE { ids.truncate(PAGE); ids[PAGE - 1] } else { 0 };
     let invoices = offered(&mut tx, role, schema, &channel, &ids).await?;
-    let may_act = printed::may_act(&mut tx, role, schema, &channel).await?;
     tx.rollback().await.map_err(crate::error::internal)?;
     Ok(api::ListPreparedInvoicesResponse {
         invoices: invoices.into_values().rev().map(|header| header.invoice).collect(),
         next_before_id,
-        may_issue: may_act,
     })
 }
 

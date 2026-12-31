@@ -192,10 +192,12 @@ The SAPI-SK test service fills public demo credentials. Use only sample data.
 ## Outgoing API
 
 - `ListPreparedInvoices` lists unissued records.
-  `PreviewOutgoingInvoice` returns the XML, PDF rendering inputs, local
-  findings and a review hash. The desktop renders the PDF locally.
-- `IssueOutgoingInvoice` checks the hash again and takes the exact reviewed
-  PDF bytes. The authenticated request may include a PDF up to 32 MiB.
+  `ListRecordInvoices` lists the ones that follow a record such as an order.
+- `RenderInvoiceDocument` prints one document of an invoice and stores nothing.
+  `PreviewOutgoingInvoice` takes the same request and returns the XML, the PDF,
+  local findings and a review hash.
+- `IssueOutgoingInvoice` repeats the reviewed request, checks the hash again
+  and archives the exact reviewed files.
   `confirm_missing_file` and `accept_validation_errors` are independent.
 - `ListIssuedInvoices` and `GetIssuedInvoice` use the invoice and source
   table permissions. A separate Legal Archive grant is unnecessary.
