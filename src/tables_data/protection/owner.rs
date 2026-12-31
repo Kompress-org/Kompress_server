@@ -189,7 +189,7 @@ pub(in crate::tables_data) async fn guard_removal(
             _ => false,
         };
         if issued {
-            return Err(row_locks::sealed(&lock.reason));
+            return Err(crate::i18n::status(Code::FailedPrecondition, "server-protection-keep"));
         }
     }
     Ok(())

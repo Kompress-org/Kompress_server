@@ -3747,4 +3747,5 @@ server-version-disabled = Tlačítko verze je vypnuté. Zapněte je v interakcí
 
 server-protection-stale = Tento kód už neodpovídá záznamu. Zkontrolujte ho znovu.
 server-protection-refused = Záznam je chráněný. Tuto změnu nelze provést.
+server-protection-keep = Z tohoto záznamu byl vystaven doklad. Záznam už nikdy nelze odstranit ani vyřadit.
 server-protection-busy = Záznam upravuje { $name } do { $until }.

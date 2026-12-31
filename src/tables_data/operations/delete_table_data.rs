@@ -161,6 +161,8 @@ async fn delete_table_data_attempt_with_transaction(
             ],
         ));
     }
+    // Unlocking the record would not help, so this comes before its locks.
+    protection::guard_removal(tx, resolved.schema_id, resolved.table_definition_id, request.record_id).await?;
     crate::tables_data::row_locks::guard_row_mutation(
         &mut tx,
         resolved.schema_id,
@@ -173,7 +175,6 @@ async fn delete_table_data_attempt_with_transaction(
     let audit = protection::Save::begin(
         tx, &resolved, actor_id, Some(request.record_id), None, &mut Default::default(),
     ).await?;
-    protection::guard_removal(tx, resolved.schema_id, resolved.table_definition_id, request.record_id).await?;
     let lifecycle = crate::table_definition::lifecycle_policy::load_table_lifecycle_policy(
         &mut **tx,
         resolved.table_definition_id,

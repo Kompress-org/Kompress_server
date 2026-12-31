@@ -447,21 +447,28 @@ async fn discarded_reviews_cannot_issue_another_invoice(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn an_unlocked_invoiced_order_cannot_be_retired_or_deleted(pool: sqlx::PgPool) {
+async fn an_invoiced_order_cannot_be_retired_or_deleted_locked_or_not(pool: sqlx::PgPool) {
     let case = Case::new(&pool).await;
     let order = case.issued_order("F-RETIRED").await;
-    case.unlock("orders", order.id).await;
     let revision = case.revision("orders", order.id).await;
-    assert!(case.tables().delete_table_data(case.asks(case.actor, wire::DeleteTableDataRequest {
-        profile_name: YEAR.into(), table_name: "orders".into(), record_id: order.id, expected_revision: revision,
-    })).await.is_err());
-    let error = case.tables().retire_row(case.asks(case.actor, wire::RowLifecycleActionRequest {
-        profile_name: YEAR.into(), table_name: "orders".into(), id: order.id,
-        expected_revision: revision, reason: "Archive".into(), ..Default::default()
-    })).await.unwrap_err();
-    assert_eq!(error.code(), Code::FailedPrecondition);
-    assert_eq!(error.message(), crate::i18n::text("server-record-closed"));
-    assert!(common::grpc_error::protected_record(&error).is_none());
+    for unlocked in [false, true] {
+        if unlocked {
+            case.unlock("orders", order.id).await;
+        }
+        let deleted = case.tables().delete_table_data(case.asks(case.actor, wire::DeleteTableDataRequest {
+            profile_name: YEAR.into(), table_name: "orders".into(), record_id: order.id, expected_revision: revision,
+        })).await.unwrap_err();
+        let retired = case.tables().retire_row(case.asks(case.actor, wire::RowLifecycleActionRequest {
+            profile_name: YEAR.into(), table_name: "orders".into(), id: order.id,
+            expected_revision: revision, reason: "Archive".into(), ..Default::default()
+        })).await.unwrap_err();
+        // No code would help, so nothing offers one.
+        for refusal in [deleted, retired] {
+            assert_eq!(refusal.code(), Code::FailedPrecondition);
+            assert_eq!(key(&refusal), "server-protection-keep");
+            assert!(common::grpc_error::protected_record(&refusal).is_none());
+        }
+    }
     assert_eq!(case.revision("orders", order.id).await, revision);
 }
 
