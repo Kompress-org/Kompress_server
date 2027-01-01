@@ -318,34 +318,28 @@ async fn erp_saves_survive_invalid_inventory_and_refresh_retains_warnings(pool: 
     )
     .await
     .unwrap();
-    assert!(
-        update(
-            &pool,
-            actor.actor_id,
-            "receipts_headers",
-            document,
-            HashMap::from([("posted".into(), flag(true))])
-        )
-        .await
-        .unwrap()
-        .success
-    );
+    update(
+        &pool,
+        actor.actor_id,
+        "receipts_headers",
+        document,
+        HashMap::from([("posted".into(), flag(true))])
+    )
+    .await
+    .unwrap();
     assert_eq!(count_events(&pool).await, 0);
     let failed = super::api::refresh(&pool, &actor).await.unwrap();
     assert_ne!(failed.refresh_state, wire::RefreshState::Current as i32);
     assert!(!failed.warnings.is_empty());
-    assert!(
-        update(
-            &pool,
-            actor.actor_id,
-            "receipts",
-            source,
-            HashMap::from([("note".into(), text("ERP remains editable"))])
-        )
-        .await
-        .unwrap()
-        .success
-    );
+    update(
+        &pool,
+        actor.actor_id,
+        "receipts",
+        source,
+        HashMap::from([("note".into(), text("ERP remains editable"))])
+    )
+    .await
+    .unwrap();
     assert!(
         !super::api::workspace(&pool, &actor)
             .await
@@ -391,21 +385,18 @@ async fn erp_saves_survive_invalid_inventory_and_refresh_retains_warnings(pool: 
         .id,
         quantity.id
     );
-    assert!(
-        update(
-            &pool,
-            actor.actor_id,
-            "receipts",
-            source,
-            HashMap::from([
-                ("quantity".into(), decimal("10")),
-                ("accepted_cost".into(), money("50"))
-            ])
-        )
-        .await
-        .unwrap()
-        .success
-    );
+    update(
+        &pool,
+        actor.actor_id,
+        "receipts",
+        source,
+        HashMap::from([
+            ("quantity".into(), decimal("10")),
+            ("accepted_cost".into(), money("50"))
+        ])
+    )
+    .await
+    .unwrap();
     let failed = super::api::refresh(&pool, &actor).await.unwrap();
     assert_eq!(failed.refresh_state, wire::RefreshState::Stale as i32);
     assert!(!failed.warnings.is_empty());
@@ -492,7 +483,6 @@ async fn erp_saves_do_not_read_inventory_storage(pool: PgPool) {
     )
     .await
     .unwrap();
-    assert!(saved.success);
     let updated = update(
         &pool,
         actor.actor_id,
@@ -502,7 +492,6 @@ async fn erp_saves_do_not_read_inventory_storage(pool: PgPool) {
     )
     .await
     .unwrap();
-    assert!(updated.success);
     let (sender, _receiver) = tokio::sync::mpsc::channel(8);
     assert!(
         crate::tables_data::delete_table_data(
@@ -518,7 +507,7 @@ async fn erp_saves_do_not_read_inventory_storage(pool: PgPool) {
         )
         .await
         .unwrap()
-        .success
+        .deleted
     );
     let revision: i64 = sqlx::query_scalar("SELECT import_revision FROM active_table_definitions WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND table_name = 'items'")
         .bind(actor.profile_name).fetch_one(&pool).await.unwrap();
@@ -550,7 +539,6 @@ async fn erp_saves_do_not_read_inventory_storage(pool: PgPool) {
     )
     .await
     .unwrap();
-    assert!(imported.success);
     assert_eq!(imported.inserted_rows, 1);
     sqlx::query(
         "DELETE FROM profile_modules WHERE scope_name = $1 AND module_id = 'inventory_valuation'",
@@ -559,20 +547,17 @@ async fn erp_saves_do_not_read_inventory_storage(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    assert!(
-        save(
-            &pool,
-            actor.actor_id,
-            data::PostTableDataRequest {
-                profile_name: actor.profile_name.into(),
-                table_name: "items".into(),
-                data: common::cell_input::value_writes([("Label".into(), text("Inventory disabled"))]),
-            }
-        )
-        .await
-        .unwrap()
-        .success
-    );
+    save(
+        &pool,
+        actor.actor_id,
+        data::PostTableDataRequest {
+            profile_name: actor.profile_name.into(),
+            table_name: "items".into(),
+            data: common::cell_input::value_writes([("Label".into(), text("Inventory disabled"))]),
+        }
+    )
+    .await
+    .unwrap();
 }
 
 fn column(name: &str, kind: &str) -> td::ColumnDefinition {

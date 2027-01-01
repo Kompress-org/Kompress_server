@@ -640,7 +640,6 @@ async fn test_update_ultra_high_precision_decimals(
             .await
             .unwrap();
         revision = response.row_revision;
-        assert!(response.success);
         let field_column =
             db_column_for(&context.pool, &context.profile_name, &context.table_name, field).await;
 

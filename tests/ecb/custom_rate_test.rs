@@ -992,7 +992,7 @@ async fn delete_custom_rate(
     )
     .await
     .unwrap();
-    assert!(response.success);
+    assert!(response.deleted);
 }
 
 /// One succeeded ECB batch covering `rate_date`, so the official path has something to

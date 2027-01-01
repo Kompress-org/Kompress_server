@@ -314,7 +314,7 @@ impl BackupService for BackupServiceImpl {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let can_manage_backup = role == rbac::SUPERADMIN;
         let config = self.state.config.lock().await.clone();
-        let (success, output) = if config.settings.enabled {
+        let (backup_healthy, output) = if config.settings.enabled {
             let mut args = config.base_args();
             args.push("info".to_string());
             match run_pgbackrest(&config.binary, args, &self.state.database.password).await {
@@ -369,7 +369,7 @@ impl BackupService for BackupServiceImpl {
         Ok(Response::new(BackupInfoResponse {
             pgbackrest_enabled: config.settings.enabled,
             pgbackrest_settings: can_manage_backup.then(|| config.settings.response()),
-            success,
+            backup_healthy,
             output: if can_manage_backup {
                 output
             } else {

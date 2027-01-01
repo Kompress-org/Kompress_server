@@ -387,7 +387,7 @@ async fn enabling_inventory_does_not_require_settings_for_unrelated_document_wri
     )
     .await
     .unwrap();
-    let saved = save(
+    save(
         &pool,
         actor,
         data::PostTableDataRequest {
@@ -403,5 +403,4 @@ async fn enabling_inventory_does_not_require_settings_for_unrelated_document_wri
     )
     .await
     .unwrap();
-    assert!(saved.success);
 }

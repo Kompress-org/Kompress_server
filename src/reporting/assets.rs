@@ -1,5 +1,5 @@
 use super::{ReportingServiceImpl, authorization::Actor, parameters, store};
-use common::proto::kompress::analytics::*;
+use common::proto::kompress::{analytics::*, common::Empty};
 use common::reporting::{self, enum_value};
 use sqlx::types::Json;
 use tonic::Status;
@@ -434,7 +434,7 @@ impl ReportingServiceImpl {
         &self,
         actor: &Actor,
         request: DeleteReportAssetRequest,
-    ) -> Result<ReportMutationResult, Status> {
+    ) -> Result<Empty, Status> {
         let reference = request.asset.ok_or_else(|| {
             crate::i18n::status(tonic::Code::InvalidArgument, "server-7ea4f22928f8")
         })?;
@@ -450,7 +450,7 @@ impl ReportingServiceImpl {
         if deleted.rows_affected() != 1 {
             return Err(store::conflict());
         }
-        Ok(ReportMutationResult { success: true })
+        Ok(Empty {})
     }
 
     pub(super) async fn set_archived(

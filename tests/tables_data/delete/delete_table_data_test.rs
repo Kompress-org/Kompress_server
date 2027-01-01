@@ -348,7 +348,7 @@ async fn test_delete_table_data_success(
         expected_revision: 1,
     };
     let response = delete_table_data(&pool, request).await.unwrap();
-    assert!(response.success);
+    assert!(response.deleted);
 
     let query = format!(
         "SELECT deleted FROM \"{}\".\"{}\" WHERE id = $1",

@@ -204,13 +204,12 @@ async fn test_fk_column_name_uniqueness_collision(#[future] pool: DatabaseContex
         row_display_columns: Vec::new(),
     };
 
-    let result = post_table_definition(&pool, request).await;
+    post_table_definition(&pool, request).await.unwrap();
 
-    assert!(result.is_ok());
-    let response = result.unwrap();
-
-    assert!(response.sql.contains("CONSTRAINT \"fk_1\" FOREIGN KEY (\"1\") REFERENCES"));
-    assert!(response.sql.contains("CONSTRAINT \"fk_2\" FOREIGN KEY (\"2\") REFERENCES"));
+    let profile_name = test_profile_name(&pool).await;
+    let keys = foreign_keys(&pool, &profile_name, "orders_test").await;
+    assert!(keys.contains(&foreign_key("1", &profile_name, "customers_146053")), "{keys:?}");
+    assert!(keys.contains(&foreign_key("2", &profile_name, "suppliers_146053")), "{keys:?}");
 }
 
 #[rstest]
@@ -533,8 +532,7 @@ async fn test_whitespace_in_table_identifiers_rejected_and_column_alias_allowed(
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
-    let result = post_table_definition(&pool, request).await;
-    assert!(result.unwrap().success);
+    post_table_definition(&pool, request).await.unwrap();
 }
 
 #[rstest]

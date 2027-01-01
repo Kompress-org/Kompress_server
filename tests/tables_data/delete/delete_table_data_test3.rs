@@ -161,7 +161,7 @@ async fn test_delete_only_affects_target_record(
         expected_revision: 1,
     };
     let response = delete_table_data(&pool, request).await.unwrap();
-    assert!(response.success);
+    assert!(response.deleted);
     
     // Assert: Verify only the target record is deleted
     for &id in &record_ids {
@@ -225,7 +225,7 @@ async fn test_delete_preserves_all_other_fields(
         expected_revision: 1,
     };
     let delete_res = delete_table_data(&context.pool, delete_req).await.unwrap();
-    assert!(delete_res.success);
+    assert!(delete_res.deleted);
     
     // Assert: Verify only 'deleted' field changed
     let after_query = format!(
@@ -288,7 +288,7 @@ async fn test_delete_count_verification(
         expected_revision: 1,
     };
     let response = delete_table_data(&pool, request).await.unwrap();
-    assert!(response.success);
+    assert!(response.deleted);
     
     // Assert: Verify counts after deletion
     let final_count_row = sqlx::query(sqlx::AssertSqlSafe(count_query.as_str())).fetch_one(&pool).await.unwrap();
@@ -339,7 +339,6 @@ async fn test_delete_then_post_same_data(
     let second_res = post_table_data(&context.pool, second_req, &context.indexer_tx).await.unwrap();
     
     // Assert: Should succeed with a new ID
-    assert!(second_res.success);
     assert_ne!(first_id, second_res.inserted_id, "New record should have different ID");
     let name_column =
         db_column_for(&context.pool, &context.profile_name, &context.category_table, "name").await;
@@ -384,7 +383,7 @@ async fn test_multiple_deletes_then_recreate_pattern(
             expected_revision: 1,
         };
         let delete_res = delete_table_data(&context.pool, delete_req).await.unwrap();
-        assert!(delete_res.success);
+        assert!(delete_res.deleted);
     }
     
     // Verify all records are marked as deleted
@@ -445,7 +444,7 @@ async fn test_delete_performance_with_many_records(
     let elapsed = start_time.elapsed();
     
     // Assert: Operation should succeed and be reasonably fast
-    assert!(delete_res.success);
+    assert!(delete_res.deleted);
     assert!(elapsed.as_millis() < 1000, "Delete should complete within 1 second even with {} records", record_count);
 }
 
@@ -482,7 +481,7 @@ async fn test_rapid_sequential_deletes(
             expected_revision: 1,
         };
         let delete_res = delete_table_data(&context.pool, delete_req).await.unwrap();
-        assert!(delete_res.success, "Delete of record {} should succeed", record_id);
+        assert!(delete_res.deleted, "Delete of record {} should succeed", record_id);
     }
     let elapsed = start_time.elapsed();
     
@@ -587,7 +586,7 @@ async fn test_delete_maintains_foreign_key_constraints(
         expected_revision: category_res.row_revision,
     };
     let delete_res = delete_table_data(&context.pool, delete_req).await.unwrap();
-    assert!(delete_res.success);
+    assert!(delete_res.deleted);
     
     // The product should still exist and reference the soft-deleted category
     let category_column = db_column_for(

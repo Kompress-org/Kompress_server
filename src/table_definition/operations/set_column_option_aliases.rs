@@ -272,14 +272,6 @@ pub(crate) async fn execute_set_column_option_aliases(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to update table revision: {error}")))?;
     Ok(SetColumnOptionAliasesResponse {
-        success: true,
-        message: crate::i18n::text_args(
-            "server-final-f1feb5c48516",
-            &[
-                ("v0", format!("{}", profile_name)),
-                ("v1", format!("{}", table_name)),
-            ],
-        ),
         column_id: request.column_id,
         aliases: crate::catalog::shared::option_aliases::public_aliases(
             &vocabulary.values,

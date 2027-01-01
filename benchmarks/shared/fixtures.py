@@ -86,7 +86,7 @@ class Fixture:
         for account in dict.fromkeys(line["account"] for line in journal_lines()):
             response = self.rpc("tables_data.TablesData", "PostTableData", {
                 "profileName": "bench", "tableName": "chart", "data": {"account": account}}, "data")
-            if not response.get("success") or int(response.get("insertedId", 0)) <= 0:
+            if int(response.get("insertedId", 0)) <= 0:
                 raise RuntimeError(f"Failed to create benchmark account {account}")
         journal = self.rpc("accounting.Accounting", "PostJournal", {
             "profileName": "bench", "currency": "EUR", "journalName": "BENCH",
@@ -125,7 +125,7 @@ class Fixture:
                     if int(staged.get("stagedRows", 0)) != count or int(staged.get("totalStagedRows", 0)) != count:
                         raise RuntimeError(f"Incomplete staging for {table}")
                     committed = self.rpc("tables_data.TablesData", "CommitTableDataImport", request, "data")
-                    if not committed.get("success") or int(committed.get("insertedRows", 0)) != count:
+                    if int(committed.get("insertedRows", 0)) != count:
                         raise RuntimeError(f"Incomplete import for {table}")
                 except Exception:
                     self.rpc("tables_data.TablesData", "AbortTableDataImport", request, "data")

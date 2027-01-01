@@ -88,7 +88,7 @@ async fn apply_invoice_template_table_attempt(
         super::tables::reindex_configuration(&mut tx, &profile_name).await?;
         write_transaction::commit_schema(tx, None, schema_change).await?;
         return Ok(CreateInvoiceTemplateTableResponse {
-            success: true, tables: Vec::new(), template_version_id: template.version_id,
+            tables: Vec::new(), template_version_id: template.version_id,
         });
     }
     let contract = template.format.fields(&template.source_code)?;
@@ -107,7 +107,6 @@ async fn apply_invoice_template_table_attempt(
         }
         write_transaction::commit_schema(tx, None, schema_change).await?;
         return Ok(CreateInvoiceTemplateTableResponse {
-            success: true,
             tables: Vec::new(),
             template_version_id: template.version_id,
         });
@@ -146,19 +145,15 @@ async fn apply_invoice_template_table_attempt(
             .as_ref()
             .and_then(|_| table_names_by_scope.get(&parent_collection_path))
             .cloned();
-        let result = match execute_table_definition(&mut tx, definition).await {
-            Ok(result) => result,
-            Err(error) => {
-                let _ = tx.rollback().await;
-                return Err(error);
-            }
-        };
+        if let Err(error) = execute_table_definition(&mut tx, definition).await {
+            let _ = tx.rollback().await;
+            return Err(error);
+        }
         table_names_by_scope.insert(collection_path.clone(), table_name.clone());
         tables.push(GeneratedInvoiceTemplateTable {
             table_name,
             collection_path: collection_path.unwrap_or_default(),
             parent_table_name: parent_table_name.unwrap_or_default(),
-            sql: result.sql,
         });
     }
     if !approved.owners.is_empty() {
@@ -186,7 +181,6 @@ async fn apply_invoice_template_table_attempt(
 
     write_transaction::commit_schema(tx, None, schema_change).await?;
     Ok(CreateInvoiceTemplateTableResponse {
-        success: true,
         tables,
         template_version_id: template.version_id,
     })

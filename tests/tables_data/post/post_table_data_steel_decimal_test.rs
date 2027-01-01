@@ -155,8 +155,7 @@ async fn setup_test_schema(pool: &DatabaseContext, profile_name: &str, table_nam
         row_display_columns: Vec::new(),
     };
 
-    let response = post_table_definition(pool, request).await.unwrap();
-    assert!(response.success);
+    post_table_definition(pool, request).await.unwrap();
 
     // Get table definition ID
     let schema_row = sqlx::query!("SELECT id FROM schemas WHERE name = $1", profile_name)
@@ -240,7 +239,6 @@ async fn test_basic_arithmetic_validation_success(pool: sqlx::PgPool) {
     let response = post_table_data(&pool, data_request, &indexer_tx)
         .await
         .unwrap();
-    assert!(response.success);
     assert!(response.inserted_id > 0);
 }
 
@@ -362,10 +360,9 @@ async fn test_division_with_precision(pool: sqlx::PgPool) {
         data: value_writes(data),
     };
 
-    let response = post_table_data(&pool, data_request, &indexer_tx)
+    post_table_data(&pool, data_request, &indexer_tx)
         .await
         .unwrap();
-    assert!(response.success);
 }
 
 #[sqlx::test]
@@ -413,10 +410,9 @@ async fn test_complex_formula_validation(pool: sqlx::PgPool) {
         data: value_writes(data),
     };
 
-    let response = post_table_data(&pool, data_request, &indexer_tx)
+    post_table_data(&pool, data_request, &indexer_tx)
         .await
         .unwrap();
-    assert!(response.success);
 }
 
 #[sqlx::test]
@@ -464,10 +460,9 @@ async fn test_steel_decimal_function_calls_directly(pool: sqlx::PgPool) {
         data: value_writes(data),
     };
 
-    let response = post_table_data(&pool, data_request, &indexer_tx)
+    post_table_data(&pool, data_request, &indexer_tx)
         .await
         .unwrap();
-    assert!(response.success);
 }
 
 #[sqlx::test]
@@ -564,8 +559,7 @@ async fn test_advanced_math_functions(pool: sqlx::PgPool) {
         row_display_columns: Vec::new(),
     };
 
-    let response = post_table_definition(&pool, request).await.unwrap();
-    assert!(response.success);
+    post_table_definition(&pool, request).await.unwrap();
 
     let schema_row = sqlx::query!(
         "SELECT id FROM schemas WHERE name = $1",
@@ -637,10 +631,9 @@ async fn test_advanced_math_functions(pool: sqlx::PgPool) {
         data: value_writes(data),
     };
 
-    let response = post_table_data(&pool, data_request, &indexer_tx)
+    post_table_data(&pool, data_request, &indexer_tx)
         .await
         .unwrap();
-    assert!(response.success);
 }
 
 #[sqlx::test]
@@ -752,8 +745,7 @@ async fn test_financial_calculations(pool: sqlx::PgPool) {
         row_display_columns: Vec::new(),
     };
 
-    let response = post_table_definition(&pool, request).await.unwrap();
-    assert!(response.success);
+    post_table_definition(&pool, request).await.unwrap();
 
     let schema_row = sqlx::query!("SELECT id FROM schemas WHERE name = $1", "test_financial")
         .fetch_one(&pool)
@@ -837,10 +829,9 @@ async fn test_financial_calculations(pool: sqlx::PgPool) {
         data: value_writes(data),
     };
 
-    let response = post_table_data(&pool, data_request, &indexer_tx)
+    post_table_data(&pool, data_request, &indexer_tx)
         .await
         .unwrap();
-    assert!(response.success);
 }
 
 #[sqlx::test]
@@ -877,10 +868,9 @@ async fn test_precision_handling(pool: sqlx::PgPool) {
         data: value_writes(data),
     };
 
-    let response = post_table_data(&pool, data_request, &indexer_tx)
+    post_table_data(&pool, data_request, &indexer_tx)
         .await
         .unwrap();
-    assert!(response.success);
 }
 
 #[sqlx::test]
@@ -944,10 +934,9 @@ async fn test_multiple_script_validations(pool: sqlx::PgPool) {
         data: value_writes(data),
     };
 
-    let response = post_table_data(&pool, data_request, &indexer_tx)
+    post_table_data(&pool, data_request, &indexer_tx)
         .await
         .unwrap();
-    assert!(response.success);
 }
 
 #[sqlx::test]

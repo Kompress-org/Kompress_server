@@ -1,5 +1,8 @@
 use super::ReportingServiceImpl;
-use common::proto::kompress::analytics::{reporting_service_server::ReportingService, *};
+use common::proto::kompress::{
+    analytics::{reporting_service_server::ReportingService, *},
+    common::Empty,
+};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
 
@@ -88,7 +91,7 @@ impl ReportingService for ReportingServiceImpl {
     async fn delete_asset(
         &self,
         request: Request<DeleteReportAssetRequest>,
-    ) -> Result<Response<ReportMutationResult>, Status> {
+    ) -> Result<Response<Empty>, Status> {
         let actor = self.actor(&request).await?;
         ReportingServiceImpl::delete_asset(self, &actor, request.into_inner())
             .await
@@ -141,7 +144,7 @@ impl ReportingService for ReportingServiceImpl {
     async fn delete_personal_view(
         &self,
         request: Request<DeleteReportPersonalViewRequest>,
-    ) -> Result<Response<ReportMutationResult>, Status> {
+    ) -> Result<Response<Empty>, Status> {
         let actor = self.actor(&request).await?;
         ReportingServiceImpl::delete_personal_view(self, &actor, request.into_inner())
             .await

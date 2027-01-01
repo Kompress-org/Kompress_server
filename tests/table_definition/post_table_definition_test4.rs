@@ -42,24 +42,12 @@ async fn test_fail_on_fk_base_name_collision(#[future] pool: DatabaseContext) {
         ..Default::default()
     };
 
-    let result = post_table_definition(&pool, linking_req).await;
-
-    let response = result.unwrap();
-    assert!(response.success);
-
-    assert!(response.sql.contains("CONSTRAINT \"fk_1\" FOREIGN KEY (\"1\") REFERENCES"));
-    assert!(response.sql.contains("CONSTRAINT \"fk_2\" FOREIGN KEY (\"2\") REFERENCES"));
+    post_table_definition(&pool, linking_req).await.unwrap();
 
     let profile_name = test_profile_name(&pool).await;
-    assert!(response.sql.contains(&format!(
-        "REFERENCES \"{}\".\"team1_users\"(id)",
-        profile_name
-    )));
-    assert!(response.sql.contains(&format!(
-        "REFERENCES \"{}\".\"team2_users\"(id)",
-        profile_name
-    )));
-
+    let keys = foreign_keys(&pool, &profile_name, "tasks").await;
+    assert!(keys.contains(&foreign_key("1", &profile_name, "team1_users")), "{keys:?}");
+    assert!(keys.contains(&foreign_key("2", &profile_name, "team2_users")), "{keys:?}");
 }
 
 #[rstest]
@@ -88,7 +76,7 @@ async fn test_sql_reserved_keywords_as_identifiers_are_allowed(#[future] pool: D
             ..Default::default()
         };
 
-        let response = post_table_definition(&pool, request)
+        post_table_definition(&pool, request)
             .await
             .unwrap_or_else(|e| {
                 panic!(
@@ -96,9 +84,6 @@ async fn test_sql_reserved_keywords_as_identifiers_are_allowed(#[future] pool: D
                     keyword, e
                 )
             });
-
-        assert!(response.success);
-        assert!(response.sql.contains("\"1\" TEXT"));
 
         assert_table_structure_is_correct(&pool, &test_profile_name(&pool).await, &table_name, &[(keyword, "text")]).await;
     }

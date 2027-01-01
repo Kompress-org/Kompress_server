@@ -191,7 +191,6 @@ pub(crate) async fn execute_set_column_required(
     .await?;
 
     Ok(SetColumnRequiredResponse {
-        success: true,
         column_id: request.column_id,
         required: request.required,
         table_revision,

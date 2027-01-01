@@ -527,8 +527,6 @@ async fn prepare_post(
             // Returning drops an owned transaction (which SQLx rolls back). This path is never
             // used by an import transaction because staged rows do not carry idempotency keys.
             return Ok(PostStage::Early(PostTableDataResponse {
-                success: true,
-                message: crate::i18n::text("server-final-8cc6a63a691d").into(),
                 inserted_id,
                 row_revision,
                 module_records: Vec::new(),
@@ -577,7 +575,7 @@ async fn prepare_post(
     if let Some((changes, index)) = import_changes {
         changes.push(tx, stored, index, import_assertions.unwrap()).await?;
         changes.schema = Some(table_def);
-        return Ok(PostStage::Early(PostTableDataResponse { success: true, inserted_id, ..Default::default() }));
+        return Ok(PostStage::Early(PostTableDataResponse { inserted_id, ..Default::default() }));
     }
     let quantity_reconciliation_started = Instant::now();
     let mut results = super::live_results::Results::default();
@@ -769,8 +767,6 @@ async fn post_table_data_attempt(
     }
 
     let mut response = PostTableDataResponse {
-        success: true,
-        message: crate::i18n::text("server-final-8cc6a63a691d").into(),
         inserted_id: committed.id,
         row_revision,
         module_records: Vec::new(),

@@ -127,14 +127,9 @@ async fn copy_profile_attempt(
         Ok(stats) => {
             write_transaction::commit_schema(tx, None, setup.finish().await?).await?;
             Ok(CopyProfileResponse {
-                success: true,
-                message: success_message(
-                    &source_profile_name,
-                    &target_profile_name,
-                    &stats.warnings,
-                ),
                 tables_copied: stats.tables_copied,
                 scripts_copied: stats.scripts_copied,
+                warnings: stats.warnings,
             })
         }
         Err(e) => {
@@ -454,27 +449,6 @@ async fn execute_copy_profile(
         scripts_copied,
         warnings,
     })
-}
-
-fn success_message(
-    source_profile_name: &str,
-    target_profile_name: &str,
-    warnings: &[String],
-) -> String {
-    let mut message = crate::i18n::text_args(
-        "server-copy-success",
-        &[
-            ("source", source_profile_name.to_string()),
-            ("target", target_profile_name.to_string()),
-        ],
-    );
-
-    if !warnings.is_empty() {
-        message.push_str(". Warnings: ");
-        message.push_str(&warnings.join("; "));
-    }
-
-    message
 }
 
 /// Validates the optional table subset requested by the caller.

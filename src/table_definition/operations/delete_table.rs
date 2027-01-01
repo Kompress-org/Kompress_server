@@ -154,13 +154,7 @@ pub async fn delete_table(
         .await
         .map_err(|e| crate::error::internal(format!("Transaction commit failed: {}", e)))?;
 
-    Ok(DeleteTableResponse {
-        success: true,
-        message: crate::i18n::text_args(
-            "server-final-f705641f5a88",
-            &[("v0", format!("{}", table_name))],
-        ),
-    })
+    Ok(DeleteTableResponse {})
 }
 
 /// Run the same module guards and remove owned rules only after reviewing all blockers.

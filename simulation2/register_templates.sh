@@ -103,7 +103,7 @@ jq -cn \
   }' \
   | grpcurl -plaintext -H "authorization: $ADMIN_BEARER" -d @ \
       "$SERVER" kompress.table_definition.TableDefinition/ApplyInvoiceTemplateTable \
-  | jq -e '.success == true' >/dev/null
+  | jq -e '.templateVersionId' >/dev/null
 
 printf 'Registered and enabled Typst invoice template version %s for %s.\n' \
   "$template_version_id" "$PROFILE"

@@ -284,10 +284,10 @@ impl<'a> RowBatch<'a> {
             purpose,
         )
         .await?;
-        if result.success {
+        if result.deleted {
             self.written.push(command);
         }
-        Ok(result.success)
+        Ok(result.deleted)
     }
 
     /// A savepoint leaves its durable index jobs for the outer write's wake-up.

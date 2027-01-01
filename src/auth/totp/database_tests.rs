@@ -3,8 +3,9 @@ use crate::{
     auth::{jwt, middleware::authenticate_for_setup as authenticate},
     connection_management::sessions,
 };
-use common::proto::kompress::auth::{
-    second_factor_proof::Value, two_factor_auth_server::TwoFactorAuth, *,
+use common::proto::kompress::{
+    auth::{second_factor_proof::Value, two_factor_auth_server::TwoFactorAuth, *},
+    common::Empty,
 };
 use jiff_sqlx::ToSqlx;
 use sqlx::{
@@ -256,7 +257,7 @@ async fn passwordless_superadmin_can_operate_save_lax_rules_and_tighten_them() {
         .execute(&service.pool)
         .await
         .unwrap();
-    let mut normal = request(&service.pool, &token, TwoFactorEmpty {}).await;
+    let mut normal = request(&service.pool, &token, Empty {}).await;
     crate::auth::middleware::authenticate(&service.pool, &mut normal)
         .await
         .unwrap();
@@ -321,7 +322,7 @@ async fn passwordless_superadmin_can_operate_save_lax_rules_and_tighten_them() {
         tonic::Code::FailedPrecondition
     );
     let unchanged = service
-        .get_security_settings(request(&service.pool, &token, TwoFactorEmpty {}).await)
+        .get_security_settings(request(&service.pool, &token, Empty {}).await)
         .await
         .unwrap()
         .into_inner();
@@ -345,7 +346,7 @@ async fn passwordless_superadmin_can_operate_save_lax_rules_and_tighten_them() {
         .unwrap()
         .into_inner();
     assert!(!saved.login_satisfied && !saved.sensitive_satisfied);
-    let mut normal = request(&service.pool, &token, TwoFactorEmpty {}).await;
+    let mut normal = request(&service.pool, &token, Empty {}).await;
     assert_eq!(
         crate::auth::middleware::authenticate(&service.pool, &mut normal)
             .await
@@ -389,7 +390,7 @@ async fn passwordless_superadmin_can_operate_save_lax_rules_and_tighten_them() {
         .execute(&service.pool)
         .await
         .unwrap();
-    let mut normal = request(&service.pool, &token, TwoFactorEmpty {}).await;
+    let mut normal = request(&service.pool, &token, Empty {}).await;
     crate::auth::middleware::authenticate(&service.pool, &mut normal)
         .await
         .unwrap();
@@ -404,7 +405,7 @@ async fn users_can_save_personal_rules_but_cannot_weaken_superadmin_minimums() {
     let (service, user, token) = fixture().await;
     let code = seed_recovery(&service.pool, user).await;
     let mut settings = service
-        .get_security_settings(request(&service.pool, &token, TwoFactorEmpty {}).await)
+        .get_security_settings(request(&service.pool, &token, Empty {}).await)
         .await
         .unwrap()
         .into_inner();
@@ -453,7 +454,7 @@ async fn users_can_save_personal_rules_but_cannot_weaken_superadmin_minimums() {
     .execute(&service.pool)
     .await
     .unwrap();
-    let mut normal = request(&service.pool, &token, TwoFactorEmpty {}).await;
+    let mut normal = request(&service.pool, &token, Empty {}).await;
     assert_eq!(
         crate::auth::middleware::authenticate(&service.pool, &mut normal)
             .await
@@ -480,7 +481,7 @@ async fn stricter_rules_require_existing_verification_and_configured_methods() {
         .await
         .unwrap();
     let mut settings = service
-        .get_security_settings(request(&service.pool, &token, TwoFactorEmpty {}).await)
+        .get_security_settings(request(&service.pool, &token, Empty {}).await)
         .await
         .unwrap()
         .into_inner();
@@ -543,7 +544,7 @@ async fn enrollment_remains_available_when_minimums_require_a_missing_method() {
     let (service, _, token) = fixture().await;
     sqlx::query("UPDATE auth_security_policy SET login_groups = '[[1,3],[2,3]]', sensitive_groups = '[[1,3],[2,3]]'")
         .execute(&service.pool).await.unwrap();
-    let mut normal = request(&service.pool, &token, TwoFactorEmpty {}).await;
+    let mut normal = request(&service.pool, &token, Empty {}).await;
     assert!(
         crate::auth::middleware::authenticate(&service.pool, &mut normal)
             .await
@@ -787,7 +788,7 @@ async fn recovery_login_can_persist_but_sensitive_actions_require_recent_verific
         .into_inner();
     let session = login.session.unwrap();
     assert!(session.persistent);
-    let request = request(&service.pool, &session.access_token, TwoFactorEmpty {}).await;
+    let request = request(&service.pool, &session.access_token, Empty {}).await;
     crate::auth::security_policy::require(&service.pool, &request)
         .await
         .unwrap();
@@ -888,7 +889,7 @@ async fn required_totp_limits_unenrolled_accounts_to_setup() {
         .execute(&service.pool)
         .await
         .unwrap();
-    let mut req = Request::new(TwoFactorEmpty {});
+    let mut req = Request::new(Empty {});
     req.metadata_mut()
         .insert("authorization", format!("Bearer {token}").parse().unwrap());
     assert_eq!(
@@ -934,7 +935,7 @@ async fn enrollment_is_bound_to_its_session_and_replacement_invalidates_old_code
     assert!(setup.otpauth_uri.starts_with("otpauth://totp/"));
     let secret = totp_rs::Secret::try_from_base32(&setup.secret).unwrap();
     service
-        .cancel_setup(request(&service.pool, &token, TwoFactorEmpty {}).await)
+        .cancel_setup(request(&service.pool, &token, Empty {}).await)
         .await
         .unwrap();
     assert!(

@@ -1,5 +1,6 @@
-use common::proto::kompress::inventory_valuation::{
-    self as api, inventory_valuation_server::InventoryValuation,
+use common::proto::kompress::{
+    common::Empty,
+    inventory_valuation::{self as api, inventory_valuation_server::InventoryValuation},
 };
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};
@@ -165,7 +166,7 @@ impl InventoryValuation for InventoryValuationService {
     async fn cancel_operation(
         &self,
         request: Request<api::CancelRequest>,
-    ) -> Result<Response<api::Empty>, Status> {
+    ) -> Result<Response<Empty>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let actor_id = rbac::claims(&request)?.sub;
         let input = request.into_inner();
@@ -181,7 +182,7 @@ impl InventoryValuation for InventoryValuationService {
             &input.reason,
         )
         .await?;
-        Ok(Response::new(api::Empty {}))
+        Ok(Response::new(Empty {}))
     }
 
     async fn get_position(

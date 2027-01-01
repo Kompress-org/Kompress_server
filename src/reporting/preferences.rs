@@ -1,5 +1,5 @@
 use super::{ReportingServiceImpl, authorization::Actor, parameters, store};
-use common::proto::kompress::analytics::*;
+use common::proto::kompress::{analytics::*, common::Empty};
 use sqlx::types::Json;
 use std::collections::HashSet;
 use tonic::Status;
@@ -156,7 +156,7 @@ impl ReportingServiceImpl {
         &self,
         actor: &Actor,
         request: DeleteReportPersonalViewRequest,
-    ) -> Result<ReportMutationResult, Status> {
+    ) -> Result<Empty, Status> {
         let reference = request.asset.ok_or_else(|| {
             crate::i18n::status(tonic::Code::InvalidArgument, "server-7ea4f22928f8")
         })?;
@@ -183,7 +183,7 @@ impl ReportingServiceImpl {
             return Err(store::conflict());
         }
         tx.commit().await.map_err(store::database_error)?;
-        Ok(ReportMutationResult { success: true })
+        Ok(Empty {})
     }
 }
 

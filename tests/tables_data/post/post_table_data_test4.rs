@@ -106,7 +106,6 @@ async fn test_insert_valid_decimal_string(#[future] decimal_test_context: TestCo
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
         .await
         .unwrap();
-    assert!(response.success);
     let physical_columns = db_columns(&context, &["price", "rate"]).await;
 
     let query = format!(
@@ -176,7 +175,6 @@ async fn test_insert_null_and_empty_string_for_decimal(
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
         .await
         .unwrap();
-    assert!(response.success);
     let physical_columns = db_columns(&context, &["price", "rate"]).await;
 
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(

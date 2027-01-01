@@ -141,7 +141,6 @@ pub async fn set_column_unique(
             crate::error::internal(format!("Failed to commit transaction: {error}"))
         })?;
         return Ok(SetColumnUniqueResponse {
-            success: true,
             column_id: request.column_id,
             unique: request.unique,
             table_revision: table.row_revision,
@@ -236,7 +235,6 @@ pub async fn set_column_unique(
     })?;
 
     Ok(SetColumnUniqueResponse {
-        success: true,
         column_id: request.column_id,
         unique: request.unique,
         table_revision,

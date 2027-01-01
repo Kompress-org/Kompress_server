@@ -589,8 +589,8 @@ impl TablesData for TablesDataService {
             ))?
             .sub;
         let import_id = parse_import_id(&request.get_ref().import_id)?;
-        let success = crate::tables_data::import::abort(&self.db_pool, import_id, actor_id).await?;
-        Ok(Response::new(AbortTableDataImportResponse { success }))
+        let aborted = crate::tables_data::import::abort(&self.db_pool, import_id, actor_id).await?;
+        Ok(Response::new(AbortTableDataImportResponse { aborted }))
     }
 
     async fn put_table_data(

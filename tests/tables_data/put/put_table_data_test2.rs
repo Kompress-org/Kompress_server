@@ -227,10 +227,9 @@ async fn test_update_unicode_special_characters_comprehensive(
             expected_revision: 1,
         };
 
-        let response = put_table_data(&context.pool, request, &context.indexer_tx)
+        put_table_data(&context.pool, request, &context.indexer_tx)
             .await
-            .unwrap();
-        assert!(response.success, "Failed for string: '{}'", test_string);
+            .unwrap_or_else(|error| panic!("Failed for string: '{}': {error}", test_string));
         let firma_column = db_column(&context, "firma").await;
 
         // Verify the data was updated correctly
@@ -315,10 +314,9 @@ async fn test_update_large_text_fields(#[future] test_context: TestContext) {
             expected_revision: 1,
         };
 
-        let response = put_table_data(&context.pool, request, &context.indexer_tx)
+        put_table_data(&context.pool, request, &context.indexer_tx)
             .await
-            .unwrap();
-        assert!(response.success, "Failed for size: {}", size);
+            .unwrap_or_else(|error| panic!("Failed for size: {}: {error}", size));
         let firma_column = db_column(&context, "firma").await;
 
         // Verify the large text was stored correctly
@@ -368,7 +366,6 @@ async fn test_update_correct_data_types_success(
     let response = put_table_data(&context.pool, request, &context.indexer_tx)
         .await
         .unwrap();
-    assert!(response.success);
     assert_eq!(response.updated_id, record_id);
     let physical_columns = db_columns_for(
         &context.pool,
@@ -518,10 +515,9 @@ async fn test_update_valid_decimal_string(
         expected_revision: 1,
     };
 
-    let response = put_table_data(&context.pool, request, &context.indexer_tx)
+    put_table_data(&context.pool, request, &context.indexer_tx)
         .await
         .unwrap();
-    assert!(response.success);
     let physical_columns = db_columns_for(
         &context.pool,
         &context.profile_name,
@@ -726,10 +722,9 @@ async fn test_update_rapid_sequential_operations(#[future] test_context: TestCon
             expected_revision: 1,
         };
 
-        let response = put_table_data(&context.pool, request, &context.indexer_tx)
+        put_table_data(&context.pool, request, &context.indexer_tx)
             .await
-            .unwrap();
-        assert!(response.success, "Rapid update {} should succeed", i);
+            .unwrap_or_else(|error| panic!("Rapid update {} should succeed: {error}", i));
     }
 
     let duration = start_time.elapsed();
@@ -841,10 +836,9 @@ async fn test_update_null_values_for_all_types(
         expected_revision: 1,
     };
 
-    let response = put_table_data(&context.pool, request, &context.indexer_tx)
+    put_table_data(&context.pool, request, &context.indexer_tx)
         .await
         .unwrap();
-    assert!(response.success);
     let physical_columns = db_columns_for(
         &context.pool,
         &context.profile_name,
@@ -960,7 +954,6 @@ async fn test_update_indexer_command_generation(#[future] test_context: TestCont
     };
 
     let update_response = put_table_data(&context.pool, update_request, &indexer_tx).await.unwrap();
-    assert!(update_response.success);
 
     // Check that indexer command was sent for the UPDATE
     let indexer_command = tokio::time::timeout(
@@ -1026,7 +1019,6 @@ async fn test_update_indexer_failure_resilience(#[future] test_context: TestCont
 
     // Update should still succeed even if indexer fails
     let update_response = put_table_data(&context.pool, update_request, &failed_indexer_tx).await.unwrap();
-    assert!(update_response.success);
     assert_eq!(update_response.updated_id, record_id);
     let physical_columns = db_columns(&context, &["kz", "firma"]).await;
 
@@ -1101,10 +1093,9 @@ async fn test_update_empty_strings_become_null(#[future] test_context: TestConte
             expected_revision: 1,
         };
 
-        let response = put_table_data(&context.pool, request, &context.indexer_tx)
+        put_table_data(&context.pool, request, &context.indexer_tx)
             .await
-            .unwrap();
-        assert!(response.success, "Failed for test case: {}", test_name);
+            .unwrap_or_else(|error| panic!("Failed for test case: {}: {error}", test_name));
         let physical_columns = db_columns(&context, &["ulica", "telefon"]).await;
 
         // Check what was actually stored
@@ -1158,7 +1149,6 @@ async fn test_update_empty_string_to_null_then_to_value(#[future] test_context: 
     };
 
     let response1 = put_table_data(&context.pool, request1, &context.indexer_tx).await.unwrap();
-    assert!(response1.success);
     let physical_columns = db_columns(&context, &["ulica", "telefon"]).await;
 
     // Verify fields are now NULL
@@ -1192,8 +1182,7 @@ async fn test_update_empty_string_to_null_then_to_value(#[future] test_context: 
         expected_revision: response1.row_revision,
     };
 
-    let response2 = put_table_data(&context.pool, request2, &context.indexer_tx).await.unwrap();
-    assert!(response2.success);
+    put_table_data(&context.pool, request2, &context.indexer_tx).await.unwrap();
 
     // Verify fields now have the new values
     let row2 = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
@@ -1270,9 +1259,8 @@ async fn test_update_mixed_null_transitions_comprehensive(#[future] test_context
             expected_revision: revision,
         };
 
-        let response = put_table_data(&context.pool, request, &context.indexer_tx).await.unwrap();
+        let response = put_table_data(&context.pool, request, &context.indexer_tx).await.unwrap_or_else(|error| panic!("Failed at: {}: {error}", step_description));
         revision = response.row_revision;
-        assert!(response.success, "Failed at: {}", step_description);
         let physical_columns = db_columns(&context, &["ulica", "telefon", "mesto", "kz"]).await;
 
         // Verify the state after this update
@@ -1370,8 +1358,7 @@ async fn test_update_indexer_multiple_rapid_updates(#[future] test_context: Test
 
         let response = put_table_data(&context.pool, request, &indexer_tx)
             .await
-            .unwrap();
-        assert!(response.success, "Rapid update {} should succeed", i);
+            .unwrap_or_else(|error| panic!("Rapid update {} should succeed: {error}", i));
         revision = response.row_revision;
     }
 

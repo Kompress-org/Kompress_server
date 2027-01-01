@@ -106,11 +106,8 @@ async fn put_atomically_removes_and_adds_columns_on_an_empty_table() {
     .await
     .expect("empty table should be structurally editable");
 
-    assert!(response.success);
     assert_eq!(response.removed_column_ids, [obsolete.0]);
     assert!(response.table_revision > 1);
-    assert!(response.sql.contains("DROP COLUMN"));
-    assert!(response.sql.contains("ADD COLUMN"));
 
     let columns = sqlx::query_as::<_, (String, String)>(
         r#"SELECT display_name, physical_name
@@ -131,6 +128,9 @@ async fn put_atomically_removes_and_adds_columns_on_an_empty_table() {
             .iter()
             .any(|row| row.1 == obsolete.1 && row.0 == "obsolete")
     );
+    let physical = physical_attributes(&pool, &profile_name).await;
+    assert!(!physical.iter().any(|(name, _)| *name == obsolete.1));
+    assert!(physical.iter().any(|(name, _)| *name == columns[1].1));
 
     let stored = sqlx::query_as::<_, (serde_json::Value, serde_json::Value, Vec<String>)>(
         "SELECT columns, indexes, row_display_columns FROM table_definitions WHERE id = $1",
@@ -178,7 +178,7 @@ async fn put_renames_an_empty_table_and_releases_its_old_physical_names() {
     let profile_name = unique_profile_name("put_definition_rename");
     let table_id = create_table(&pool, &profile_name).await;
 
-    let response = put_table_definition(
+    put_table_definition(
         &pool,
         PutTableDefinitionRequest {
             profile_name: profile_name.clone(),
@@ -191,8 +191,6 @@ async fn put_renames_an_empty_table_and_releases_its_old_physical_names() {
     .await
     .expect("an empty table should be renameable");
 
-    assert!(response.success);
-    assert!(response.sql.contains("RENAME TO \"purchases\""));
     assert_eq!(
         sqlx::query_scalar::<_, String>("SELECT table_name FROM table_definitions WHERE id = $1")
             .bind(table_id)
@@ -421,7 +419,6 @@ async fn replacement_changes_ordinals_and_preserves_physical_columns_aliases_and
     .await;
     request.add_indexes = vec!["middle".into()];
     let response = put_table_definition(&pool, request).await.unwrap();
-    assert!(response.success);
     assert!(response.removed_column_ids.is_empty());
     assert_eq!(
         catalog_alias_order(&pool, table_id).await,
@@ -717,8 +714,7 @@ async fn replacement_reorders_ordinals_without_rebuilding_dependent_views() {
     let request =
         replacement_request(&pool, &profile, table_id, vec![retain(b.0), retain(a.0)]).await;
     let attributes_before = physical_attributes(&pool, &profile).await;
-    let response = put_table_definition(&pool, request).await.unwrap();
-    assert!(response.sql.is_empty());
+    put_table_definition(&pool, request).await.unwrap();
     assert_eq!(
         catalog_alias_order(&pool, table_id).await,
         ["obsolete", "number"]

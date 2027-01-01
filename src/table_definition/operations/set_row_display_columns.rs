@@ -232,7 +232,6 @@ pub(crate) async fn store_row_display_columns(
     }
 
     Ok(SetRowDisplayColumnsResponse {
-        success: true,
         row_display_columns: display_columns,
         table_revision,
     })

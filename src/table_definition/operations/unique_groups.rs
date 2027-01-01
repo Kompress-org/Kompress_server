@@ -56,7 +56,6 @@ pub async fn set_table_unique_groups(
     .await?;
     change.commit(tx).await.map_err(internal)?;
     Ok(SetTableUniqueGroupsResponse {
-        success: true,
         unique_groups,
         table_revision,
     })

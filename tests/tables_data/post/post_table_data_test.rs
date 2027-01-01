@@ -570,8 +570,6 @@ async fn test_create_table_data_success(
         .unwrap();
 
     assert!(response.inserted_id > 0);
-    assert!(response.success);
-    assert_eq!(response.message, "Data inserted successfully");
     assert_table_response(&context, &response, &valid_request).await;
 }
 

@@ -892,10 +892,7 @@ pub(crate) async fn execute_add_columns(
         )
         .await?;
     }
-    Ok(TableDefinitionResponse {
-        success: true,
-        sql: format!("{}\n{}", alter_sql, index_sql.join("\n")),
-    })
+    Ok(TableDefinitionResponse {})
 }
 
 fn generate_alter_table_sql(

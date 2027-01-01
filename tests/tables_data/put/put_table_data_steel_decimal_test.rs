@@ -107,8 +107,7 @@ async fn setup_test_schema(pool: &DatabaseContext, profile_name: &str, table_nam
         row_display_columns: Vec::new(),
     };
 
-    let response = post_table_definition(pool, request).await.unwrap();
-    assert!(response.success);
+    post_table_definition(pool, request).await.unwrap();
 
     // Get table definition ID
     let schema_row = sqlx::query!("SELECT id FROM schemas WHERE name = $1", profile_name)
@@ -324,7 +323,6 @@ async fn test_put_basic_arithmetic_validation_success(pool: sqlx::PgPool) {
     let response = put_table_data(&pool, put_request, &indexer_tx)
         .await
         .unwrap();
-    assert!(response.success);
     assert_eq!(response.updated_id, record_id);
 }
 
@@ -441,10 +439,9 @@ async fn test_put_complex_formula_validation(pool: sqlx::PgPool) {
         expected_revision: 1,
     };
 
-    let response = put_table_data(&pool, put_request, &indexer_tx)
+    put_table_data(&pool, put_request, &indexer_tx)
         .await
         .unwrap();
-    assert!(response.success);
 }
 
 #[sqlx::test]
@@ -496,10 +493,9 @@ async fn test_put_division_with_precision(pool: sqlx::PgPool) {
         expected_revision: 1,
     };
 
-    let response = put_table_data(&pool, put_request, &indexer_tx)
+    put_table_data(&pool, put_request, &indexer_tx)
         .await
         .unwrap();
-    assert!(response.success);
 }
 
 #[sqlx::test]
@@ -670,10 +666,9 @@ async fn test_put_advanced_math_functions(pool: sqlx::PgPool) {
         expected_revision: 1,
     };
 
-    let response = put_table_data(&pool, put_request, &indexer_tx)
+    put_table_data(&pool, put_request, &indexer_tx)
         .await
         .unwrap();
-    assert!(response.success);
 }
 
 #[sqlx::test]
@@ -905,10 +900,9 @@ async fn test_put_financial_calculations(pool: sqlx::PgPool) {
         expected_revision: 1,
     };
 
-    let response = put_table_data(&pool, put_request, &indexer_tx)
+    put_table_data(&pool, put_request, &indexer_tx)
         .await
         .unwrap();
-    assert!(response.success);
 }
 
 #[sqlx::test]
@@ -1017,8 +1011,7 @@ async fn test_put_no_data_update(pool: sqlx::PgPool) {
     let response = put_table_data(&pool, put_request, &indexer_tx)
         .await
         .unwrap();
-    assert!(response.success);
-    assert!(response.message.contains("No fields to update"));
+    assert_eq!(response.row_revision, 1, "an update without fields keeps the record");
 }
 
 #[sqlx::test]
@@ -1378,8 +1371,7 @@ async fn setup_test_schema_via_handler(
         row_display_columns: Vec::new(),
     };
 
-    let response = post_table_definition(pool, request).await?;
-    assert!(response.success);
+    post_table_definition(pool, request).await?;
     println!("✅ Table schema created successfully");
     Ok(())
 }
@@ -1467,7 +1459,6 @@ async fn create_initial_record_via_handler(
     };
 
     let response = post_table_data(pool, request, indexer_tx).await?;
-    assert!(response.success);
     println!(
         "✅ Initial record created with ID: {}",
         response.inserted_id
@@ -1543,8 +1534,7 @@ async fn test_put_complex_formula_validation_via_handlers(pool: sqlx::PgPool) {
     let response = put_table_data(&pool, put_request, &indexer_tx).await;
 
     match response {
-        Ok(resp) => {
-            assert!(resp.success);
+        Ok(_) => {
             println!("✅ Test passed! Update successful - validation worked correctly");
         }
         Err(e) => {
@@ -1618,9 +1608,7 @@ async fn test_put_basic_arithmetic_validation_via_handlers(pool: sqlx::PgPool) {
         expected_revision: 1,
     };
 
-    let response = put_table_data(&pool, put_request, &indexer_tx).await;
-    assert!(response.is_ok());
-    assert!(response.unwrap().success);
+    put_table_data(&pool, put_request, &indexer_tx).await.unwrap();
 
     println!("✅ Basic arithmetic test passed via handlers");
 }

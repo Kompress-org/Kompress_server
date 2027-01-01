@@ -133,6 +133,44 @@ async fn assert_table_structure_is_correct(
     }
 }
 
+/// Foreign keys as PostgreSQL holds them: constraint, column and referenced table.
+async fn foreign_keys(
+    pool: &DatabaseContext,
+    schema_name: &str,
+    table_name: &str,
+) -> Vec<(String, String, String)> {
+    sqlx::query_as(
+        r#"SELECT key.conname::text, attribute.attname::text, target_schema.nspname || '.' || target.relname
+           FROM pg_constraint key
+           JOIN pg_class source ON source.oid = key.conrelid
+           JOIN pg_namespace source_schema ON source_schema.oid = source.relnamespace
+           JOIN pg_class target ON target.oid = key.confrelid
+           JOIN pg_namespace target_schema ON target_schema.oid = target.relnamespace
+           JOIN pg_attribute attribute ON attribute.attrelid = key.conrelid
+             AND attribute.attnum = key.conkey[1]
+           WHERE key.contype = 'f' AND source_schema.nspname = $1 AND source.relname = $2
+           ORDER BY key.conname"#,
+    )
+    .bind(schema_name)
+    .bind(table_name)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+fn foreign_key(physical: &str, schema_name: &str, target: &str) -> (String, String, String) {
+    (format!("fk_{physical}"), physical.into(), format!("{schema_name}.{target}"))
+}
+
+async fn index_names(pool: &DatabaseContext, schema_name: &str, table_name: &str) -> Vec<String> {
+    sqlx::query_scalar("SELECT indexname::text FROM pg_indexes WHERE schemaname = $1 AND tablename = $2")
+        .bind(schema_name)
+        .bind(table_name)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
 async fn accounting_system_table_count(pool: &DatabaseContext, profile_name: &str) -> i64 {
     sqlx::query_scalar::<_, i64>(
         r#"SELECT COUNT(*)
@@ -246,18 +284,14 @@ async fn test_create_table_success(#[future] pool: DatabaseContext) {
     };
 
     // Act
-    let response = post_table_definition(&pool, request).await.unwrap();
+    post_table_definition(&pool, request).await.unwrap();
 
     // Assert
-    assert!(response.success);
-    assert!(response.sql.contains(&format!(
-        "CREATE TABLE \"{}\".\"invoices\"",
-        test_profile_name(&pool).await
-    )));
-    assert!(response.sql.contains("\"1\" TEXT"));
+    let profile_name = test_profile_name(&pool).await;
+    assert_table_structure_is_correct(&pool, &profile_name, "invoices", &[("invoice_number", "text")]).await;
     // The index is named after the column's physical name, so renaming the
     // `invoice_number` alias later leaves the index alone.
-    assert!(response.sql.contains("CREATE INDEX \"idx_invoices_1\""));
+    assert!(index_names(&pool, &profile_name, "invoices").await.contains(&"idx_invoices_1".into()));
 
     let row_display_columns: Vec<String> = sqlx::query_scalar(
         r#"
@@ -328,15 +362,16 @@ async fn test_create_table_with_link(#[future] pool_with_preexisting_table: Data
     };
 
     // Act
-    let response = post_table_definition(&pool, request).await.unwrap();
+    post_table_definition(&pool, request).await.unwrap();
 
     // Assert
-    assert!(response.success);
-    assert!(response.sql.contains(&format!(
-        "CONSTRAINT \"fk_1\" FOREIGN KEY (\"1\") REFERENCES \"{}\".\"customers\"(id)",
-        test_profile_name(&pool).await
-    )));
-    assert!(response.sql.contains("CREATE INDEX \"idx_orders_1_fk\""));
+    let profile_name = test_profile_name(&pool).await;
+    assert!(
+        foreign_keys(&pool, &profile_name, "orders")
+            .await
+            .contains(&foreign_key("1", &profile_name, "customers"))
+    );
+    assert!(index_names(&pool, &profile_name, "orders").await.contains(&"idx_orders_1_fk".into()));
 
     // Verify actual DB state - FIXED: Added schema parameter
     assert_table_structure_is_correct(

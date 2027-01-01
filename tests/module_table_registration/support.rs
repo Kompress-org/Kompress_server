@@ -286,7 +286,7 @@ impl Fixture {
                 .await
                 .unwrap()
                 .into_inner()
-                .success
+                .aborted
         );
     }
 }

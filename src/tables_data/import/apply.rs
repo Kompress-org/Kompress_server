@@ -70,7 +70,6 @@ async fn commit_attempt(
             crate::error::internal(format!("Failed to finish committed import lookup: {error}"))
         })?;
         return Ok(CommitTableDataImportResponse {
-            success: true,
             inserted_rows: inserted_rows.ok_or_else(|| {
                 crate::error::internal("Committed import is missing its inserted row count")
             })?,
@@ -221,10 +220,7 @@ async fn commit_attempt(
     )
     .await?;
     notify_committed_rows(indexer_tx, &profile_name, &inserted).await;
-    Ok(CommitTableDataImportResponse {
-        success: true,
-        inserted_rows,
-    })
+    Ok(CommitTableDataImportResponse { inserted_rows })
 }
 
 async fn apply_rows_in_transaction(

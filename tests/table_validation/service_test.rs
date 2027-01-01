@@ -114,7 +114,7 @@ async fn update_field_validation_persists_and_get_returns_canonical_config() {
     .expect_err("an omitted update mask must be rejected");
     assert_eq!(error.code(), tonic::Code::InvalidArgument);
 
-    let update_response = TableValidationService::update_field_validation(
+    TableValidationService::update_field_validation(
         &svc,
         superadmin_request(UpdateFieldValidationRequest {
             profile_name: ctx.profile_name.clone(),
@@ -173,10 +173,7 @@ async fn update_field_validation_persists_and_get_returns_canonical_config() {
         }),
     )
     .await
-    .expect("update_field_validation should succeed")
-    .into_inner();
-
-    assert!(update_response.success);
+    .expect("update_field_validation should succeed");
 
     let response = TableValidationService::get_table_validation(
         &svc,
@@ -440,7 +437,7 @@ async fn replace_table_validation_removes_omitted_fields() {
         .expect("seed update should succeed");
     }
 
-    let replace_response = TableValidationService::replace_table_validation(
+    TableValidationService::replace_table_validation(
         &svc,
         superadmin_request(ReplaceTableValidationRequest {
             profile_name: ctx.profile_name.clone(),
@@ -475,10 +472,7 @@ async fn replace_table_validation_removes_omitted_fields() {
         }),
     )
     .await
-    .expect("replace should succeed")
-    .into_inner();
-
-    assert!(replace_response.success);
+    .expect("replace should succeed");
 
     let response = TableValidationService::get_table_validation(
         &svc,

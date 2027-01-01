@@ -722,7 +722,6 @@ async fn test_update_decimal_precision_comprehensive(
             .await
             .unwrap();
         revision = response.row_revision;
-        assert!(response.success);
         let field_column =
             db_column_for(&context.pool, &context.profile_name, &context.table_name, field).await;
 
@@ -1067,8 +1066,7 @@ async fn test_update_mixed_null_and_valid_data_comprehensive(
         expected_revision: 1,
     };
 
-    let response = put_table_data(&context.pool, request, &context.indexer_tx).await.unwrap();
-    assert!(response.success);
+    put_table_data(&context.pool, request, &context.indexer_tx).await.unwrap();
     let physical_columns = db_columns_for(
         &context.pool,
         &context.profile_name,

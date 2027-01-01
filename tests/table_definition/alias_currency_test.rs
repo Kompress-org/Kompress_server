@@ -500,7 +500,7 @@ impl MoneyFixture {
                 .await
                 .unwrap()
                 .into_inner()
-                .success
+                .aborted
         );
     }
 
@@ -977,7 +977,7 @@ async fn copying_money_tables_preserves_renamed_contracts_and_future_currency_de
     let source_row = source.insert("-12.3455").await;
     let before = metadata_snapshot(&source.db, &source.profile, TABLE).await;
     let target_profile = unique_profile_name();
-    let copied = copy_profile(
+    copy_profile(
         &source.db,
         CopyProfileRequest {
             source_profile_name: source.profile.clone(),
@@ -987,7 +987,6 @@ async fn copying_money_tables_preserves_renamed_contracts_and_future_currency_de
     )
     .await
     .expect("copying a table must preserve currencies independently of the profile currency");
-    assert!(copied.success);
     let destination = source.destination(source.db.clone(), target_profile).await;
     destination.assert_future_defaults().await;
     assert_eq!(

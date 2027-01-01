@@ -2702,7 +2702,7 @@ async fn module_reset_defaults_accepts_builtin_table_names(pool: PgPool) {
             .await
             .unwrap()
             .into_inner();
-        assert!(response.success && response.table_revision > reset.expected_table_revision);
+        assert!(response.table_revision > reset.expected_table_revision);
         let mut expected = columns;
         expected
             .iter_mut()
@@ -2813,7 +2813,7 @@ async fn module_reset_defaults_applies_aliases_once_and_clears_other_selected_ov
         .await
         .unwrap()
         .into_inner();
-    assert!(response.success && response.table_revision > revision);
+    assert!(response.table_revision > revision);
     assert_eq!(module_reset_snapshot(&pool, second).await, other_profile);
     let saved: Vec<(String, String, Option<bool>)> = sqlx::query_as(
         "SELECT physical_name, display_name, module_required_override

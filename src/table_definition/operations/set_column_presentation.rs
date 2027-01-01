@@ -399,14 +399,6 @@ pub(crate) async fn execute_set_column_presentation(
     .await?;
 
     Ok(SetColumnPresentationResponse {
-        success: true,
-        message: crate::i18n::text_args(
-            "server-final-2de5e1ddcdac",
-            &[
-                ("v0", format!("{}", profile_name)),
-                ("v1", format!("{}", table_name)),
-            ],
-        ),
         columns: normalized,
         table_revision,
     })

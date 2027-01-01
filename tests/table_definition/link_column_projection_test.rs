@@ -1178,7 +1178,7 @@ async fn linked_sources_support_scripts_companions_and_saved_references(
             .revision,
         1
     );
-    let cleared = reviewed_update(
+    reviewed_update(
         &pool,
         PutTableDataRequest {
             profile_name: profile.clone(),
@@ -1195,7 +1195,6 @@ async fn linked_sources_support_scripts_companions_and_saved_references(
     )
     .await
     .unwrap();
-    assert!(cleared.success);
     let cleared = get_table_data(
         &pool,
         GetTableDataRequest {

@@ -64,8 +64,7 @@ async fn test_unicode_special_characters_comprehensive(#[future] test_context: T
         data.insert("firma".into(), test_string.to_string());
         data.insert("kz".into(), format!("TEST{}", i));
 
-        let response = post_table_data(&context.pool, create_table_request(&context, data), &indexer_tx).await.unwrap();
-        assert!(response.success, "Failed for string: '{}'", test_string);
+        let response = post_table_data(&context.pool, create_table_request(&context, data), &indexer_tx).await.unwrap_or_else(|error| panic!("Failed for string: '{}': {error}", test_string));
 
         // Verify the data was stored correctly
         let query = format!(
@@ -130,8 +129,7 @@ async fn test_empty_strings_become_null(#[future] test_context: TestContext) {
         data.insert("firma".into(), format!("Test {}", test_name));
         data.insert("ulica".into(), input.to_string());
 
-        let response = post_table_data(&context.pool, create_table_request(&context, data), &indexer_tx).await.unwrap();
-        assert!(response.success, "Failed for test case: {}", test_name);
+        let response = post_table_data(&context.pool, create_table_request(&context, data), &indexer_tx).await.unwrap_or_else(|error| panic!("Failed for test case: {}: {error}", test_name));
 
         // Check what was actually stored
         let query = format!(
@@ -261,8 +259,7 @@ async fn test_rapid_sequential_inserts(#[future] test_context: TestContext) {
         data.insert("kz".into(), format!("RAP{}", i));
         data.insert("telefon".into(), format!("+421{:09}", i));
 
-        let response = post_table_data(&context.pool, create_table_request(&context, data), &indexer_tx).await.unwrap();
-        assert!(response.success, "Rapid insert {} should succeed", i);
+        post_table_data(&context.pool, create_table_request(&context, data), &indexer_tx).await.unwrap_or_else(|error| panic!("Rapid insert {} should succeed: {error}", i));
     }
 
     let duration = start_time.elapsed();
@@ -308,8 +305,7 @@ async fn test_sql_injection_protection(#[future] test_context: TestContext) {
         data.insert("kz".into(), format!("INJ{}", i));
 
         // These should all succeed because values are properly parameterized
-        let response = post_table_data(&context.pool, create_table_request(&context, data), &indexer_tx).await.unwrap();
-        assert!(response.success, "SQL injection attempt should be safely handled: {}", injection);
+        let response = post_table_data(&context.pool, create_table_request(&context, data), &indexer_tx).await.unwrap_or_else(|error| panic!("SQL injection attempt should be safely handled: {}: {error}", injection));
 
         // Verify the injection attempt was stored as literal text
         let query = format!(
@@ -359,8 +355,7 @@ async fn test_large_text_fields(#[future] test_context: TestContext) {
         data.insert("firma".into(), large_text.clone());
         data.insert("ulica".into(), format!("Street with {} chars", size));
 
-        let response = post_table_data(&context.pool, create_table_request(&context, data), &indexer_tx).await.unwrap();
-        assert!(response.success, "Failed for size: {}", size);
+        let response = post_table_data(&context.pool, create_table_request(&context, data), &indexer_tx).await.unwrap_or_else(|error| panic!("Failed for size: {}: {error}", size));
 
         // Verify the large text was stored correctly
         let query = format!(
@@ -393,7 +388,6 @@ async fn test_indexer_command_generation(#[future] test_context: TestContext) {
     data.insert("kz".into(), "IDX123".to_string());
 
     let response = post_table_data(&context.pool, create_table_request(&context, data), &indexer_tx).await.unwrap();
-    assert!(response.success);
 
     // Check that indexer command was sent
     let indexer_command = tokio::time::timeout(
@@ -435,7 +429,6 @@ async fn test_indexer_failure_resilience(#[future] test_context: TestContext) {
 
     // Insert should still succeed even if indexer fails
     let response = post_table_data(&context.pool, create_table_request(&context, data), &indexer_tx).await.unwrap();
-    assert!(response.success);
 
     // Verify data was inserted despite indexer failure
     let query = format!(

@@ -231,17 +231,7 @@ impl TableValidationService for TableValidationSvc {
                 .await
                 .map_err(crate::error::internal)?;
 
-            Ok(Response::new(UpdateFieldValidationResponse {
-                success: true,
-                message: crate::i18n::text_args(
-                    "server-final-0194fa678dcb",
-                    &[
-                        ("v0", format!("{}", req.profile_name)),
-                        ("v1", format!("{}", req.table_name)),
-                        ("v2", format!("{}", req.data_key)),
-                    ],
-                ),
-            }))
+            Ok(Response::new(UpdateFieldValidationResponse {}))
         } else {
             Err(crate::i18n::status(
                 tonic::Code::InvalidArgument,
@@ -352,16 +342,7 @@ impl TableValidationService for TableValidationSvc {
             .await
             .map_err(crate::error::internal)?;
 
-        Ok(Response::new(ReplaceTableValidationResponse {
-            success: true,
-            message: crate::i18n::text_args(
-                "server-final-9787aadd4c49",
-                &[
-                    ("v0", format!("{}", req.profile_name)),
-                    ("v1", format!("{}", req.table_name)),
-                ],
-            ),
-        }))
+        Ok(Response::new(ReplaceTableValidationResponse {}))
     }
 
     async fn upsert_validation_rule(
@@ -384,13 +365,7 @@ impl TableValidationService for TableValidationSvc {
             .await
             .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?;
 
-        Ok(Response::new(UpsertValidationRuleResponse {
-            success: true,
-            message: crate::i18n::text_args(
-                "server-final-c23550f06e81",
-                &[("v0", format!("{}", name))],
-            ),
-        }))
+        Ok(Response::new(UpsertValidationRuleResponse {}))
     }
 
     async fn list_validation_rules(
@@ -429,14 +404,7 @@ impl TableValidationService for TableValidationSvc {
             .await
             .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?;
 
-        Ok(Response::new(DeleteValidationRuleResponse {
-            success: deleted > 0,
-            message: if deleted > 0 {
-                crate::i18n::text_args("server-detail-4926593a7acd", &[("v0", format!("{}", name))])
-            } else {
-                crate::i18n::text_args("server-detail-970cf374e513", &[("v0", format!("{}", name))])
-            },
-        }))
+        Ok(Response::new(DeleteValidationRuleResponse { deleted: deleted > 0 }))
     }
 
     async fn upsert_validation_set(
@@ -460,13 +428,7 @@ impl TableValidationService for TableValidationSvc {
             .await
             .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?;
 
-        Ok(Response::new(UpsertValidationSetResponse {
-            success: true,
-            message: crate::i18n::text_args(
-                "server-final-57cdf3108715",
-                &[("v0", format!("{}", name))],
-            ),
-        }))
+        Ok(Response::new(UpsertValidationSetResponse {}))
     }
 
     async fn list_validation_sets(
@@ -500,14 +462,7 @@ impl TableValidationService for TableValidationSvc {
             .await
             .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?;
 
-        Ok(Response::new(DeleteValidationSetResponse {
-            success: deleted > 0,
-            message: if deleted > 0 {
-                crate::i18n::text_args("server-detail-baf86fc33a43", &[("v0", format!("{}", name))])
-            } else {
-                crate::i18n::text_args("server-detail-8081b8dbf614", &[("v0", format!("{}", name))])
-            },
-        }))
+        Ok(Response::new(DeleteValidationSetResponse { deleted: deleted > 0 }))
     }
 
     async fn apply_validation_set(
@@ -583,16 +538,6 @@ impl TableValidationService for TableValidationSvc {
             .await
             .map_err(crate::error::internal)?;
         Ok(Response::new(ApplyValidationSetResponse {
-            success: true,
-            message: crate::i18n::text_args(
-                "server-final-aabdf5634827",
-                &[
-                    ("v0", format!("{}", set_name)),
-                    ("v1", format!("{}", req.profile_name)),
-                    ("v2", format!("{}", req.table_name)),
-                    ("v3", format!("{}", req.data_key)),
-                ],
-            ),
             validation: Some(public_validation),
         }))
     }
@@ -657,17 +602,7 @@ impl TableValidationService for TableValidationSvc {
             .await
             .map_err(crate::error::internal)?;
 
-        Ok(Response::new(LockFieldValidationResponse {
-            success: true,
-            message: crate::i18n::text_args(
-                "server-final-b4e1aedda45c",
-                &[
-                    ("v0", format!("{}", req.profile_name)),
-                    ("v1", format!("{}", req.table_name)),
-                    ("v2", format!("{}", req.data_key)),
-                ],
-            ),
-        }))
+        Ok(Response::new(LockFieldValidationResponse {}))
     }
 }
 

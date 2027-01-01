@@ -43,7 +43,7 @@ async fn test_soft_delete_does_not_break_foreign_key_references(
         expected_revision: category_res.row_revision,
     };
     let delete_res = delete_table_data(&context.pool, delete_req).await.unwrap();
-    assert!(delete_res.success);
+    assert!(delete_res.deleted);
 
     // Assert: The product record still exists and its foreign key still points to the (now soft-deleted) category ID.
     let category_column = db_column_for(
@@ -102,7 +102,7 @@ async fn test_delete_persists_and_sends_indexer_command(
     let delete_res = delete_table_data_handler(&context.pool, delete_req, &context.indexer_tx, None)
         .await
         .unwrap();
-    assert!(delete_res.success);
+    assert!(delete_res.deleted);
 
     let command = tokio::time::timeout(
         std::time::Duration::from_millis(100),
@@ -179,7 +179,7 @@ async fn test_concurrent_deletes_on_same_record(
 
     // Assert: Exactly one delete should succeed, the rest should fail (softly).
     let success_count = results.iter().filter(|res|
-        res.is_ok() && res.as_ref().unwrap().is_ok() && res.as_ref().unwrap().as_ref().unwrap().success
+        res.is_ok() && res.as_ref().unwrap().is_ok() && res.as_ref().unwrap().as_ref().unwrap().deleted
     ).count();
 
     assert_eq!(success_count, 1, "Exactly one concurrent delete operation should succeed.");

@@ -9,15 +9,15 @@
 async fn test_field_type_mapping_various_casing(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let cases = vec![
-        ("text", "TEXT", "text"),
-        ("TEXT", "TEXT", "text"),
-        ("TeXt", "TEXT", "text"),
-        ("boolean", "BOOLEAN", "boolean"),
-        ("Boolean", "BOOLEAN", "boolean"),
-        ("instant", "TIMESTAMPTZ(0)", "timestamp with time zone"),
-        ("int", "INTEGER", "integer"),
-        ("bigint", "BIGINT", "bigint"),
-        ("date", "DATE", "date"),
+        ("text", "text", "text"),
+        ("TEXT", "text", "text"),
+        ("TeXt", "text", "text"),
+        ("boolean", "boolean", "boolean"),
+        ("Boolean", "boolean", "boolean"),
+        ("instant", "timestamp(0) with time zone", "timestamp with time zone"),
+        ("int", "integer", "integer"),
+        ("bigint", "bigint", "bigint"),
+        ("date", "date", "date"),
     ];
     for (i, &(input, expected_sql, expected_db)) in cases.iter().enumerate() {
         let tbl = format!("ftm_{}", i);
@@ -34,14 +34,15 @@ async fn test_field_type_mapping_various_casing(#[future] pool: DatabaseContext)
             row_display_columns: Vec::new(),
             ..Default::default()
         };
-        let resp = post_table_definition(&pool, req).await.unwrap();
-        assert!(
-            resp.sql.contains(&format!("\"1\" {}", expected_sql)),
-            "field‐type {:?} did not map to {} in `{}`",
-            input,
-            expected_sql,
-            resp.sql
-        );
+        post_table_definition(&pool, req).await.unwrap();
+        let physical_type = sqlx::query_scalar::<_, String>(
+            "SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = $1::text::regclass AND attname = '1'",
+        )
+        .bind(format!("\"{}\".\"{}\"", test_profile_name(&pool).await, tbl))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(physical_type, expected_sql, "field type {input:?}");
         assert_table_structure_is_correct(
             &pool,
             &test_profile_name(&pool).await, // FIXED: Added schema parameter
@@ -182,7 +183,7 @@ async fn test_create_minimal_table(#[future] pool: DatabaseContext) {
         row_display_columns: Vec::new(),
         ..Default::default()
     };
-    let resp = post_table_definition(&pool, req).await.unwrap();
+    post_table_definition(&pool, req).await.unwrap();
     let selected_modules = sqlx::query_scalar::<_, String>(
         r#"SELECT module_id
            FROM profile_modules
@@ -193,9 +194,7 @@ async fn test_create_minimal_table(#[future] pool: DatabaseContext) {
     .await
     .expect("minimal table module selection must be readable");
     assert!(selected_modules.is_empty(), "ordinary tables must work without modules");
-    assert!(resp.sql.contains("id BIGSERIAL PRIMARY KEY"));
-    assert!(resp.sql.contains("deleted BOOLEAN NOT NULL"));
-    assert!(resp.sql.contains("created_at TIMESTAMPTZ"));
+    assert!(index_names(&pool, &profile_name, "minimal").await.contains(&"minimal_pkey".into()));
     assert_table_structure_is_correct(
         &pool,
         &profile_name,
@@ -292,12 +291,14 @@ async fn test_nullable_and_multiple_links(#[future] pool: DatabaseContext) {
         ..Default::default()
     };
 
-    let resp = post_table_definition(&pool, orders_req)
+    post_table_definition(&pool, orders_req)
         .await
         .expect("Failed to create orders table");
 
-    assert!(resp.sql.contains("CONSTRAINT \"fk_1\" FOREIGN KEY (\"1\") REFERENCES"), "{:?}", resp.sql);
-    assert!(resp.sql.contains("CONSTRAINT \"fk_2\" FOREIGN KEY (\"2\") REFERENCES"), "{:?}", resp.sql);
+    let profile_name = test_profile_name(&pool).await;
+    let keys = foreign_keys(&pool, &profile_name, &orders_table).await;
+    assert!(keys.contains(&foreign_key("1", &profile_name, &customers_table)), "{keys:?}");
+    assert!(keys.contains(&foreign_key("2", &profile_name, &suppliers_table)), "{keys:?}");
 
     // Check database-level nullability for optional FK
     let is_nullable: String = sqlx::query_scalar::<_, Option<String>>(
@@ -375,9 +376,11 @@ async fn test_multiple_links_to_the_same_table(#[future] pool: DatabaseContext) 
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
-    let response = post_table_definition(&pool, req).await.unwrap();
-    assert!(response.sql.contains("CONSTRAINT \"fk_1\" FOREIGN KEY (\"1\") REFERENCES"));
-    assert!(response.sql.contains("CONSTRAINT \"fk_2\" FOREIGN KEY (\"2\") REFERENCES"));
+    post_table_definition(&pool, req).await.unwrap();
+    let profile_name = test_profile_name(&pool).await;
+    let keys = foreign_keys(&pool, &profile_name, &format!("dup_links_{unique_id}")).await;
+    assert!(keys.contains(&foreign_key("1", &profile_name, &customers_table)), "{keys:?}");
+    assert!(keys.contains(&foreign_key("2", &profile_name, &customers_table)), "{keys:?}");
 }
 
 // 9) Self‐referential FK: link child back to same‐profile parent.
@@ -400,7 +403,7 @@ async fn test_self_referential_link(#[future] pool: DatabaseContext) {
     )
     .await
     .unwrap();
-    let resp = post_table_definition(
+    post_table_definition(
         &pool,
         PostTableDefinitionRequest {
             rate_source_id: String::new(),
@@ -422,15 +425,9 @@ async fn test_self_referential_link(#[future] pool: DatabaseContext) {
     )
     .await
     .unwrap();
-    assert!(
-        resp.sql
-            .contains(&format!(
-                "CONSTRAINT \"fk_1\" FOREIGN KEY (\"1\") REFERENCES \"{}\".\"selfref\"(id)",
-                test_profile_name(&pool).await
-            )),
-        "{:?}",
-        resp.sql
-    );
+    let profile_name = test_profile_name(&pool).await;
+    let keys = foreign_keys(&pool, &profile_name, "selfref_child").await;
+    assert!(keys.contains(&foreign_key("1", &profile_name, "selfref")), "{keys:?}");
 }
 
 // 11) Cross‐profile uniqueness & link isolation.

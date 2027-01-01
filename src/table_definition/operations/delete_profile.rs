@@ -264,11 +264,6 @@ pub async fn delete_profile(
     }
 
     Ok(DeleteProfileResponse {
-        success: true,
-        message: crate::i18n::text_args(
-            "server-final-151fd50609f7",
-            &[("v0", format!("{}", profile_name))],
-        ),
         tables_deleted: profile_tables
             .iter()
             .filter(|table| table.table_kind == ManagedTableKind::Dynamic)

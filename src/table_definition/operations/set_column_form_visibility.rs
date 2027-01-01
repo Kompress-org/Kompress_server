@@ -176,18 +176,6 @@ pub(crate) async fn execute_set_column_form_visibility(
     };
 
     Ok(SetColumnFormVisibilityResponse {
-        success: true,
-        message: if request.hidden_from_forms {
-            crate::i18n::text_args(
-                "server-detail-974de79116ae",
-                &[("v0", format!("{}", display_name))],
-            )
-        } else {
-            crate::i18n::text_args(
-                "server-detail-4314ff773e78",
-                &[("v0", format!("{}", display_name))],
-            )
-        },
         column_id: request.column_id,
         hidden_from_forms: request.hidden_from_forms,
         table_revision,

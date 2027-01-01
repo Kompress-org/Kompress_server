@@ -203,10 +203,9 @@ async fn post_compares_text_script_values_as_text(pool: sqlx::PgPool) {
     create_text_script_table(&pool).await;
     let indexer = indexer_channel();
 
-    let inserted = post_table_data(&pool, post_request("invoice ready"), &indexer)
+    post_table_data(&pool, post_request("invoice ready"), &indexer)
         .await
         .expect("matching text computed values must be insertable");
-    assert!(inserted.success);
 
     let mismatch = post_table_data(&pool, post_request("different text"), &indexer)
         .await
@@ -233,10 +232,9 @@ async fn post_compares_money_script_values_after_currency_rounding(pool: sqlx::P
     create_money_script_table(&pool).await;
     let indexer = indexer_channel();
 
-    let inserted = post_table_data(&pool, money_post_request("12.345"), &indexer)
+    post_table_data(&pool, money_post_request("12.345"), &indexer)
         .await
         .expect("amounts that round to the same stored money must match");
-    assert!(inserted.success);
 
     let mismatch = post_table_data(&pool, money_post_request("12.344"), &indexer)
         .await

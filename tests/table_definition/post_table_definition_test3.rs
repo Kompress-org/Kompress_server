@@ -184,12 +184,8 @@ async fn test_link_to_sanitized_table_name(#[future] pool: DatabaseContext) {
         row_display_columns: Vec::new(),
         ..Default::default()
     };
-    let resp = post_table_definition(&pool, create_req).await.unwrap();
-    assert!(resp.sql.contains(&format!(
-        "\"{}\".\"{}\"",
-        test_profile_name(&pool).await,
-        table_name
-    )));
+    post_table_definition(&pool, create_req).await.unwrap();
+    assert_table_structure_is_correct(&pool, &test_profile_name(&pool).await, table_name, &[("amount", "text")]).await;
 
     let link_req_success = PostTableDefinitionRequest {
         rate_source_id: String::new(),
@@ -214,8 +210,7 @@ async fn test_link_to_sanitized_table_name(#[future] pool: DatabaseContext) {
         row_display_columns: Vec::new(),
         ..Default::default()
     };
-    let success_resp = post_table_definition(&pool, link_req_success).await.unwrap();
-    assert!(success_resp.success);
+    post_table_definition(&pool, link_req_success).await.unwrap();
 }
 
 #[rstest]

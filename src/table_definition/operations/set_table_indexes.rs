@@ -93,7 +93,6 @@ pub async fn set_table_indexes(
     })?;
 
     Ok(SetTableIndexesResponse {
-        success: true,
         indexes,
         table_revision,
     })

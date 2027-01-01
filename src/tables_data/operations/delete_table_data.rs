@@ -206,7 +206,7 @@ async fn delete_table_data_attempt_with_transaction(
         .await?
     {
         if matches!(purpose, DeletePurpose::IfUnused) {
-            return Ok(DeleteTableDataResponse { success: false });
+            return Ok(DeleteTableDataResponse { deleted: false });
         }
         return Err(super::lookup_guard::lookup_refusal(
             &mut tx, &resolved, request.record_id, actor_id,
@@ -297,12 +297,12 @@ async fn delete_table_data_attempt_with_transaction(
         }
     };
 
-    let success = rows_affected > 0;
-    if !success && matches!(purpose, DeletePurpose::IfUnused) {
+    let deleted = rows_affected > 0;
+    if !deleted && matches!(purpose, DeletePurpose::IfUnused) {
         return Err(row_stale_status("server-detail-eebc3813efa8", &[("v0", request.record_id.to_string())]));
     }
 
-    if success {
+    if deleted {
         super::value_overrides::delete_row(
             &mut **tx,
             resolved.table_definition_id,
@@ -380,7 +380,7 @@ async fn delete_table_data_attempt_with_transaction(
     .execute(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
-    if success && source.storage.is_none() {
+    if deleted && source.storage.is_none() {
         enqueue_search_index_job(
             &mut tx,
             &request.profile_name,
@@ -401,7 +401,7 @@ async fn delete_table_data_attempt_with_transaction(
         }
         write_transaction::commit(tx, actor_id).await?;
     }
-    if success && owns_transaction {
+    if deleted && owns_transaction {
         let command = IndexCommand::Delete(IndexCommandData {
             profile_name: request.profile_name.clone(),
             table_name: request.table_name.clone(),
@@ -411,5 +411,5 @@ async fn delete_table_data_attempt_with_transaction(
         notify_indexer(indexer_tx, command);
     }
 
-    Ok(DeleteTableDataResponse { success })
+    Ok(DeleteTableDataResponse { deleted })
 }

@@ -276,7 +276,6 @@ async fn deleting_a_profile_with_only_empty_user_tables_removes_system_tables_to
     .await
     .expect("profile with only empty user tables should be deletable");
 
-    assert!(response.success);
     assert_eq!(response.tables_deleted, 2);
     let links_remain = sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS (

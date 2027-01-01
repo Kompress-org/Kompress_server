@@ -110,13 +110,6 @@ pub(crate) struct ManagedTableDefinition {
     pub(crate) table_kind: ManagedTableKind,
 }
 
-#[derive(Debug)]
-pub(crate) struct CreatedManagedTable {
-    pub(crate) table_definition_id: i64,
-    pub(crate) create_sql: String,
-    pub(crate) index_sql: Vec<String>,
-}
-
 pub(crate) struct ManagedSystemDdl {
     pub(crate) leading_columns: Vec<String>,
     pub(crate) trailing_columns: Vec<String>,
@@ -233,7 +226,7 @@ pub(crate) fn active_unique_index_sql(
 pub(crate) async fn create_managed_table(
     tx: &mut Transaction<'_, Postgres>,
     definition: &ManagedTableDefinition,
-) -> Result<CreatedManagedTable, Status> {
+) -> Result<i64, Status> {
     let modules = crate::capabilities::for_profile_on(&mut **tx, &definition.profile_name).await?;
     modules.validate_field_types(
         definition
@@ -250,7 +243,7 @@ pub(crate) async fn create_managed_table(
         crate::catalog::shared::entries::ValidationPolicy::Defaults,
     )
     .await?;
-    let mut create_sql = create_table_storage(
+    create_table_storage(
         tx,
         &definition.profile_name,
         &definition.table_name,
@@ -267,24 +260,17 @@ pub(crate) async fn create_managed_table(
         if column.virtual_value {
             continue;
         }
-        create_sql.push_str(";\n");
-        create_sql.push_str(
-            &attach_table_relationship(
-                tx,
-                &definition.profile_name,
-                &definition.table_name,
-                &column.physical_name,
-                *target_id,
-            )
-            .await?,
-        );
+        attach_table_relationship(
+            tx,
+            &definition.profile_name,
+            &definition.table_name,
+            &column.physical_name,
+            *target_id,
+        )
+        .await?;
     }
-    let index_sql = finalize_table_indexes(tx, definition).await?;
-    Ok(CreatedManagedTable {
-        table_definition_id,
-        create_sql,
-        index_sql,
-    })
+    finalize_table_indexes(tx, definition).await?;
+    Ok(table_definition_id)
 }
 
 pub(crate) async fn create_table_storage(
@@ -293,7 +279,7 @@ pub(crate) async fn create_table_storage(
     table: &str,
     columns: &[ManagedColumnDefinition],
     table_id: i64,
-) -> Result<String, Status> {
+) -> Result<(), Status> {
     let system = managed_system_ddl(profile, table);
     let mut definitions = system.leading_columns;
     for column in columns.iter().filter(|column| !column.virtual_value) {
@@ -338,7 +324,7 @@ pub(crate) async fn create_table_storage(
             .await
             .map_err(crate::error::internal)?;
     }
-    Ok(sql)
+    Ok(())
 }
 
 pub(crate) async fn attach_table_relationship(
@@ -347,7 +333,7 @@ pub(crate) async fn attach_table_relationship(
     table: &str,
     physical: &str,
     target_id: i64,
-) -> Result<String, Status> {
+) -> Result<(), Status> {
     let target = get_table_by_id(tx, target_id).await?;
     let sql = format!(
         "ALTER TABLE {}.{} ADD COLUMN {} BIGINT, ADD CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {}.{}(id)",
@@ -363,13 +349,13 @@ pub(crate) async fn attach_table_relationship(
         .execute(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
-    Ok(sql)
+    Ok(())
 }
 
 pub(crate) async fn finalize_table_indexes(
     tx: &mut Transaction<'_, Postgres>,
     definition: &ManagedTableDefinition,
-) -> Result<Vec<String>, Status> {
+) -> Result<(), Status> {
     let indexes = generate_index_sql(tx, definition).await?;
     for sql in &indexes {
         sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
@@ -377,7 +363,7 @@ pub(crate) async fn finalize_table_indexes(
             .await
             .map_err(crate::error::internal)?;
     }
-    Ok(indexes)
+    Ok(())
 }
 
 async fn generate_index_sql(

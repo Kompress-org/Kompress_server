@@ -952,7 +952,7 @@ async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
             .await
             .expect("post-commit abort lookup must succeed")
             .into_inner()
-            .success
+            .aborted
     );
 }
 

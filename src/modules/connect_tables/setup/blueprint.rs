@@ -35,10 +35,6 @@ fn portable(mut def: api::Connection) -> Result<api::Connection, Status> {
         }
         Ok(())
     })?;
-    // Every connected cell is locked, also a blank one. Older files still ask for it.
-    for pair in def.groups.iter_mut().flat_map(|group| &mut group.targets).flat_map(|target| &mut target.pairs) {
-        pair.lock_empty = false;
-    }
     Ok(def)
 }
 
@@ -55,9 +51,6 @@ fn omit_defaults(value: &mut Value) {
             }
             if object.contains_key("name") {
                 object.remove("id");
-            }
-            if object.get("lock_empty") == Some(&Value::Bool(false)) {
-                object.remove("lock_empty");
             }
             object.remove("profile_name");
             object.remove("revision");

@@ -263,7 +263,6 @@ pub(crate) async fn reset_module_defaults_for_actor(
         .await
         .map_err(crate::error::internal)?;
     Ok(ResetModuleDefaultsResponse {
-        success: true,
         table_revision,
     })
 }

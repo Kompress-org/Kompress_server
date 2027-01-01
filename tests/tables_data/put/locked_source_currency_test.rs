@@ -930,6 +930,5 @@ async fn renaming_columns_cannot_shadow_a_source_currency_field() {
     )
     .await
     .expect("non-colliding renames must succeed");
-    assert!(response.success);
     assert_eq!(response.columns, renamed);
 }

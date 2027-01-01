@@ -44,7 +44,7 @@ class WorkloadTests(unittest.TestCase):
         def rpc(method, data, token):
             calls.append((method, data, token))
             if method.endswith("/PostTableData"):
-                return {"success": True, "insertedId": str(len(calls))}
+                return {"insertedId": str(len(calls))}
             self.assertEqual([call[1]["data"]["account"] for call in calls[:-1]], ["311", "601"])
             return {"id": "7"}
 
@@ -170,12 +170,12 @@ class ResultTests(unittest.TestCase):
 
     def test_response_semantics_are_checked(self):
         catalog = cases(SIZES["small"], 42, {}, 1)
-        for name, value in (("customer-insert", {"success": False}), ("customer-read", {}),
+        for name, value in (("customer-insert", {}), ("customer-read", {}),
                             ("sql-indexed", {}), ("analytics-select", [{"rowCount": "100"}])):
             with self.assertRaises(RuntimeError):
                 validate_response(catalog[name], value)
         validate_response(catalog["sql-scan"], {})
-        validate_response(catalog["customer-insert"], {"success": True, "insertedId": "1"})
+        validate_response(catalog["customer-insert"], {"insertedId": "1"})
 
     def test_public_raw_removes_authentication_options(self):
         raw = {**raw_sample(), "options": {"metadata": {"authorization": "Bearer secret"}}}
@@ -270,7 +270,7 @@ class PipelineTests(TemporaryTest):
                 pending[:] = data["rows"]
                 return {"stagedRows": str(len(pending)), "totalStagedRows": str(len(pending))}
             if method.endswith("/CommitTableDataImport"):
-                return {"success": True, "insertedRows": str(len(pending))}
+                return {"insertedRows": str(len(pending))}
             if method.endswith("/GetLastTableData"):
                 return {"lastId": str(sizes[data["tableName"]])}
             self.fail(method)
@@ -300,7 +300,7 @@ class PipelineTests(TemporaryTest):
                 return {"importId": "session"}
             if calls[-1] == "StageTableDataImport":
                 return {"stagedRows": 0}
-            return {"success": True}
+            return {}
 
         fixture = Fixture(SimpleNamespace(rpc=rpc, stage=lambda message, **kwargs: None), SIZES["small"])
         fixture.tokens.update({"admin": "admin-token", "data": "data-token"})

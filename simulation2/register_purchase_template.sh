@@ -56,6 +56,6 @@ jq -cn --arg profile "$PROFILE" --arg template "$TEMPLATE_NAME" --argjson versio
     {field_path:"items[].line_total",collection_path:"items[]",column_name:"line_total"}
   ]
 }' | grpcurl -plaintext -H "authorization: $ADMIN_BEARER" -d @ \
-  "$SERVER" kompress.table_definition.TableDefinition/ApplyInvoiceTemplateTable | jq -e '.success == true' >/dev/null
+  "$SERVER" kompress.table_definition.TableDefinition/ApplyInvoiceTemplateTable | jq -e '.templateVersionId' >/dev/null
 
 printf 'Registered and enabled Typst purchase-invoice template version %s for %s.\n' "$version_id" "$PROFILE"

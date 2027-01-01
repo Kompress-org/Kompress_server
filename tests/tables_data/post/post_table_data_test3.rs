@@ -211,7 +211,6 @@ async fn test_correct_data_types_success(#[future] data_type_test_context: DataT
         data: value_writes(data),
     };
     let response = post_table_data(&context.pool, request, &indexer_tx).await.unwrap();
-    assert!(response.success);
     assert!(response.inserted_id > 0);
     let physical_columns = db_columns_for(
         &context.pool,
@@ -484,7 +483,6 @@ async fn test_null_values_for_all_types(#[future] data_type_test_context: DataTy
     };
 
     let response = post_table_data(&context.pool, request, &indexer_tx).await.unwrap();
-    assert!(response.success);
     let physical_columns = db_columns_for(
         &context.pool,
         &context.profile_name,
@@ -918,7 +916,6 @@ async fn test_mixed_null_and_valid_data(#[future] data_type_test_context: DataTy
         data: value_writes(data),
     };
     let response = post_table_data(&context.pool, request, &indexer_tx).await.unwrap();
-    assert!(response.success);
     let physical_columns = db_columns_for(
         &context.pool,
         &context.profile_name,

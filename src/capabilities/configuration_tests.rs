@@ -576,7 +576,7 @@ async fn rows_stay_readable_until_a_blueprint_is_committed(pool: sqlx::PgPool) {
     tokio::time::timeout(Duration::from_secs(20), setup_works(&pool)).await.expect("the setup waits for whoever reads rows");
     assert!(!importing.is_finished());
     drop(reading);
-    assert!(importing.await.unwrap().unwrap().success);
+    importing.await.unwrap().unwrap();
 }
 
 /// Neither has a limit for locks here, so a circle would never end.
@@ -606,7 +606,7 @@ async fn a_module_switch_and_a_new_table_during_a_setup_succeed_after_it(pool: s
     });
     let all = async { tokio::join!(importing, others) };
     let (imported, ()) = tokio::time::timeout(Duration::from_secs(60), all).await.expect("they wait for each other");
-    assert!(imported.unwrap().success);
+    imported.unwrap();
 }
 
 #[sqlx::test(migrations = false)]

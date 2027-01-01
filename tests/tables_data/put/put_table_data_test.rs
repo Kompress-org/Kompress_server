@@ -301,7 +301,6 @@ async fn test_update_table_data_success(#[future] test_context: TestContext) {
     let physical_columns = db_columns(&context, &["firma", "ulica"]).await;
 
     // Assert
-    assert!(response.success);
     assert_eq!(response.updated_id, record_id);
 
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -510,7 +509,6 @@ async fn test_update_with_empty_data_request(#[future] test_context: TestContext
     // Assert: An update with no fields should be a no-op and succeed.
     assert!(result.is_ok());
     let response = result.unwrap();
-    assert!(response.success);
     assert_eq!(response.updated_id, record_id);
     let firma_column = db_column(&context, "firma").await;
 

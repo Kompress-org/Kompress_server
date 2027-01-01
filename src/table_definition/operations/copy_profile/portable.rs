@@ -286,11 +286,6 @@ async fn import_attempt(
     verify_applied_tables(&mut tx, target, blueprint, &plan).await?;
     write_transaction::commit_schema(tx, Some(actor), setup.finish().await?).await?;
     Ok(ImportProfileBlueprintResponse {
-        success: true,
-        message: crate::i18n::text_args(
-            "server-final-cecb87d8b517",
-            &[("v0", format!("{}", target))],
-        ),
         tables_created: stats.tables_created,
         globals_created: stats.globals_created,
         globals_reused: stats.globals_reused,

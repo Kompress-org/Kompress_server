@@ -890,11 +890,11 @@ pub(crate) async fn execute_table_definition(
         row_display_columns,
         table_kind,
     };
-    let created_table = create_managed_table(tx, &managed_table).await?;
-    super::link_conditions::register(tx, created_table.table_definition_id,
+    let table_definition_id = create_managed_table(tx, &managed_table).await?;
+    super::link_conditions::register(tx, table_definition_id,
         &managed_table.table_name, &recipe_columns).await?;
     if !unique_groups.is_empty() {
-        super::unique_groups::replace(tx, created_table.table_definition_id,
+        super::unique_groups::replace(tx, table_definition_id,
             &managed_table.profile_name, &managed_table.table_name, unique_groups).await?;
     }
     if matches!(
@@ -903,7 +903,7 @@ pub(crate) async fn execute_table_definition(
     ) {
         crate::table_definition::recipe::record_created(
             tx,
-            created_table.table_definition_id,
+            table_definition_id,
             &recipe_columns,
             &recipe_aliases,
         )
@@ -911,7 +911,7 @@ pub(crate) async fn execute_table_definition(
     }
     crate::ledgers::posting::record_declared(
         tx,
-        created_table.table_definition_id,
+        table_definition_id,
         &ledger_postings,
         &managed_table.stored_columns,
     )
@@ -921,7 +921,7 @@ pub(crate) async fn execute_table_definition(
     }
     crate::column_types::row_currency::validate_table(
         &mut **tx,
-        created_table.table_definition_id,
+        table_definition_id,
     )
     .await?;
 
@@ -932,7 +932,7 @@ pub(crate) async fn execute_table_definition(
             crate::capabilities::DefinitionContext {
                 schema_id,
                 profile_name: &managed_table.profile_name,
-                table_definition_id: Some(created_table.table_definition_id),
+                table_definition_id: Some(table_definition_id),
                 table_name: &managed_table.table_name,
                 global,
                 profile_is_new,
@@ -941,14 +941,7 @@ pub(crate) async fn execute_table_definition(
             Some(&capability_state),
         )
         .await?;
-    Ok(TableDefinitionResponse {
-        success: true,
-        sql: format!(
-            "{}\n{}",
-            created_table.create_sql,
-            created_table.index_sql.join("\n")
-        ),
-    })
+    Ok(TableDefinitionResponse {})
 }
 
 #[cfg(test)]

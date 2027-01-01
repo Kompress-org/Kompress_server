@@ -1679,6 +1679,5 @@ async fn ledger_accounts_column_presentation_allows_renaming_with_currency_colum
     .await
     .expect("renaming columns on ledger_accounts must succeed");
 
-    assert!(response.success);
     assert_eq!(response.columns, requested);
 }

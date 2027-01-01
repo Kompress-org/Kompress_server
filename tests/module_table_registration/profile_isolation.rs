@@ -849,7 +849,7 @@ async fn import_sessions_are_owned_by_the_actor_and_recheck_the_destination_perm
             .await
             .unwrap()
             .into_inner()
-            .success
+            .aborted
     );
     let writer_import = fixture.begin_import(writer, "second").await;
     assert_eq!(

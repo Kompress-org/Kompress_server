@@ -257,25 +257,22 @@ async fn execute_put(
         }
         None => None,
     };
-    let mut sql_statements = Vec::new();
     let mut unique_groups = Vec::new();
     if !remove_column_ids.is_empty() {
         unique_groups = super::unique_groups::load(tx, table.id).await?;
-        sql_statements.push(
-            remove_columns(
-                tx,
-                &table,
-                &resolved.schema_name,
-                &stored_table_name,
-                &remove_column_ids,
-                cascade_delete_interactions,
-            )
-            .await?,
-        );
+        remove_columns(
+            tx,
+            &table,
+            &resolved.schema_name,
+            &stored_table_name,
+            &remove_column_ids,
+            cascade_delete_interactions,
+        )
+        .await?;
     }
 
     if let Some(prepared) = prepared_additions {
-        let response = match prepared {
+        match prepared {
             PreparedPutAdditions::Ordinary(prepared) => execute_add_columns(tx, prepared).await?,
             PreparedPutAdditions::WithProjections(request) => {
                 super::link_column_projection::execute_add_table_columns_with_projections(
@@ -284,7 +281,6 @@ async fn execute_put(
                 .await?
             }
         };
-        sql_statements.push(response.sql);
     }
 
     if let Some(plan) = replacement_plan {
@@ -297,8 +293,7 @@ async fn execute_put(
     }
 
     if rename_requested && new_table_name != stored_table_name {
-        sql_statements
-            .push(rename_table(tx, &resolved, &table, &stored_table_name, new_table_name).await?);
+        rename_table(tx, &resolved, &table, &stored_table_name, new_table_name).await?;
     }
 
     crate::catalog::shared::link_paths::validate_definition(tx, table.id).await?;
@@ -313,8 +308,6 @@ async fn execute_put(
             })?;
 
     Ok(PutTableDefinitionResponse {
-        success: true,
-        sql: sql_statements.join("\n"),
         table_revision,
         removed_column_ids: remove_column_ids,
     })
@@ -385,7 +378,7 @@ async fn rename_table(
     table: &StoredTable,
     old_name: &str,
     new_name: &str,
-) -> Result<String, Status> {
+) -> Result<(), Status> {
     // Serialize against creation and another rename of this visible name. The
     // namespace is shared with PostTableDefinition's table-scope lock.
     sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
@@ -537,10 +530,7 @@ async fn rename_table(
         })?;
     crate::table_definition::recipe::record_table_renamed(tx, table.id, old_name, new_name).await?;
 
-    Ok(std::iter::once(alter_table)
-        .chain(rename_index_sql)
-        .collect::<Vec<_>>()
-        .join("\n"))
+    Ok(())
 }
 
 async fn remove_columns(
@@ -550,7 +540,7 @@ async fn remove_columns(
     table_name: &str,
     remove_column_ids: &[i64],
     cascade_delete_interactions: bool,
-) -> Result<String, Status> {
+) -> Result<(), Status> {
     let columns = sqlx::query!(
         r#"SELECT id, physical_name, display_name, field_type, generated_from_physical_column
            FROM table_definition_columns
@@ -780,15 +770,11 @@ async fn remove_columns(
         .iter()
         .map(|physical| format!(r#"DROP COLUMN "{physical}""#))
         .collect::<Vec<_>>();
-    let alter_sql = if clauses.is_empty() {
-        String::new()
-    } else {
-        format!(
+    if !clauses.is_empty() {
+        let alter_sql = format!(
             r#"ALTER TABLE "{schema_name}"."{table_name}" {}"#,
             clauses.join(", ")
-        )
-    };
-    if !alter_sql.is_empty() {
+        );
         sqlx::query(sqlx::AssertSqlSafe(alter_sql.as_str()))
             .execute(&mut **tx)
             .await
@@ -834,7 +820,7 @@ async fn remove_columns(
         &removed.iter().map(|column| column.display_name.clone()).collect::<Vec<_>>(),
     )
     .await?;
-    Ok(alter_sql)
+    Ok(())
 }
 
 async fn reject_managed_or_scripted_columns(

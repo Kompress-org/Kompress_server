@@ -14,7 +14,7 @@ def validate_response(case, value):
             raise RuntimeError(f"{case.name}: empty or truncated analytics result")
     elif not isinstance(value, dict):
         raise RuntimeError(f"{case.name}: expected an object response")
-    elif case.response == "insert" and (not value.get("success") or int(value.get("insertedId", 0)) <= 0):
+    elif case.response == "insert" and int(value.get("insertedId", 0)) <= 0:
         raise RuntimeError(f"{case.name}: RPC returned OK without inserting a row")
     elif case.response == "row" and str(value.get("data", {}).get("id")) != str(case.sample["id"]):
         raise RuntimeError(f"{case.name}: missing or incorrect row identity")

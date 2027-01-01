@@ -12,6 +12,7 @@ use crate::{
 };
 use common::proto::kompress::{
     auth::{second_factor_proof::Value, two_factor_auth_server::TwoFactorAuth, *},
+    common::Empty,
     connection_management::ClientInfo,
 };
 use jiff_sqlx::ToSqlx;
@@ -395,8 +396,8 @@ impl TwoFactorService {
 impl TwoFactorAuth for TwoFactorService {
     async fn cancel_setup(
         &self,
-        mut request: Request<TwoFactorEmpty>,
-    ) -> Result<Response<TwoFactorEmpty>, Status> {
+        mut request: Request<Empty>,
+    ) -> Result<Response<Empty>, Status> {
         authenticate(&self.pool, &mut request).await?;
         let actor = binding(&request)?;
         let mut tx = self.pool.begin().await.map_err(crate::error::internal)?;
@@ -404,11 +405,11 @@ impl TwoFactorAuth for TwoFactorService {
         sqlx::query!("UPDATE auth_totp SET pending_secret = NULL, pending_session = NULL, pending_epoch = NULL, pending_expires = NULL WHERE user_id = $1 AND pending_session = $2", actor.user, actor.session)
             .execute(&mut *tx).await.map_err(crate::error::internal)?;
         tx.commit().await.map_err(crate::error::internal)?;
-        Ok(Response::new(TwoFactorEmpty {}))
+        Ok(Response::new(Empty {}))
     }
     async fn get_security_settings(
         &self,
-        mut request: Request<TwoFactorEmpty>,
+        mut request: Request<Empty>,
     ) -> Result<Response<SecuritySettings>, Status> {
         let actor = if request.metadata().contains_key("authorization") {
             authenticate(&self.pool, &mut request).await?;
@@ -546,8 +547,8 @@ impl TwoFactorAuth for TwoFactorService {
     }
     async fn revoke_other_sessions(
         &self,
-        mut request: Request<TwoFactorEmpty>,
-    ) -> Result<Response<TwoFactorEmpty>, Status> {
+        mut request: Request<Empty>,
+    ) -> Result<Response<Empty>, Status> {
         authenticate(&self.pool, &mut request).await?;
         let actor = binding(&request)?;
         let mut tx = self.pool.begin().await.map_err(crate::error::internal)?;
@@ -561,12 +562,12 @@ impl TwoFactorAuth for TwoFactorService {
             AuthEventRecord::new().subject_user(actor.user, ""),
         )
         .await;
-        Ok(Response::new(TwoFactorEmpty {}))
+        Ok(Response::new(Empty {}))
     }
     async fn verify_sensitive_action(
         &self,
         mut request: Request<VerifySensitiveActionRequest>,
-    ) -> Result<Response<TwoFactorEmpty>, Status> {
+    ) -> Result<Response<Empty>, Status> {
         rate_limit::check_login(&request)?;
         authenticate(&self.pool, &mut request).await?;
         let actor = binding(&request)?;
@@ -610,7 +611,7 @@ impl TwoFactorAuth for TwoFactorService {
                 .detail(actor.session.to_string()),
         )
         .await;
-        Ok(Response::new(TwoFactorEmpty {}))
+        Ok(Response::new(Empty {}))
     }
     async fn get_status(
         &self,
@@ -752,14 +753,14 @@ impl TwoFactorAuth for TwoFactorService {
     async fn cancel_login(
         &self,
         request: Request<CancelSecondFactorRequest>,
-    ) -> Result<Response<TwoFactorEmpty>, Status> {
+    ) -> Result<Response<Empty>, Status> {
         rate_limit::check_login(&request)?;
         let hash = crypto::token_hash(&request.get_ref().token)?;
         sqlx::query!("DELETE FROM auth_totp_challenges WHERE token_hash = $1", hash)
             .execute(&self.pool)
             .await
             .map_err(crate::error::internal)?;
-        Ok(Response::new(TwoFactorEmpty {}))
+        Ok(Response::new(Empty {}))
     }
     async fn complete_login(
         &self,

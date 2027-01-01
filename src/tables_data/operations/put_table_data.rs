@@ -512,8 +512,6 @@ async fn prepare_put(
     };
     if empty && stored.changes().is_empty() && touched_ledger_targets.rows.is_empty() {
         return Ok(PutStage::Early(PutTableDataResponse {
-            success: true,
-            message: crate::i18n::text("server-final-e5b951565823").into(),
             updated_id: record_id,
             row_revision: current_revision,
             module_records: Vec::new(),
@@ -696,8 +694,6 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     }
 
     let mut response = PutTableDataResponse {
-        success: true,
-        message: crate::i18n::text("server-final-70fe20558a8f").into(),
         updated_id: committed.id,
         row_revision: committed.revision,
         module_records: Vec::new(),
