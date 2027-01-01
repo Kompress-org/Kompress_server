@@ -431,6 +431,25 @@ fn a_column_read_from_several_places_needs_them_to_agree() {
 }
 
 #[test]
+fn line_breaks_in_attributes_and_text_are_kept_as_written() {
+    let document = parse("<a note='one\ntwo&#10;three'>one\r\ntwo</a>").unwrap();
+    assert_eq!(document.attributes[0].1, "one\ntwo\nthree");
+    assert_eq!(document.text, "one\ntwo");
+}
+
+#[test]
+fn an_element_that_floods_the_reader_with_namespaces_is_refused() {
+    let document = |count: usize| {
+        let namespaces: String = (0..count)
+            .map(|index| format!(" xmlns:p{index}='urn:{index}'"))
+            .collect();
+        format!("<a{namespaces}/>")
+    };
+    assert!(parse(&document(100)).is_ok());
+    assert!(parse(&document(1_000)).is_err());
+}
+
+#[test]
 fn documents_with_doctype_or_two_roots_are_rejected() {
     for xml in [
         r#"<!DOCTYPE a [<!ENTITY x "y">]><a>&x;</a>"#,

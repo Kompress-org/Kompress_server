@@ -100,7 +100,7 @@ fn parse_listing(input: impl BufRead) -> Result<Listing> {
                 field = e.local_name().as_ref().to_vec();
                 text.clear();
             }
-            Event::Text(e) => text.push_str(&quick_xml::escape::unescape(&e.xml_content()?)?),
+            Event::Text(e) => text.push_str(&quick_xml::escape::unescape(&e.xml11_content()?)?),
             Event::GeneralRef(e) => {
                 let name = e.decode()?;
                 let escaped = format!("&{name};");
