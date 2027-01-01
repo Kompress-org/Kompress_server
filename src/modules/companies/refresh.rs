@@ -127,7 +127,7 @@ async fn offers(
     lock_row: Option<i64>,
 ) -> Result<Vec<Offer>, Status> {
     let lock = if lock_row.is_some() { " FOR UPDATE OF r FOR SHARE OF d" } else { "" };
-    // Accepting a version may retain a manual link, but must never pin an automatic script result.
+    // Accepting a revision may retain a manual link, but must never pin an automatic script result.
     let sql = format!(
         "SELECT r.id, r.row_revision, r.{version} AS accepted, d.id AS company_id,
                 d.row_revision AS company_revision, d.source, d.status, d.registry_missing,
@@ -341,7 +341,7 @@ impl<'a> Writer<'a> {
         let offer = self.lock_offer(&mut tx, proposal).await?
             .filter(|offer| offer.outcome != CompanyCheckOutcome::NotFound)
             .ok_or_else(owner_move::stale)?;
-        // The user can authorize only this version of this link. The ordinary
+        // The user can authorize only this revision of this link. The ordinary
         // review computes and binds the resulting row, copies and ledger effects.
         let review = OwnerMoveReview {
             preview_token: confirmation.unwrap_or_default().to_owned(),

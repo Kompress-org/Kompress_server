@@ -169,7 +169,7 @@ pub(super) async fn overrides(
 }
 
 /// Report the actual positions the writer resolved, including independently
-/// refreshed fields that did not start at the link's original version.
+/// refreshed fields that did not start at the link's original revision.
 pub(super) async fn refreshed_sources(
     conn: &mut PgConnection,
     table: i64,
@@ -354,7 +354,7 @@ async fn run_attempt(
     let before = table.read(&mut tx, id).await?;
     let mut required = HashSet::new();
     for field in &fields {
-        // Registry facts are accepted as one company version. Manual overrides
+        // Registry facts are accepted as one company revision. Manual overrides
         // live on the referring row and can still be edited independently.
         if common::alias::canonical_table_name(&field.target_name) == common::company_registry::DIRECTORY_TABLE
             && choices.get(&field.output).copied().is_some_and(accepts_source)

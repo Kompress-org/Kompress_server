@@ -329,7 +329,7 @@ impl Companies for CompaniesService {
         // Reading company_directory grants the registry caches it is filled from.
         self.enabled(&input.profile_name, directory).await?;
         // Compare again under lock after the provider request. A delayed response
-        // must never roll a newer directory version back.
+        // must never roll a newer directory revision back.
         let observed = sqlx::query(
             "SELECT d.* FROM company_directory d JOIN schemas s ON s.id = d.schema_id
              WHERE s.name = $1 AND d.source = $2 AND d.source_id = $3",
@@ -350,7 +350,7 @@ impl Companies for CompaniesService {
             let cached = self.cached_detail(key)?;
             let (company, preview) = if let Some(record) = cached {
                 let details = self.czech_details(local.clone(), record.details).await?;
-                // Never overwrite a distinct directory version from a cached preview.
+                // Never overwrite a distinct directory revision from a cached preview.
                 if previous.as_ref().is_some_and(|saved| saved.missing || saved.details != details.0) {
                     self.czech_details(local, self.fresh_detail(key).await?.details).await?
                 } else {

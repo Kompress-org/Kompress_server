@@ -65,7 +65,7 @@ impl TableInteraction for TableInteractionService {
             resolve_visible_table(&self.db_pool, &request.profile_name, &request.table_name)
                 .await?;
         let table_id = resolved.table_definition_id;
-        // The version is read before the rules: a change between the two
+        // The revision is read before the rules: a change between the two
         // reads then fails the next save instead of being overwritten.
         let table_revision = sqlx::query_scalar::<_, i64>(
             "SELECT row_revision FROM table_definitions WHERE id = $1 AND deleted = FALSE",
