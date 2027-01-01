@@ -19,10 +19,46 @@ use common::system_column::{is_internal_column, is_system_column};
 use sqlx::PgPool;
 use sqlx::Row;
 use std::collections::HashMap;
-use tonic::{Request, Response, Status};
+use tonic::{Code, Request, Response, Status};
 
 pub struct Search2Service {
     pub db_pool: PgPool,
+}
+
+/// Why a structured search has no query to run.
+#[derive(Debug, thiserror::Error)]
+enum SearchError {
+    /// The request asks for something that cannot be searched.
+    #[error("{0}")]
+    InvalidRequest(String),
+    /// Nothing is wrong with the request. The status keeps its kind and its reference.
+    #[error(transparent)]
+    Failed(Status),
+}
+
+impl From<Status> for SearchError {
+    /// What the shared lookups find wrong with a request is an invalid request here too.
+    fn from(status: Status) -> Self {
+        match status.code() {
+            Code::InvalidArgument | Code::NotFound | Code::FailedPrecondition => {
+                Self::InvalidRequest(status.message().to_string())
+            }
+            _ => Self::Failed(status),
+        }
+    }
+}
+
+impl From<SearchError> for Status {
+    fn from(error: SearchError) -> Self {
+        match error {
+            SearchError::InvalidRequest(detail) => crate::i18n::status_args(
+                Code::InvalidArgument,
+                "server-template-0f790b3396f1",
+                &[("detail0", detail)],
+            ),
+            SearchError::Failed(status) => crate::error::from_error(&status),
+        }
+    }
 }
 
 #[tonic::async_trait]
@@ -53,13 +89,7 @@ impl Search2 for Search2Service {
         let req = request.into_inner();
 
         let (sql, bind_values, count_sql, column_mappings, row_display_columns) =
-            build_search_query(&self.db_pool, &req).await.map_err(|e| {
-                crate::i18n::status_args(
-                    tonic::Code::InvalidArgument,
-                    "server-template-0f790b3396f1",
-                    &[("detail0", format!("{}", e))],
-                )
-            })?;
+            build_search_query(&self.db_pool, &req).await?;
 
         let rows = execute_query(
             &self.db_pool,
@@ -115,28 +145,27 @@ async fn build_search_query(
         Vec<TableColumnMapping>,
         Vec<String>,
     ),
-    String,
+    SearchError,
 > {
     let profile_name = request.profile_name.trim();
     if profile_name.is_empty() {
-        return Err("profile_name is required".to_string());
+        return Err(SearchError::InvalidRequest("profile_name is required".to_string()));
     }
 
     let qualified_table = qualify_table_name_for_data(db_pool, profile_name, &request.table_name)
         .await
-        .map_err(|e| {
-            crate::i18n::text_args(
-                "server-detail-f176a2f7f30c",
-                &[("detail0", format!("{}", e))],
-            )
+        .map_err(|status| match SearchError::from(status) {
+            SearchError::InvalidRequest(detail) => SearchError::InvalidRequest(
+                crate::i18n::text_args("server-detail-f176a2f7f30c", &[("detail0", detail)]),
+            ),
+            failed => failed,
         })?;
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         db_pool,
         profile_name,
         &request.table_name,
     )
-    .await
-    .map_err(|e| format!("Table lookup error: {}", e))?;
+    .await?;
     let table_def = sqlx::query!(
         r#"
         SELECT id, columns, row_display_columns
@@ -147,26 +176,26 @@ async fn build_search_query(
     )
     .fetch_optional(db_pool)
     .await
-    .map_err(|e| format!("Table lookup error: {}", e))?
+    .map_err(|e| crate::error::internal_with("Table lookup error", e))?
     .ok_or_else(|| {
-        crate::i18n::text_args(
+        SearchError::InvalidRequest(crate::i18n::text_args(
             "server-detail-5820f1762ac5",
             &[("v0", format!("{}", request.table_name))],
-        )
+        ))
     })?;
     let table_definition_id = table_def.id;
     let row_display_columns = table_def.row_display_columns;
     let stored_columns: Vec<ColumnDefinition> = serde_json::from_value(table_def.columns)
-        .map_err(|e| format!("Column parsing error: {}", e))?;
+        .map_err(|e| crate::error::internal_with("Column parsing error", e))?;
     let column_mappings = load_table_column_mappings(db_pool, table_definition_id, &stored_columns)
         .await
-        .map_err(|e| format!("Column mapping lookup error: {}", e))?;
+        .map_err(|e| crate::error::internal_with("Column mapping lookup error", e))?;
     let internal_columns = load_internal_column_names(db_pool, table_definition_id)
         .await
-        .map_err(|e| format!("Internal column lookup error: {e}"))?;
+        .map_err(|e| crate::error::internal_with("Internal column lookup error", e))?;
     let currency_sources = {
-        let mut connection = db_pool.acquire().await.map_err(|e| e.to_string())?;
-        crate::column_types::row_currency::CurrencySources::load(&mut connection, table_definition_id, &column_mappings).await.map_err(|e| e.to_string())?
+        let mut connection = db_pool.acquire().await.map_err(crate::error::database)?;
+        crate::column_types::row_currency::CurrencySources::load(&mut connection, table_definition_id, &column_mappings).await?
     };
     let row_json = row_json_without_internal_columns(&internal_columns);
     let display_to_physical = display_to_physical_map(&column_mappings);
@@ -176,23 +205,20 @@ async fn build_search_query(
             field_type_sql(&mapping.field_type)
                 .map(|sql_type| (mapping.physical_name.clone(), sql_type))
                 .ok_or_else(|| {
-                    format!("Compound column type '{}' has no SQL type", mapping.field_type)
+                    crate::error::internal(format!("Compound column type '{}' has no SQL type", mapping.field_type))
                 })
         })
         .collect::<Result<std::collections::HashMap<_, _>, _>>()?;
     let option_aliases =
         crate::catalog::shared::option_aliases::load_output_aliases(db_pool, table_definition_id)
-            .await
-            .map_err(|error| error.to_string())?;
+            .await?;
 
     let mut conditions = vec!["deleted = FALSE".to_string()];
-    let source = crate::catalog::shared::table_source::load(db_pool, table_definition_id)
-        .await
-        .map_err(|error| error.message().to_string())?;
+    let source = crate::catalog::shared::table_source::load(db_pool, table_definition_id).await?;
     if source.has_retirement_columns() {
-        let mut conn = db_pool.acquire().await.map_err(|error| error.to_string())?;
+        let mut conn = db_pool.acquire().await.map_err(crate::error::database)?;
         let view = crate::tables_data::RetirementView::load(&mut conn, table_definition_id, &source)
-            .await.map_err(|error| error.message().to_string())?;
+            .await?;
         conditions.push(format!(
             "NOT EXISTS (SELECT 1 FROM {} retired WHERE retired.id = t.id AND retired.retired_at IS NOT NULL)",
             view.relation,
@@ -206,15 +232,13 @@ async fn build_search_query(
             &filter.column_name,
             &filter.value,
             &option_aliases,
-        )
-        .map_err(|error| error.message().to_string())?;
+        )?;
         if let Some(value) = filter.value2.as_mut() {
             *value = crate::catalog::shared::option_aliases::resolve_public_output_alias(
                 &filter.column_name,
                 value,
                 &option_aliases,
-            )
-            .map_err(|error| error.message().to_string())?;
+            )?;
         }
         let condition = build_filter_condition(
             &filter,
@@ -229,8 +253,7 @@ async fn build_search_query(
         if !text_query.trim().is_empty() {
             bind_values.push(format!("%{}%", text_query.to_lowercase()));
             if let Some(column) = crate::capabilities::registry()
-                .search_text_column(&request.table_name)
-                .map_err(|error| error.message().to_string())?
+                .search_text_column(&request.table_name)?
             {
                 conditions.push(format!(
                     "LOWER(t.{}) LIKE ${}",
@@ -281,7 +304,7 @@ async fn build_search_query(
         column_mappings.iter(),
         "t.",
         &currency_sources,
-    ).map_err(|e| e.to_string())?);
+    )?);
     let sql = format!(
         "SELECT {} FROM {} t WHERE {} {} {}",
         result_columns.join(", "),
@@ -328,7 +351,7 @@ fn build_filter_condition(
     display_to_physical: &std::collections::HashMap<String, String>,
     column_sql_types: &std::collections::HashMap<String, String>,
     bind_values: &mut Vec<String>,
-) -> Result<String, String> {
+) -> Result<String, SearchError> {
     let sql_column_name = resolve_public_column(&filter.column_name, display_to_physical)?;
     let sql_type = column_sql_types
         .get(&sql_column_name)
@@ -340,16 +363,16 @@ fn build_filter_condition(
             _ => None,
         })
         .ok_or_else(|| {
-            crate::i18n::text_args(
+            SearchError::InvalidRequest(crate::i18n::text_args(
                 "server-detail-6f24c5ecdfd8",
                 &[("v0", format!("{}", filter.column_name))],
-            )
+            ))
         })?;
     let parameter = |index: usize| format!("(${}::TEXT)::{}", index, sql_type);
 
     // TODO this needs further check
-    let filter_type =
-        FilterType::try_from(filter.filter_type).map_err(|_| "Invalid filter type".to_string())?;
+    let filter_type = FilterType::try_from(filter.filter_type)
+        .map_err(|_| SearchError::InvalidRequest("Invalid filter type".to_string()))?;
 
     let param_idx = bind_values.len() + 1;
 
@@ -374,7 +397,7 @@ fn build_filter_condition(
             let upper_bound = filter
                 .value2
                 .as_ref()
-                .ok_or_else(|| "Range filter requires value2".to_string())?;
+                .ok_or_else(|| SearchError::InvalidRequest("Range filter requires value2".to_string()))?;
             bind_values.push(filter.value.clone());
             bind_values.push(upper_bound.clone());
             format!(
@@ -406,13 +429,11 @@ fn build_filter_condition(
 fn resolve_public_column(
     public_name: &str,
     display_to_physical: &std::collections::HashMap<String, String>,
-) -> Result<String, String> {
+) -> Result<String, SearchError> {
     let canonical = canonical_alias(public_name);
     let mut names = crate::catalog::shared::row_data::ColumnNames::default();
     for (alias, physical) in display_to_physical {
-        names
-            .insert(alias, physical)
-            .map_err(|error| error.to_string())?;
+        names.insert(alias, physical)?;
     }
     if let Ok(physical) = names.physical(public_name) {
         return Ok(physical.to_string());
@@ -421,18 +442,18 @@ fn resolve_public_column(
         .values()
         .any(|physical_name| physical_name == public_name)
     {
-        return Err(crate::i18n::text_args(
+        return Err(SearchError::InvalidRequest(crate::i18n::text_args(
             "server-template-bc294fec3d82",
             &[("v0", format!("{}", public_name))],
-        ));
+        )));
     }
     if is_system_column(&canonical) && !is_internal_column(&canonical) {
         return Ok(canonical);
     }
-    Err(crate::i18n::text_args(
+    Err(SearchError::InvalidRequest(crate::i18n::text_args(
         "server-template-bc294fec3d82",
         &[("v0", format!("{}", public_name))],
-    ))
+    )))
 }
 
 async fn execute_query(
@@ -488,16 +509,13 @@ async fn execute_query(
             let mut raw_json = row
                 .try_get::<serde_json::Value, _>("data")
                 .map_err(|error| {
-                    crate::error::internal(format!("Search row read failed: {}", error))
+                    crate::error::internal_with("Search row read failed", error)
                 })?;
             if let Some(object) = raw_json.as_object_mut() {
                 let created_at = row
                     .try_get::<Option<jiff_sqlx::Timestamp>, _>("__system_created_at")
                     .map_err(|error| {
-                        crate::error::internal(format!(
-                            "Search creation time read failed: {}",
-                            error
-                        ))
+                        crate::error::internal_with("Search creation time read failed", error)
                     })?;
                 object.insert(
                     "created_at".to_string(),
@@ -536,7 +554,7 @@ async fn execute_query(
             let mut remapped_json = remap_row_json_to_display_names(raw_json, column_mappings)
                 .map_err(Status::failed_precondition)?;
             let id = row.try_get("id").map_err(|error| {
-                crate::error::internal(format!("Search id read failed: {}", error))
+                crate::error::internal_with("Search id read failed", error)
             })?;
             projections.apply(id, &mut remapped_json)?;
             if let Some(object) = remapped_json.as_object_mut() {
@@ -607,9 +625,94 @@ fn json_text(value: &serde_json::Value) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_filter_condition, resolve_public_column};
-    use common::proto::kompress::search2::{ColumnFilter, FilterType};
+    use super::{SearchError, build_filter_condition, build_search_query, resolve_public_column};
+    use crate::error::{internal_with, reported};
+    use common::proto::kompress::search2::{ColumnFilter, FilterType, Search2Request};
     use std::collections::HashMap;
+    use tonic::{Code, Status};
+
+    /// The client translates the message from its key and its argument.
+    fn assert_invalid_request(error: SearchError, detail: &str) {
+        let status = Status::from(error);
+        assert_eq!(status.code(), Code::InvalidArgument, "{status:?}");
+        assert_eq!(status.message(), format!("Query build error: {detail}"));
+        assert_eq!(status.metadata().get("kompress-message-key").unwrap(), "server-template-0f790b3396f1");
+        let arguments = status.metadata().get_bin("kompress-message-args-bin").unwrap().to_bytes().unwrap();
+        let arguments: HashMap<String, String> = serde_json::from_slice(&arguments).unwrap();
+        assert_eq!(arguments["detail0"], detail);
+    }
+
+    fn assert_reference(status: &Status) {
+        let (_, reference) = status.message().split_once("(reference: ").unwrap();
+        uuid::Uuid::parse_str(reference.trim_end_matches(')')).unwrap();
+    }
+
+    #[test]
+    fn an_invalid_filter_is_explained_to_the_client() {
+        let columns = HashMap::from([("customer".to_string(), "1".to_string())]);
+        let types = HashMap::from([("1".to_string(), "TEXT".to_string())]);
+        let filter = |column: &str, filter_type: i32| {
+            let filter = ColumnFilter {
+                column_name: column.to_string(),
+                filter_type,
+                value: "a".to_string(),
+                value2: None,
+            };
+            build_filter_condition(&filter, &columns, &types, &mut Vec::new()).unwrap_err()
+        };
+        assert_invalid_request(
+            filter("supplier", FilterType::Equals as i32),
+            "Column alias 'supplier' was not found",
+        );
+        assert_invalid_request(filter("customer", FilterType::Range as i32), "Range filter requires value2");
+        assert_invalid_request(filter("customer", 99), "Invalid filter type");
+    }
+
+    #[test]
+    fn a_failure_of_the_database_keeps_its_kind_and_its_reference() {
+        for (error, code) in [
+            (reported("42P01", "tabuľka chýba"), Code::Internal),
+            (reported("40001", "súbežná zmena"), Code::Aborted),
+            (reported("55P03", "zámok nebol voľný včas"), Code::DeadlineExceeded),
+            (sqlx::Error::PoolTimedOut, Code::DeadlineExceeded),
+        ] {
+            let original = internal_with("Table lookup error", error);
+            let status = Status::from(SearchError::from(original.clone()));
+            assert_eq!(status.code(), code);
+            assert_eq!(status.message(), original.message());
+        }
+    }
+
+    #[test]
+    fn ambiguous_stored_aliases_are_no_invalid_request() {
+        let columns = HashMap::from([
+            ("Customer".to_string(), "1".to_string()),
+            ("customer".to_string(), "2".to_string()),
+        ]);
+        let status = Status::from(resolve_public_column("customer", &columns).unwrap_err());
+        assert_eq!(status.code(), Code::Internal);
+        assert_reference(&status);
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn query_construction_tells_a_wrong_table_from_a_failed_lookup(pool: sqlx::PgPool) {
+        let request = |profile: &str| Search2Request {
+            profile_name: profile.to_string(),
+            table_name: "missing".to_string(),
+            ..Default::default()
+        };
+        // Without its catalog the database fails, whatever was asked for.
+        let status = Status::from(build_search_query(&pool, &request("firma")).await.unwrap_err());
+        assert_eq!(status.code(), Code::Internal);
+        assert!(status.message().contains("SQLSTATE 42P01"), "{}", status.message());
+        assert_reference(&status);
+
+        crate::db::migrate(&pool).await.unwrap();
+        let error = build_search_query(&pool, &request("firma")).await.unwrap_err();
+        assert_invalid_request(error, "Invalid table name: Table not found");
+        let error = build_search_query(&pool, &request(" ")).await.unwrap_err();
+        assert_invalid_request(error, "profile_name is required");
+    }
 
     #[test]
     fn resolves_an_alias_to_its_real_column_name() {
