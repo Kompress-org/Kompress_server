@@ -316,7 +316,7 @@ pub(super) async fn watch(
     let mut changes = db.record_changes.subscribe(db.pool()).await?;
     let pool = db.pool().clone();
     let (sender, receiver) = mpsc::channel(16);
-    tokio::spawn(async move {
+    db.shutdown.spawn(async move {
         if sender.send(Ok(resync())).await.is_err() {
             return;
         }
@@ -350,8 +350,14 @@ pub(super) async fn watch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::jwt::Claims;
     use crate::db::notices::break_listeners;
+    use crate::tables_data::grpc::TablesDataService;
+    use common::proto::kompress::tables_data::{
+        tables_data_client::TablesDataClient, tables_data_server::TablesDataServer,
+    };
     use tokio::time::timeout;
+    use tonic::transport::{Server, server::TcpIncoming};
 
     const SOON: Duration = Duration::from_secs(10);
 
@@ -365,6 +371,39 @@ mod tests {
         sqlx::query("SELECT pg_notify($1, '2:0')").bind(CHANNEL).execute(&pool).await.unwrap();
         let change = Notice::Records { table: 2, scope: ChangeScope::Table };
         assert_eq!(timeout(SOON, watcher.recv()).await.unwrap(), Ok(change));
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn an_open_stream_ends_and_lets_the_server_stop(pool: PgPool) {
+        crate::db::migrate(&pool).await.unwrap();
+        let actor: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+            .fetch_one(&pool).await.unwrap();
+        let db = DatabaseContext::uncached(pool);
+        let (indexer_tx, _commands) = mpsc::channel(1);
+        let service = TablesDataServer::with_interceptor(
+            TablesDataService { db_pool: db.clone(), indexer_tx },
+            move |mut request: Request<()>| -> Result<Request<()>, Status> {
+                request.extensions_mut().insert(Claims { sub: actor, exp: i64::MAX, iat: 0, epoch: 0 });
+                Ok(request)
+            },
+        );
+        let incoming = TcpIncoming::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = incoming.local_addr().unwrap();
+        let shutdown = db.shutdown.clone();
+        let server = tokio::spawn(
+            Server::builder()
+                .add_service(service)
+                .serve_with_incoming_shutdown(incoming, async move { shutdown.begun().await }),
+        );
+        let mut client = TablesDataClient::connect(format!("http://{address}")).await.unwrap();
+        let request = WatchRecordChangesRequest { profile_name: "global".into() };
+        let mut stream = client.watch_record_changes(request).await.unwrap().into_inner();
+        let first = timeout(SOON, stream.message()).await.unwrap().unwrap().unwrap();
+        assert_eq!(first.kind(), RecordChangeKind::Resync);
+
+        db.shutdown.begin();
+        assert!(timeout(SOON, stream.message()).await.unwrap().unwrap().is_none());
+        timeout(SOON, server).await.unwrap().unwrap().unwrap();
     }
 
     #[test]

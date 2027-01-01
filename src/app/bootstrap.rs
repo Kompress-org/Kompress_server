@@ -176,19 +176,19 @@ pub async fn run_server(
     // token and rejects one whose session has been revoked, so authentication is
     // a property of being routed to rather than something each handler repeats.
     let auth_layer = AuthLayer::new(db_pool.clone());
-    let _ecb_importer = if std::env::var_os("DISABLE_ECB_IMPORTER").is_some() {
+    let ecb_importer = if std::env::var_os("DISABLE_ECB_IMPORTER").is_some() {
         None
     } else {
         Some(spawn_ecb_importer(background.clone())?)
     };
     let invoice_tracking = crate::modules::einvoicing::spawn_tracking(database.on(background.clone()), indexer_tx.clone());
     let company_updates = companies_service.start_reconciliation(background.clone());
-    let _cz_company_sync = if std::env::var_os("DISABLE_CZ_COMPANY_SYNC").is_some() {
+    let cz_company_sync = if std::env::var_os("DISABLE_CZ_COMPANY_SYNC").is_some() {
         None
     } else {
         Some(crate::modules::companies_cz::sync::spawn(background.clone(), data_pool.clone(), companies_service.wake.clone()))
     };
-    let _sk_company_sync = if std::env::var_os("DISABLE_SK_COMPANY_SYNC").is_some() {
+    let sk_company_sync = if std::env::var_os("DISABLE_SK_COMPANY_SYNC").is_some() {
         None
     } else {
         Some(crate::modules::companies_sk::sync::spawn(background.clone(), data_pool.clone(), companies_service.wake.clone()))
@@ -285,22 +285,40 @@ pub async fn run_server(
     );
     #[cfg(feature = "tantivy")]
     let server = server.add_service(auth_layer.wrap(SearcherServer::new(search_service)));
-    let server_result = server
+    let stop = || {
+        database.shutdown.begin();
+        invoice_tracking.abort();
+        company_updates.abort();
+        for job in [&ecb_importer, &cz_company_sync, &sk_company_sync].into_iter().flatten() {
+            job.abort();
+        }
+    };
+    let serving = server
         .add_service(auth_layer.wrap(SearchAdminServiceServer::new(search_admin_service)))
         .add_service(auth_layer.wrap(SearchHealthServiceServer::new(search_health_service)))
         .add_service(auth_layer.wrap(Search2Server::new(search2_service)))
         .add_service(auth_layer.wrap(AnalyticsServiceServer::new(analytics_service)))
         .add_service(auth_layer.wrap(ReportingServiceServer::new(reporting_service)))
         .add_service(reflection_service)
-        .serve_with_shutdown(addr, shutdown_signal())
-        .await;
+        .serve_with_shutdown(addr, async {
+            shutdown_signal().await;
+            tracing::info!("Stopping the server");
+            // The port is free from now on, so another server may already do this work.
+            stop();
+        });
+    let server_result = database.shutdown.finish(serving).await.unwrap_or_else(|| {
+        tracing::warn!("Some calls are still open; stopping without them");
+        Ok(())
+    });
 
-    invoice_tracking.abort();
-    company_updates.abort();
+    stop();
     drop(indexer_tx);
     #[cfg(feature = "tantivy")]
-    if let Err(error) = indexer_worker.await {
-        tracing::error!(%error, "Search indexer task failed during shutdown");
+    match database.shutdown.finish(indexer_worker).await {
+        Some(Ok(())) => {}
+        Some(Err(error)) => tracing::error!(%error, "Search indexer task failed during shutdown"),
+        // What it has not written stays marked in the database for the next start.
+        None => tracing::warn!("Search indexer was still busy at the end of the shutdown"),
     }
     server_result?;
 

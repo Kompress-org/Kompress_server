@@ -880,7 +880,7 @@ impl Eshop for EshopService {
         storage::scope(&self.db_pool, &profile).await?;
         let mut events = self.worker.subscribe();
         let (sender, receiver) = mpsc::channel(16);
-        tokio::spawn(async move {
+        self.db_pool.shutdown.spawn(async move {
             loop {
                 match events.recv().await {
                     Ok(status) if status.profile_name == profile => {
