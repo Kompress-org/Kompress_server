@@ -357,8 +357,8 @@ fn storage_error(
     {
         return status;
     }
-    if update && crate::error::is_passing(&error) {
-        return internal_with("Failed to update the row", error);
+    if update && let Some(status) = crate::error::passing_by_code("Failed to update the row", &error) {
+        return status;
     }
     if let Some(db) = error.as_database_error() {
         match db.code().as_deref() {

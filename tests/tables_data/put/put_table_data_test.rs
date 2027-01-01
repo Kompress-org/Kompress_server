@@ -681,6 +681,74 @@ async fn test_concurrent_updates_different_records(#[future] test_context: TestC
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
+async fn a_conflicting_update_shows_the_sqlstate_and_no_words_of_the_database(
+    #[future] test_context: TestContext,
+) {
+    let context = test_context.await;
+    let row = create_initial_test_row(
+        &context,
+        HashMap::from([("firma".to_string(), string_to_proto_value("Original"))]),
+    )
+    .await;
+    let relation = format!(r#""{}"."{}""#, context.profile_name, context.table_name);
+    // Sequence increments survive rollback, so they count the attempts.
+    sqlx::query("CREATE SEQUENCE update_attempts").execute(&context.pool).await.unwrap();
+
+    for (state, words) in [
+        ("40001", "could not serialize access due to concurrent update"),
+        ("40001", "nebolo možné serializovať prístup"),
+        ("40P01", "zistené uviaznutie"),
+        ("55P03", "zámok nebol voľný včas"),
+    ] {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "ALTER SEQUENCE update_attempts RESTART;
+             CREATE OR REPLACE FUNCTION public.refuse_update() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 PERFORM nextval('public.update_attempts');
+                 RAISE EXCEPTION '{words}: %', TG_RELID::regclass USING ERRCODE = '{state}';
+             END; $$;
+             CREATE OR REPLACE TRIGGER refuse_update BEFORE UPDATE ON {relation}
+                 FOR EACH ROW EXECUTE FUNCTION public.refuse_update();"
+        )))
+        .execute(context.pool.pool())
+        .await
+        .unwrap();
+        let request = PutTableDataRequest {
+            profile_name: context.profile_name.clone(),
+            table_name: context.table_name.clone(),
+            id: row.id,
+            data: value_writes([("firma".to_string(), string_to_proto_value("Changed"))]),
+            expected_revision: row.row_revision,
+        };
+        let status = put_table_data(&context.pool, request, &context.indexer_tx).await.unwrap_err();
+        let attempts: i64 = sqlx::query_scalar("SELECT last_value FROM update_attempts")
+            .fetch_one(&context.pool)
+            .await
+            .unwrap();
+
+        if state == "55P03" {
+            assert_eq!(status.code(), tonic::Code::DeadlineExceeded);
+            assert!(status.message().starts_with("Another change"), "{}", status.message());
+            assert_eq!(attempts, 1);
+        } else {
+            assert_eq!(status.code(), tonic::Code::Aborted);
+            let (shown, reference) = status.message().split_once(" (reference: ").unwrap();
+            assert_eq!(
+                shown,
+                format!("Concurrent database transaction conflict: Failed to update the row: SQLSTATE {state}")
+            );
+            uuid::Uuid::parse_str(reference.trim_end_matches(')')).unwrap();
+            assert!(attempts > 1, "a conflict is tried again");
+        }
+        for hidden in [words, context.table_name.as_str()] {
+            assert!(!status.message().contains(hidden), "{}", status.message());
+        }
+    }
+}
+
+#[rstest]
+#[tokio::test]
+#[parallel(db)]
 async fn update_never_deletes_a_record(#[future] test_context: TestContext) {
     // Arrange
     let context = test_context.await;

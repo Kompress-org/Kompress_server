@@ -48,6 +48,19 @@ pub(crate) fn is_passing(error: &sqlx::Error) -> bool {
     Passing::of(error).is_some()
 }
 
+/// For an answer that leaves out PostgreSQL's own words. They depend on the
+/// language of the database and can name internal objects, the SQLSTATE does
+/// not. The words go to the log only. `None` is a real failure.
+pub(crate) fn passing_by_code(context: &str, error: &sqlx::Error) -> Option<Status> {
+    let passing = Passing::of(error)?;
+    tracing::warn!(%error, context, "another change was in the way");
+    let detail = match error.as_database_error().and_then(|database| database.code()) {
+        Some(code) => format!("{context}: SQLSTATE {code}"),
+        None => context.to_string(),
+    };
+    Some(failed_status(Some(passing), detail))
+}
+
 /// Records the full internal failure and returns its detail and reference to the client.
 /// Pass a database error as it is. Once it is text, nobody can tell a conflict
 /// or a long wait from a real failure.
@@ -58,20 +71,20 @@ pub fn internal(detail: impl Display + 'static) -> Status {
 
 /// Like [`internal`], with what the server was doing in front of the error.
 pub(crate) fn internal_with(context: impl Display, error: impl Display + 'static) -> Status {
-    let text = format!("{context}: {error}");
+    let mut text = format!("{context}: {error}");
+    for cause in errors_in(&error).skip(1) {
+        push_cause(&mut text, cause);
+    }
     failed(&error, text)
 }
 
-fn failed(cause: &dyn Any, mut detail: String) -> Status {
+fn failed(cause: &dyn Any, detail: String) -> Status {
     // A failure on its way through the layers keeps its reference and its kind.
     if let Some(status) = errors_in(cause)
         .filter_map(|error| error.downcast_ref::<Status>())
         .find(|status| is_recorded(status))
     {
         return status.clone();
-    }
-    for error in errors_in(cause).skip(1) {
-        push_cause(&mut detail, error);
     }
     let passing = errors_in(cause)
         .filter_map(|error| error.downcast_ref::<sqlx::Error>())
@@ -304,7 +317,6 @@ mod tests {
                 super::database(error()),
                 super::database_with("Failed to save the row")(error()),
                 super::from_error(&error()),
-                super::internal(wrapped()),
                 super::internal_with("Failed to save the row", wrapped()),
                 super::from_error(wrapped().as_ref()),
                 super::internal(sqlx::migrate::MigrateError::ExecuteMigration(error(), 1)),
@@ -312,6 +324,41 @@ mod tests {
                 assert_eq!(status.code(), expected, "{code}: {status:?}");
                 assert!(std::error::Error::source(&status).unwrap().to_string().ends_with(message));
             }
+            assert_eq!(super::internal(wrapped()).code(), expected, "{code}");
+        }
+    }
+
+    #[test]
+    fn an_answer_by_code_is_the_same_for_every_database_message() {
+        let messages = [
+            "could not serialize access due to concurrent update",
+            "nebolo možné serializovať prístup",
+            "zistené uviaznutie v tabuľke \"firma\".\"c_17\"",
+        ];
+        for message in messages {
+            for code in ["40001", "40P01"] {
+                let status = super::passing_by_code("Failed to update the row", &reported(code, message)).unwrap();
+                assert!(crate::tables_data::retry::is_retryable_transaction_failure(&status));
+                let (shown, reference) = status.message().split_once(" (reference: ").unwrap();
+                assert_eq!(
+                    shown,
+                    format!("Concurrent database transaction conflict: Failed to update the row: SQLSTATE {code}")
+                );
+                uuid::Uuid::parse_str(reference.trim_end_matches(')')).unwrap();
+                // Neither the recorded detail nor another layer brings the words back.
+                let recorded = std::error::Error::source(&status).unwrap().to_string();
+                assert_eq!(recorded, format!("Failed to update the row: SQLSTATE {code}"));
+                assert_eq!(super::from_error(&status).message(), status.message());
+            }
+            let waited = super::passing_by_code("Failed to update the row", &reported("55P03", message)).unwrap();
+            assert_eq!(waited.code(), tonic::Code::DeadlineExceeded);
+            assert_eq!(
+                waited.message(),
+                "Another change of the tables or of the same data is still running. Try again in a moment."
+            );
+            let recorded = std::error::Error::source(&waited).unwrap().to_string();
+            assert_eq!(recorded, "Failed to update the row: SQLSTATE 55P03");
+            assert!(super::passing_by_code("Failed to update the row", &reported("XX000", message)).is_none());
         }
     }
 
