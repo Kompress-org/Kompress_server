@@ -867,7 +867,7 @@ async fn manual_unlock_reviews_price_line_vat_and_invoice_before_saving(pool: sq
     let vat = f.vat_row(invoice, 20).await;
     let line = f.line(vat, product, 2).await;
     let actor = history::editor(&f).await;
-    let locked = row_lifecycle::freeze_row(
+    let locked = row_lifecycle::lock_record_manually(
         &f.pool, PROFILE, "invoice", invoice, f.revision("invoice", invoice).await, Some(actor), "",
     ).await.unwrap();
     let product_history = f.history("product", product).await;
@@ -917,21 +917,21 @@ async fn locked_results_catch_up_on_unlock(pool: sqlx::PgPool) {
     let chair = f.insert("product", vec![("price", eur("10"))]).await;
     let invoice = f.invoice("1").await;
     let vat_row = f.vat_row(invoice, 23).await;
-    let frozen = f.line(vat_row, chair, 1).await;
+    let locked = f.line(vat_row, chair, 1).await;
     let columns = f.line(vat_row, chair, 1).await;
-    f.lock("line", frozen, RowLockLevel::Frozen, Vec::new()).await;
+    f.lock("line", locked, RowLockLevel::Locked, Vec::new()).await;
     let amount = f.physical("line", "amount").await;
     f.lock("line", columns, RowLockLevel::Columns, vec![amount]).await;
 
     f.update("product", chair, vec![("price", eur("20"))]).await;
-    assert_eq!(f.read("line", frozen, "amount").await, "10.00");
+    assert_eq!(f.read("line", locked, "amount").await, "10.00");
     assert_eq!(f.read("line", columns, "amount").await, "10.00");
     assert_eq!(f.read("vat_row", vat_row, "base").await, "20.00");
 
-    f.unlock("line", frozen).await;
-    assert_eq!(f.read("line", frozen, "amount").await, "20.00");
+    f.unlock("line", locked).await;
+    assert_eq!(f.read("line", locked, "amount").await, "20.00");
     f.update("product", chair, vec![("price", eur("30"))]).await;
-    assert_eq!(f.read("line", frozen, "amount").await, "30.00");
+    assert_eq!(f.read("line", locked, "amount").await, "30.00");
     assert_eq!(f.totals(invoice).await, ["40.00", "9.20", "49.20"]);
 }
 

@@ -10,7 +10,7 @@ use tonic::Status;
 use crate::catalog::shared::table_source::{self, TableSource};
 use crate::db::DatabaseContext;
 use crate::tables_data::operations::{live_results, record_versions, row_batch::TransactionScope, row_lifecycle};
-use crate::tables_data::row_locks::{self, FreezeState, RowLockLevel, RowLockSpec};
+use crate::tables_data::row_locks::{self, LockState, RowLockLevel, RowLockSpec};
 use crate::tables_data::write_transaction::OnFailure;
 use super::format::Format;
 use super::protocol::Protocol;
@@ -767,13 +767,13 @@ pub(super) async fn lock_source(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
     record_id: i64,
-) -> Result<(TableSource, FreezeState), Status> {
+) -> Result<(TableSource, LockState), Status> {
     let source = table_source::load(&mut **tx, table_id).await?;
     let Some((false, _)) = row_locks::lock_physical_row(tx, &source, record_id).await? else {
         return Err(crate::i18n::status(tonic::Code::NotFound, "server-row-lock-row-missing"));
     };
     let state = row_lifecycle::invoice_state(tx, &source, record_id).await?;
-    if state == FreezeState::Open {
+    if state == LockState::Unlocked {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-invoice-check-first"));
     }
     Ok((source, state))

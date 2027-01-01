@@ -847,7 +847,7 @@ async fn inspecting_a_locked_copy_requires_read_on_both_tables_but_never_allows_
     ]).await;
     let product = f.post("products", vec![("price", integer(100))]).await.unwrap();
     let line = f.post("lines", vec![("product", link_cell(product))]).await.unwrap();
-    f.freeze("lines", line).await.unwrap();
+    f.lock("lines", line).await.unwrap();
     f.put("products", product, vec![("price", integer(150))]).await.unwrap();
     let writer = crate::common::data_writer(&f.pool, &f.profile).await;
     let reader = actor(&f, "copy_reader", rbac::GUEST).await;

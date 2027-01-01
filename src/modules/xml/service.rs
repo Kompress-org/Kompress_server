@@ -143,7 +143,7 @@ pub(crate) async fn mapping_on(
     storage::load(connection, &mut Catalog::new(schema_id), name).await
 }
 
-/// A frozen record already has its values. Use the resolved mapping for
+/// A locked record already has its values. Use the resolved mapping for
 /// the same column-level diagnostics as a live export, without a row read.
 pub(crate) fn render_snapshot(
     mapping: &Mapping, template: &Template, record: &Record,

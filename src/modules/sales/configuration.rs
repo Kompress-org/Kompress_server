@@ -142,7 +142,7 @@ async fn release_document_locks(
         // Keep the original hold, including lines linked without ownership.
         row_locks::acquire_row_lock(tx, &source, schema, table, document, row_locks::RowLockSpec {
             owner_module: "manual".into(), owner_ref: "freeze".into(),
-            lock_level: row_locks::RowLockLevel::Frozen, locked_columns: Vec::new(),
+            lock_level: row_locks::RowLockLevel::Locked, locked_columns: Vec::new(),
             locked_by: actor, reason: String::new(),
         }).await?;
         row_locks::release_row_lock_changing(

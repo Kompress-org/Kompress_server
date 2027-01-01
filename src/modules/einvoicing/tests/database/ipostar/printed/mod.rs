@@ -1504,7 +1504,7 @@ async fn invoice_version_acceptance_keeps_the_final_order_once_across_retries(po
         (when (changed? "State") (create-version "Invoiced"))"#).await;
     let delivery = deliveries::seed(db, PROFILE, CHANNEL, order.invoice, false).await;
     let revision = values(db, YEAR, "postings", order.posting, &["row_revision"]).await[0].parse().unwrap();
-    let frozen = crate::tables_data::freeze_row(
+    let locked = crate::tables_data::lock_record_manually(
         db, YEAR, "postings", order.posting, revision, Some(case.actor), "",
     ).await.unwrap();
     sqlx::query("ALTER TABLE legal_archive ADD CONSTRAINT archive_unavailable CHECK (FALSE) NOT VALID")
@@ -1513,8 +1513,8 @@ async fn invoice_version_acceptance_keeps_the_final_order_once_across_retries(po
     assert_eq!(case.state(order).await, "k");
     assert!(sqlx::query_scalar::<_, bool>("SELECT seal_pending FROM einvoicing_deliveries WHERE id = $1")
         .bind(delivery.id).fetch_one(&pool).await.unwrap());
-    crate::tables_data::unfreeze_row(
-        db, YEAR, "postings", order.posting, frozen.row_revision, Some(case.actor), "",
+    crate::tables_data::unlock_record_manually(
+        db, YEAR, "postings", order.posting, locked.row_revision, Some(case.actor), "",
     ).await.unwrap();
 
     // Sequence increments survive rollback. The first capture must restart the whole seal.

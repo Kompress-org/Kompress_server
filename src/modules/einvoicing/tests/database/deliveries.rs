@@ -61,22 +61,22 @@ pub(crate) async fn seed(
         .bind(sources).bind(window).bind(sandbox)
         .fetch_one(&mut *tx).await.unwrap();
 
-    // A person froze the invoice first, unless it still followed its source or was already sealed.
+    // A person locked the invoice first, unless it still followed its source or was already sealed.
     let source = crate::catalog::shared::table_source::load(&mut *tx, table).await.unwrap();
     let follows: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM table_connection_reviews WHERE target_table = $1 AND target_id = $2)",
     ).bind(table).bind(record).fetch_one(&mut *tx).await.unwrap();
-    let frozen = row_locks::list_row_locks(&mut tx, schema, table, record).await.unwrap().iter()
+    let locked = row_locks::list_row_locks(&mut tx, schema, table, record).await.unwrap().iter()
         .any(|lock| lock.lock_level == RowLockLevel::Sealed || (lock.owner_module == "manual" && lock.owner_ref == "freeze"));
     let lock = |module: &str, reference: String| RowLockSpec {
         owner_module: module.into(),
         owner_ref: reference,
-        lock_level: RowLockLevel::Frozen,
+        lock_level: RowLockLevel::Locked,
         locked_columns: Vec::new(),
         locked_by: None,
         reason: String::new(),
     };
-    if !follows && !frozen {
+    if !follows && !locked {
         row_locks::acquire_row_lock(&mut tx, &source, schema, table, record, lock("manual", "freeze".into())).await.unwrap();
     }
     row_locks::acquire_row_lock(&mut tx, &source, schema, table, record, lock(ID, key.to_string())).await.unwrap();

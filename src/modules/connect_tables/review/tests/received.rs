@@ -469,7 +469,7 @@ async fn requested_sources_show_only_readable_bills_and_offer_unlinked_vat(pool:
         .await
         .unwrap()
         .unwrap();
-    tables_data::retire_row(
+    tables_data::retire_record(
         db,
         YEAR,
         "review_bills",

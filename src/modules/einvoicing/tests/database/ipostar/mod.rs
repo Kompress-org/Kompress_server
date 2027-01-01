@@ -448,7 +448,7 @@ async fn two_switches_from_one_snapshot_have_one_winner(pool: sqlx::PgPool) {
 
 #[sqlx::test(migrations = false)]
 async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPool) {
-    use common::proto::kompress::tables_data::{RecordDelivery, RowFreezeState};
+    use common::proto::kompress::tables_data::{RecordDelivery, RecordLockState};
     use digital_postman::{MlsStatus, TransferStatus::{Failed, Issued, Sending, Sent}};
     use storage::DeliveryStatus::{Accepted, Rejected, Submitted, Tested, Unconfirmed};
 
@@ -475,13 +475,13 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
         };
         let unlock = async || {
             let rev = super::values(&db, PROFILE, "einvoices", id, &["row_revision"]).await[0].parse().unwrap();
-            crate::tables_data::unfreeze_row(&db, PROFILE, "einvoices", id, rev, Some(actor), "").await
+            crate::tables_data::unlock_record_manually(&db, PROFILE, "einvoices", id, rev, Some(actor), "").await
         };
         let first = deliveries::seed(&db, PROFILE, CHANNEL, id, false).await;
         deliveries::answer(&db, first.id, Submitted, 202, "27", "QUEUED").await;
         let apply = |state, mls| postman::apply_test_transfer(&db, PROFILE, schema, &channel, first.id, state, sandbox, mls, false);
         assert_eq!(apply(Sending, None).await, None);
-        assert_eq!(state().await, (RowFreezeState::Frozen, RecordDelivery::Waiting));
+        assert_eq!(state().await, (RecordLockState::Locked, RecordDelivery::Waiting));
         assert!(unlock().await.is_err());
         assert_eq!(blocked().await, "server-outgoing-pending");
         assert!(crate::modules::einvoicing::archive::archive_delivery(&db, PROFILE, first.id, None).await.is_err());
@@ -536,13 +536,13 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
             } else {
                 (RecordDelivery::Undelivered, "Transfer failed")
             };
-            assert_eq!(state().await, (RowFreezeState::Sealed, delivery));
+            assert_eq!(state().await, (RecordLockState::Sealed, delivery));
             assert_eq!(reason(crate::auth::rbac::SUPERADMIN).await, expected);
             assert!(reason("no_source_access").await.is_empty());
             assert!(unlock().await.is_err());
             assert_eq!(blocked().await, "server-manual-duplicate");
         } else {
-            assert_eq!(state().await, (RowFreezeState::Frozen,
+            assert_eq!(state().await, (RecordLockState::Locked,
                 if sandbox { RecordDelivery::Tested } else { RecordDelivery::Refused }));
             unlock().await.unwrap();
             assert!(preview(&db, PROFILE, id).await.unwrap().can_issue);
@@ -553,7 +553,7 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
                 let result = postman::apply_test_transfer(&db, PROFILE, schema, &channel, real.id, Sent, false, None, false).await;
                 assert_eq!(result, Some(Accepted));
                 storage::retry_pending(&db, PROFILE).await;
-                assert_eq!(state().await, (RowFreezeState::Sealed, RecordDelivery::Delivered));
+                assert_eq!(state().await, (RecordLockState::Sealed, RecordDelivery::Delivered));
                 continue;
             }
             for _ in 0..2 {
@@ -1169,7 +1169,7 @@ async fn interrupted_delivery_stays_locked_without_background_replay(pool: sqlx:
     assert_eq!(original.submission_key, key.to_string());
     assert!(original.can_reconcile && !original.retried);
     let rev = super::values(&db, PROFILE, "einvoices", doc.id, &["row_revision"]).await[0].parse().unwrap();
-    let error = crate::tables_data::unfreeze_row(&db, PROFILE, "einvoices", doc.id, rev, Some(actor), "").await.unwrap_err();
+    let error = crate::tables_data::unlock_record_manually(&db, PROFILE, "einvoices", doc.id, rev, Some(actor), "").await.unwrap_err();
     assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-invoice-waiting");
 }
 
@@ -1178,7 +1178,7 @@ async fn interrupted_delivery_stays_locked_without_background_replay(pool: sqlx:
 async fn legacy_acceptance_seals_and_archives_xml_without_issuing_the_saved_template(pool: sqlx::PgPool) {
     use crate::documents::{self, DocumentFormat, DocumentTemplateVersionInput};
     use common::proto::kompress::{document_data::TextTemplateAttachment, table_definition::ApplyInvoiceTemplateTableRequest};
-    use common::proto::kompress::tables_data::{RecordDelivery, RowFreezeState};
+    use common::proto::kompress::tables_data::{RecordDelivery, RecordLockState};
 
     let (db, writer) = setup(&pool, &["documents"]).await;
     import_blueprint(&db, PROFILE, crate::modules::einvoicing::presets::SK_EFAKTURA, writer.actor).await;
@@ -1216,7 +1216,7 @@ async fn legacy_acceptance_seals_and_archives_xml_without_issuing_the_saved_temp
     let entry = crate::modules::legal_archive::service::get_entry(&db, PROFILE, saved.archive_id.unwrap()).await.unwrap();
     assert_eq!(entry.media_type, "application/xml");
     assert_eq!(entry.content, doc.preview.xml.as_bytes());
-    assert_eq!(record_state(&db, PROFILE, doc.id).await, (RowFreezeState::Sealed, RecordDelivery::Delivered));
+    assert_eq!(record_state(&db, PROFILE, doc.id).await, (RecordLockState::Sealed, RecordDelivery::Delivered));
     let mut tx = db.begin().await.unwrap();
     let issued: i64 = sqlx::query_scalar("SELECT count(*) FROM doc_draft_cycles WHERE finalized_at IS NOT NULL")
         .fetch_one(&mut *tx).await.unwrap();

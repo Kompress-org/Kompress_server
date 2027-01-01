@@ -421,7 +421,7 @@ async fn outside_link_still_protects_the_main_row(pool: PgPool) {
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn frozen_shared_row_refuses_a_transfer(pool: PgPool) {
+async fn locked_shared_row_refuses_a_transfer(pool: PgPool) {
     use tables_data::row_locks::{RowLockLevel, RowLockSpec, acquire_row_lock};
     let (f, table) = setup(pool).await;
     let a = item(&f).await;
@@ -440,7 +440,7 @@ async fn frozen_shared_row_refuses_a_transfer(pool: PgPool) {
         RowLockSpec {
             owner_module: "fixture".into(),
             owner_ref: "hold".into(),
-            lock_level: RowLockLevel::Frozen,
+            lock_level: RowLockLevel::Locked,
             locked_columns: vec![],
             locked_by: Some(f.actor),
             reason: String::new(),
@@ -452,7 +452,7 @@ async fn frozen_shared_row_refuses_a_transfer(pool: PgPool) {
     let error = delete(&f, "review_items", a).await.unwrap_err();
     assert_eq!(
         error.metadata().get("kompress-message-key").unwrap(),
-        "server-row-lock-frozen"
+        "server-row-lock-record"
     );
     assert_eq!(lock_sources(&f, table, row).await, [a]);
     assert!(!review(&f, b).await.created.contains(&("firm".into(), row)));

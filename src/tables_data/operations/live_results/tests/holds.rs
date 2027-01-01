@@ -126,7 +126,7 @@ impl Fixture {
         let boris = self.insert("customer", vec![("name", text("Boris"))]).await;
         let sale = self.insert("sale", vec![("customer", link(anna))]).await;
         let line = self.insert("sale_line", vec![("sale", link(sale)), ("amount", int(7))]).await;
-        self.lock("sale_line", line, RowLockLevel::Frozen, Vec::new()).await;
+        self.lock("sale_line", line, RowLockLevel::Locked, Vec::new()).await;
         self.update("sale", sale, vec![("customer", link(boris))]).await;
         assert_eq!(self.bought([anna, boris]).await, ["7", ""]);
         self.unlock("sale_line", line).await;
@@ -164,7 +164,7 @@ async fn a_sum_catches_up_once_its_row_is_unlocked(pool: sqlx::PgPool) {
     f.formula("bill", "total", r#"(steel_related_aggregate "sum" "entry" "amount" "entry")"#).await;
     let bill = f.insert("bill", vec![("name", text("A"))]).await;
     let entry = f.insert("entry", vec![("bill", link(bill)), ("amount", int(5))]).await;
-    f.lock("bill", bill, RowLockLevel::Frozen, Vec::new()).await;
+    f.lock("bill", bill, RowLockLevel::Locked, Vec::new()).await;
     f.update("entry", entry, vec![("amount", int(9))]).await;
     assert_eq!(f.read("bill", bill, "total").await, "5");
 
@@ -172,7 +172,7 @@ async fn a_sum_catches_up_once_its_row_is_unlocked(pool: sqlx::PgPool) {
     assert_eq!(f.read("bill", bill, "total").await, "9");
 }
 
-/// Freezing an invoice holds the rows it owns, and unlocking it lets go of
+/// Locking an invoice holds the rows it owns, and unlocking it lets go of
 /// all of them.
 #[sqlx::test(migrations = false)]
 async fn owned_rows_catch_up_with_their_owner(pool: sqlx::PgPool) {
@@ -185,7 +185,7 @@ async fn owned_rows_catch_up_with_their_owner(pool: sqlx::PgPool) {
     let bill = f.insert("bill", vec![("name", text("A"))]).await;
     let part = f.insert("part", vec![("bill", link(bill))]).await;
     let entry = f.insert("entry", vec![("part", link(part)), ("amount", int(5))]).await;
-    f.lock("bill", bill, RowLockLevel::Frozen, Vec::new()).await;
+    f.lock("bill", bill, RowLockLevel::Locked, Vec::new()).await;
     f.update("entry", entry, vec![("amount", int(9))]).await;
     assert_eq!(f.read("part", part, "total").await, "5");
 
@@ -416,8 +416,8 @@ async fn returning_to_draft_reviews_header_and_unowned_line_prices(pool: sqlx::P
 async fn unchanged_lookups_resume_after_manual_and_sales_unlock(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
     let [chair, deal, _] = sale(&f, "quote").await;
-    let lock = row_lifecycle::freeze_row(&f.pool, PROFILE, "deal", deal, f.revision("deal", deal).await, None, "").await.unwrap();
-    row_lifecycle::unfreeze_row(&f.pool, PROFILE, "deal", deal, lock.row_revision, None, "").await.unwrap();
+    let lock = row_lifecycle::lock_record_manually(&f.pool, PROFILE, "deal", deal, f.revision("deal", deal).await, None, "").await.unwrap();
+    row_lifecycle::unlock_record_manually(&f.pool, PROFILE, "deal", deal, lock.row_revision, None, "").await.unwrap();
     f.update("product", chair, vec![("price", eur("11"))]).await;
     assert_eq!(f.read("deal", deal, "price").await, "11.00");
     f.update("deal", deal, vec![("approval", text("sent"))]).await;
@@ -427,13 +427,13 @@ async fn unchanged_lookups_resume_after_manual_and_sales_unlock(pool: sqlx::PgPo
 }
 
 #[sqlx::test(migrations = false)]
-async fn releasing_a_temporary_freeze_resumes_links_beside_a_column_lock(pool: sqlx::PgPool) {
+async fn releasing_a_temporary_lock_resumes_links_beside_a_column_lock(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
     let [chair, deal, _] = sale(&f, "quote").await;
     let customer = f.physical("deal", "customer").await;
     f.lock("deal", deal, RowLockLevel::Columns, vec![customer]).await;
-    let lock = row_lifecycle::freeze_row(&f.pool, PROFILE, "deal", deal, f.revision("deal", deal).await, None, "").await.unwrap();
-    row_lifecycle::unfreeze_row(&f.pool, PROFILE, "deal", deal, lock.row_revision, None, "").await.unwrap();
+    let lock = row_lifecycle::lock_record_manually(&f.pool, PROFILE, "deal", deal, f.revision("deal", deal).await, None, "").await.unwrap();
+    row_lifecycle::unlock_record_manually(&f.pool, PROFILE, "deal", deal, lock.row_revision, None, "").await.unwrap();
     f.update("product", chair, vec![("price", eur("15"))]).await;
     assert_eq!(f.read("deal", deal, "price").await, "15.00");
 }
@@ -445,7 +445,7 @@ async fn another_lock_keeps_the_line_suspended(pool: sqlx::PgPool) {
     f.own("deal_line", "deal").await;
     f.update("product", chair, vec![("price", eur("100"))]).await;
     f.update("deal", deal, vec![("approval", text("sent"))]).await;
-    f.lock("deal_line", line, RowLockLevel::Frozen, vec![]).await;
+    f.lock("deal_line", line, RowLockLevel::Locked, vec![]).await;
     f.update("product", chair, vec![("price", eur("120"))]).await;
     let actor = history::editor(&f).await;
     let preview = f.draft("deal", deal, "approval", actor, "").await;

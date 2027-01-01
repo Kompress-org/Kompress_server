@@ -142,12 +142,12 @@ pub async fn seal_test_rows(pool: &sqlx::PgPool, profile: &str, table: &str, row
 pub async fn reviewed_unlock(
     pool: &DatabaseContext, profile: &str, table: &str, id: i64, revision: i64, retired: bool,
 ) {
-    use common::proto::kompress::tables_data::{RowLifecycleActionRequest, tables_data_server::TablesData};
+    use common::proto::kompress::tables_data::{RecordLifecycleActionRequest, tables_data_server::TablesData};
     let actor = data_writer(pool, profile).await;
     let (indexer_tx, _rx) = tokio::sync::mpsc::channel(8);
     let service = server::tables_data::grpc::TablesDataService { db_pool: pool.clone(), indexer_tx };
     let request = |preview_token| {
-        let mut request = tonic::Request::new(RowLifecycleActionRequest {
+        let mut request = tonic::Request::new(RecordLifecycleActionRequest {
             profile_name: profile.into(), table_name: table.into(), id, expected_revision: revision,
             preview_token, ..Default::default()
         });
@@ -155,11 +155,11 @@ pub async fn reviewed_unlock(
         request
     };
     if retired {
-        let preview = service.preview_unretire_row(request(String::new())).await.unwrap().into_inner();
-        service.unretire_row(request(preview.preview_token)).await.unwrap();
+        let preview = service.preview_restore_record(request(String::new())).await.unwrap().into_inner();
+        service.restore_record(request(preview.preview_token)).await.unwrap();
     } else {
-        let preview = service.preview_unfreeze_row(request(String::new())).await.unwrap().into_inner();
-        service.unfreeze_row(request(preview.preview_token)).await.unwrap();
+        let preview = service.preview_unlock_record_manually(request(String::new())).await.unwrap().into_inner();
+        service.unlock_record_manually(request(preview.preview_token)).await.unwrap();
     }
 }
 

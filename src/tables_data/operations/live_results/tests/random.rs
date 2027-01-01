@@ -56,7 +56,7 @@ impl Rng {
 #[derive(Debug, PartialEq)]
 struct Row {
     data: Value,
-    frozen: bool,
+    locked: bool,
     manual: bool,
     held: bool,
     stored: Value,
@@ -118,13 +118,13 @@ async fn snapshot(f: &Fixture, query: &str) -> Rows {
             .unwrap();
     rows.into_iter()
         .map(|(index, id, data, state, manual, held, stored)| {
-            let frozen =
-                row_locks::FreezeState::parse(&state).unwrap() != row_locks::FreezeState::Open;
+            let locked =
+                row_locks::LockState::parse(&state).unwrap() != row_locks::LockState::Unlocked;
             (
                 (TABLES[index as usize], id),
                 Row {
                     data,
-                    frozen,
+                    locked,
                     manual,
                     held,
                     stored,
@@ -163,7 +163,7 @@ fn verify(before: &Rows, after: &Rows, step: Option<Step>) {
             let check = |name: &str, expected: Option<i64>| {
                 assert_eq!(
                     row.get(name),
-                    if row.frozen { old(name) } else { expected },
+                    if row.locked { old(name) } else { expected },
                     "{table:?} {id} {name}"
                 );
             };
@@ -178,8 +178,8 @@ fn verify(before: &Rows, after: &Rows, step: Option<Step>) {
                 Product | Payment | Leaf => {}
                 Quote | Line => {
                     let current = after[&(Product, row.input("product"))].input("price");
-                    if table == Line { assert_eq!(row.held, row.frozen, "line {id}"); }
-                    let price = if row.frozen || table == Quote && previous.is_some() {
+                    if table == Line { assert_eq!(row.held, row.locked, "line {id}"); }
+                    let price = if row.locked || table == Quote && previous.is_some() {
                         old("price").unwrap()
                     } else {
                         current
@@ -386,14 +386,14 @@ fn generate(rng: &mut Rng, rows: &Rows) -> Step {
     let ids = |table| active(rows, table).map(|(id, _)| id).collect::<Vec<_>>();
     let lines = ids(Line);
     let payments = active(rows, Payment)
-        .filter(|(_, payment)| !rows[&(Invoice, payment.input("invoice"))].frozen)
+        .filter(|(_, payment)| !rows[&(Invoice, payment.input("invoice"))].locked)
         .map(|(id, _)| id)
         .collect::<Vec<_>>();
     let leaves = ids(Leaf);
     let value = rng.next(9) as i64 + 1;
     let line = rng.pick(&lines);
     let invoices = active(rows, Invoice)
-        .filter(|(_, row)| !row.frozen)
+        .filter(|(_, row)| !row.locked)
         .map(|(id, _)| id)
         .collect::<Vec<_>>();
     let vat = rng.pick(&ids(Vat));
@@ -411,7 +411,7 @@ fn generate(rng: &mut Rng, rows: &Rows) -> Step {
     if lines.len() < 12 {
         steps.push(AddLine(vat, product, value));
     }
-    if lines.len() > 2 && !rows[&(Line, line)].frozen {
+    if lines.len() > 2 && !rows[&(Line, line)].locked {
         steps.push(Delete(Line, line));
     }
     if !payments.is_empty() {
@@ -432,13 +432,13 @@ fn generate(rng: &mut Rng, rows: &Rows) -> Step {
             .map(|(id, _)| id)
             .collect::<Vec<_>>()
     };
-    let manual = candidates(|r| r.manual && !r.frozen);
+    let manual = candidates(|r| r.manual && !r.locked);
     if !manual.is_empty() {
         steps.push(Automatic(rng.pick(&manual)));
     }
     for table in [Invoice, Vat, Line, Root] {
         let id = rng.pick(&ids(table));
-        steps.push(if rows[&(table, id)].frozen {
+        steps.push(if rows[&(table, id)].locked {
             Unlock(table, id)
         } else {
             Lock(table, id)
@@ -489,7 +489,7 @@ async fn apply(f: &Fixture, step: Step) -> Result<(), Status> {
         }
         Move(line, vat) => f.try_update("line", line, vec![("vat", link(vat))]).await?,
         Delete(table, id) => f.delete(table.name(), id).await,
-        Lock(table, id) => f.lock(table.name(), id, RowLockLevel::Frozen, vec![]).await,
+        Lock(table, id) => f.lock(table.name(), id, RowLockLevel::Locked, vec![]).await,
         Unlock(table, id) => f.unlock(table.name(), id).await,
         Manual(id, value) => {
             let input = CellWrite {
@@ -534,9 +534,9 @@ async fn scenario(pool: sqlx::PgPool, seed: u64) {
         if let Err(error) = result {
             assert_eq!(rows, next, "refused operation changed stored data");
             let expected = match step {
-                Step::Edit(table, id, _) => rows[&(table, id)].frozen,
+                Step::Edit(table, id, _) => rows[&(table, id)].locked,
                 Step::Move(id, _) => rows[&(Line, id)].held,
-                Step::Manual(id, _) => rows[&(Line, id)].frozen,
+                Step::Manual(id, _) => rows[&(Line, id)].locked,
                 _ => false,
             };
             assert!(

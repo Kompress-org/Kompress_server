@@ -2,7 +2,7 @@
 
 use super::super::{try_type_over, values};
 use super::*;
-use common::proto::kompress::tables_data::{RecordDelivery, RowFreezeState};
+use common::proto::kompress::tables_data::{RecordDelivery, RecordLockState};
 
 const SALES: &str = "sales";
 const SENDER: &str = "0245:1234567890";
@@ -41,7 +41,7 @@ async fn an_invoice_follows_its_order_until_it_was_handed_over(pool: sqlx::PgPoo
     // The invoice stays open while it follows the order, and can be issued all the same.
     let first = preview(&db, PROFILE, draft.record_id).await.unwrap();
     assert!(first.can_issue && !first.requires_validation_override, "{}", report::issues(&first));
-    assert_eq!(record_state(&db, PROFILE, draft.record_id).await, (RowFreezeState::Open, RecordDelivery::None));
+    assert_eq!(record_state(&db, PROFILE, draft.record_id).await, (RecordLockState::Unlocked, RecordDelivery::None));
 
     // The order changes after the preview. Nothing is issued.
     try_type_over(&db, SALES, "orders", order, &[("Customer", &customer)]).await.unwrap();

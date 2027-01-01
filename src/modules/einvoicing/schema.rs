@@ -1,27 +1,27 @@
 //! Invoice status is live delivery metadata. No value is written to the invoice.
 use crate::column_types::registry::ColumnTypeSpec;
 use common::field_type::FieldType;
-use common::proto::kompress::tables_data::{RecordDelivery, RowFreezeState};
+use common::proto::kompress::tables_data::{RecordDelivery, RecordLockState};
 
 pub(super) const COLUMN_TYPES: &[ColumnTypeSpec] =
     &[ColumnTypeSpec::declarable(FieldType::EinvoiceStatus)
         .requiring_modules(&[super::ID])
         .projection_atomic()];
 
-pub(crate) fn badge(freeze: RowFreezeState, state: RecordDelivery) -> RecordDelivery {
-    if freeze == RowFreezeState::Open || state == RecordDelivery::Tested {
+pub(crate) fn badge(lock: RecordLockState, state: RecordDelivery) -> RecordDelivery {
+    if lock == RecordLockState::Unlocked || state == RecordDelivery::Tested {
         RecordDelivery::None
     } else {
         state
     }
 }
 
-fn label(freeze: RowFreezeState, state: RecordDelivery) -> &'static str {
-    match badge(freeze, state) {
-        RecordDelivery::None | RecordDelivery::Tested => match freeze {
-            RowFreezeState::Open => "draft",
-            RowFreezeState::Frozen => "locked",
-            RowFreezeState::Sealed | RowFreezeState::Unspecified => "unknown",
+fn label(lock: RecordLockState, state: RecordDelivery) -> &'static str {
+    match badge(lock, state) {
+        RecordDelivery::None | RecordDelivery::Tested => match lock {
+            RecordLockState::Unlocked => "draft",
+            RecordLockState::Locked => "locked",
+            RecordLockState::Sealed | RecordLockState::Unspecified => "unknown",
         },
         RecordDelivery::Waiting => "sent",
         RecordDelivery::Delivered => "delivered",
@@ -44,7 +44,7 @@ pub(crate) fn live_source(
 ) -> String {
     use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
     use RecordDelivery as D;
-    use RowFreezeState as F;
+    use RecordLockState as L;
     let states = [
         D::Waiting,
         D::Delivered,
@@ -56,13 +56,13 @@ pub(crate) fn live_source(
     ];
     let cases = states
         .into_iter()
-        .map(|state| format!("WHEN {} THEN '{}'", state as i32, label(F::Frozen, state)))
+        .map(|state| format!("WHEN {} THEN '{}'", state as i32, label(L::Locked, state)))
         .collect::<Vec<_>>()
         .join(" ");
     let (draft, locked, unknown) = (
-        label(F::Open, D::None),
-        label(F::Frozen, D::None),
-        label(F::Sealed, D::None),
+        label(L::Unlocked, D::None),
+        label(L::Locked, D::None),
+        label(L::Sealed, D::None),
     );
     let printed = super::printed::closed_sql(&schema.to_string(), &table.to_string(), "invoice.id");
     let status = format!(

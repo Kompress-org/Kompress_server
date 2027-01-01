@@ -17,10 +17,10 @@ use server::table_definition::lifecycle_policy::{
 use server::table_definition::{
     copy_profile, load_table_lifecycle_policy, post_table_definition, set_table_lifecycle_policy,
 };
-use server::tables_data::row_locks::FreezeState;
+use server::tables_data::row_locks::LockState;
 use server::tables_data::{
-    delete_table_data, freeze_row, get_table_data, post_table_data, put_table_data,
-    grpc::TablesDataService, unfreeze_row,
+    delete_table_data, lock_record_manually, get_table_data, post_table_data, put_table_data,
+    grpc::TablesDataService, unlock_record_manually,
 };
 use tokio::sync::mpsc;
 use tonic::{Code, Status};
@@ -331,9 +331,9 @@ impl Fixture {
         save_named(&self.pool, &self.profile, table, id, expected_revision).await.map(|_| ())
     }
 
-    pub(super) async fn freeze(&self, table: &str, id: i64) -> Result<FreezeState, Status> {
+    pub(super) async fn lock(&self, table: &str, id: i64) -> Result<LockState, Status> {
         let expected_revision = self.revision(table, id).await;
-        freeze_row(
+        lock_record_manually(
             &self.pool,
             &self.profile,
             table,
@@ -343,12 +343,12 @@ impl Fixture {
             "issued",
         )
         .await
-        .map(|outcome| outcome.freeze_state)
+        .map(|outcome| outcome.lock_state)
     }
 
-    pub(super) async fn unfreeze(&self, table: &str, id: i64, reason: &str) -> Result<FreezeState, Status> {
+    pub(super) async fn unlock(&self, table: &str, id: i64, reason: &str) -> Result<LockState, Status> {
         let expected_revision = self.revision(table, id).await;
-        unfreeze_row(
+        unlock_record_manually(
             &self.pool,
             &self.profile,
             table,
@@ -358,7 +358,7 @@ impl Fixture {
             reason,
         )
         .await
-        .map(|outcome| outcome.freeze_state)
+        .map(|outcome| outcome.lock_state)
     }
 
     pub(super) async fn read(&self, table: &str, id: i64, column: &str) -> String {
@@ -481,7 +481,7 @@ async fn suspended_lookup_keeps_current_values_nulls_and_labels_without_replacin
     f.put("customers", customer, vec![("city", text("Prague"))]).await.unwrap();
     let version = f.revision("customers", customer).await;
     f.put("orders", order, vec![("note", text("edited"))]).await.unwrap();
-    f.freeze("orders", order).await.unwrap();
+    f.lock("orders", order).await.unwrap();
     assert_eq!(f.revision("customers", customer).await, version);
     f.put("customers", customer, vec![("city", text("Brno")), ("district", text("Centre"))]).await.unwrap();
     assert_refused(f.put("orders", order, vec![("customer", link_cell(other))]).await);
@@ -537,7 +537,7 @@ async fn retirement_and_sealing_suspend_nested_owned_lookups_without_locking_ref
     let order = f.post("orders", vec![("title", text("A"))]).await.unwrap();
     let line = f.post("lines", vec![("order", link_cell(order))]).await.unwrap();
     let part = f.post("parts", vec![("line", link_cell(line)), ("customer", link_cell(customer))]).await.unwrap();
-    server::tables_data::retire_row(
+    server::tables_data::retire_record(
         &f.pool, &f.profile, "orders", order, f.revision("orders", order).await, None, "inactive", &f.indexer,
     ).await.unwrap();
     f.put("customers", customer, vec![("city", link_cell(b))]).await.unwrap();
@@ -565,10 +565,10 @@ async fn ownership_is_explicit_and_never_orphans_live_rows() {
     assert!(f.policy(&f.profile, &lines).await.is_default());
 
     f.put(&lines, line, vec![("invoice", link_cell(first))]).await.unwrap();
-    f.freeze(&orders, first).await.unwrap();
+    f.lock(&orders, first).await.unwrap();
     assert_refused(f.set_policy(&lines, owned_by("invoice")).await);
     assert!(f.policy(&f.profile, &lines).await.is_default());
-    f.unfreeze(&orders, first, "allow adopting lines").await.unwrap();
+    f.unlock(&orders, first, "allow adopting lines").await.unwrap();
     f.set_policy(&lines, owned_by("INVOICE")).await.unwrap();
     assert_refused(f.set_policy(&lines, TableLifecyclePolicy::default()).await);
     assert_refused(f.post(&lines, vec![("memo", text("missing"))]).await);
@@ -578,16 +578,16 @@ async fn ownership_is_explicit_and_never_orphans_live_rows() {
     f.put(&lines, line, vec![("memo", text("still assigned"))]).await.unwrap();
     assert_refused(f.delete(&orders, first).await);
 
-    f.freeze(&orders, first).await.unwrap();
+    f.lock(&orders, first).await.unwrap();
     assert_refused(f.put(&lines, line, vec![("invoice", link_cell(second))]).await);
     assert_refused(f.delete(&lines, line).await);
-    f.unfreeze(&orders, first, "reopen").await.unwrap();
-    f.freeze(&orders, second).await.unwrap();
+    f.unlock(&orders, first, "reopen").await.unwrap();
+    f.lock(&orders, second).await.unwrap();
     assert_refused(f.put(&lines, line, vec![("invoice", link_cell(second))]).await);
-    f.unfreeze(&orders, second, "reopen").await.unwrap();
-    f.freeze(&lines, line).await.unwrap();
+    f.unlock(&orders, second, "reopen").await.unwrap();
+    f.lock(&lines, line).await.unwrap();
     assert_refused(f.put(&lines, line, vec![("invoice", link_cell(second))]).await);
-    f.unfreeze(&lines, line, "reopen").await.unwrap();
+    f.unlock(&lines, line, "reopen").await.unwrap();
     f.move_owned(&lines, line, "invoice", &orders, second).await;
     assert_eq!(f.read(&lines, line, "invoice").await, second.to_string());
     f.delete(&orders, first).await.unwrap();
@@ -617,7 +617,7 @@ async fn nested_owners_use_live_ids_even_when_copied_links_pin_an_earlier_versio
         ("C.Zakazky", link_cell(owner)), ("C.Karty", link_cell(reference)),
     ]).await.unwrap();
     assert_refused(f.set_policy("items", owned_by("C.Karty")).await);
-    f.freeze("cards", reference).await.unwrap();
+    f.lock("cards", reference).await.unwrap();
     f.put("items", item, vec![("note", text("reference only"))]).await.unwrap();
     f.put("orders", owner, vec![("title", text("after"))]).await.unwrap();
     assert_eq!(f.revision("orders", owner).await, 2);
@@ -644,8 +644,8 @@ async fn an_owner_lock_protects_grandchildren_and_both_sides_of_moves() {
     let part = f.post("parts", vec![("line", link_cell(first))]).await.unwrap();
     let other = f.post("parts", vec![("line", link_cell(second))]).await.unwrap();
     let separate = f.post("parts", vec![("line", link_cell(first))]).await.unwrap();
-    f.freeze("parts", separate).await.unwrap();
-    f.freeze("orders", a).await.unwrap();
+    f.lock("parts", separate).await.unwrap();
+    f.lock("orders", a).await.unwrap();
 
     assert_refused(f.post("parts", vec![("line", link_cell(first))]).await);
     assert_refused(f.put("parts", part, vec![("note", text("edit"))]).await);
@@ -653,15 +653,15 @@ async fn an_owner_lock_protects_grandchildren_and_both_sides_of_moves() {
     assert_refused(f.put("parts", part, vec![("line", link_cell(second))]).await);
     assert_refused(f.put("parts", other, vec![("line", link_cell(first))]).await);
     f.snapshot("parts", part).await.unwrap();
-    assert_refused(f.freeze("parts", part).await);
-    assert_refused(f.unfreeze("parts", separate, "reopen").await);
+    assert_refused(f.lock("parts", part).await);
+    assert_refused(f.unlock("parts", separate, "reopen").await);
     f.put("parts", other, vec![("note", text("unrelated"))]).await.unwrap();
     assert_eq!(f.saved_versions("parts", part).await, [1]);
 
-    f.unfreeze("orders", a, "reopen").await.unwrap();
+    f.unlock("orders", a, "reopen").await.unwrap();
     f.put("parts", part, vec![("note", text("allowed"))]).await.unwrap();
     assert_refused(f.put("parts", separate, vec![("note", text("still locked"))]).await);
-    f.unfreeze("parts", separate, "independent").await.unwrap();
+    f.unlock("parts", separate, "independent").await.unwrap();
     crate::common::seal_test_rows(&f.pool, &f.profile, "orders", &[a]).await;
     assert_refused(f.put("parts", part, vec![("note", text("sealed"))]).await);
     assert_refused(f.put("parts", part, vec![("line", link_cell(second))]).await);
@@ -707,7 +707,7 @@ async fn delivery_can_reference_a_locked_line_but_cannot_post_into_its_owned_sto
     let posting = |n| vec![("material", link_cell(material)), ("quantity", integer(n))];
     let original = f.post("moves", posting(100)).await.unwrap();
     let revision = f.revision("materials", material).await;
-    f.freeze("orders", order).await.unwrap();
+    f.lock("orders", order).await.unwrap();
     assert_refused(f.post("moves", posting(30)).await);
     assert_refused(f.put("moves", original, vec![("quantity", integer(90))]).await);
     assert_eq!(f.read("moves", original, "quantity").await, "100");
@@ -718,7 +718,7 @@ async fn delivery_can_reference_a_locked_line_but_cannot_post_into_its_owned_sto
     assert_eq!(f.read("lines", line, "ordered").await, "100");
     assert_eq!(f.revision("materials", material).await, revision);
     assert_eq!(f.read("materials", material, "stock").await, "100");
-    f.unfreeze("orders", order, "reopen").await.unwrap();
+    f.unlock("orders", order, "reopen").await.unwrap();
     f.post("moves", posting(5)).await.unwrap();
     assert_eq!(f.read("materials", material, "stock").await, "105");
 }
@@ -983,7 +983,7 @@ async fn ledger_movements_leave_owner_history_unchanged() {
 
 #[tokio::test]
 #[serial_test::serial(db)]
-async fn releasing_an_owner_keeps_frozen_and_sealed_child_snapshots_read_only() {
+async fn releasing_an_owner_keeps_locked_and_sealed_child_snapshots_read_only() {
     let f = Fixture::new().await;
     let (invoices, lines) = invoices_and_lines(&f).await;
     f.set_policy(&lines, owned_by("invoice")).await.unwrap();
@@ -996,20 +996,20 @@ async fn releasing_an_owner_keeps_frozen_and_sealed_child_snapshots_read_only() 
     let sealed = f.post(&lines, line()).await.unwrap();
     let unpinned = f.post(&lines, line()).await.unwrap();
     let part = f.post("parts", vec![("line", link_cell(locked))]).await.unwrap();
-    f.freeze(&lines, locked).await.unwrap();
+    f.lock(&lines, locked).await.unwrap();
     crate::common::seal_test_rows(&f.pool, &f.profile, &lines, &[sealed]).await;
-    f.freeze(&invoices, invoice).await.unwrap();
+    f.lock(&invoices, invoice).await.unwrap();
     let sealed_revision = f.revision(&lines, sealed).await;
     f.snapshot(&invoices, invoice).await.unwrap();
     let before = f.graph(&invoices, invoice, 1).await;
     assert_eq!(member(&before, "parts", part).row_id, part);
     assert_eq!(field(member(&before, &lines, unpinned), "memo"), text("old"));
     assert_refused(f.put(&lines, editable, vec![("memo", text("blocked"))]).await);
-    f.unfreeze(&invoices, invoice, "resume").await.unwrap();
+    f.unlock(&invoices, invoice, "resume").await.unwrap();
     assert_eq!(f.revision(&lines, sealed).await, sealed_revision);
     assert_refused(f.put(&lines, locked, vec![("memo", text("blocked"))]).await);
     assert_refused(f.put(&lines, sealed, vec![("memo", text("blocked"))]).await);
-    f.unfreeze(&lines, locked, "resume").await.unwrap();
+    f.unlock(&lines, locked, "resume").await.unwrap();
     f.put(&lines, editable, vec![("memo", text("new"))]).await.unwrap();
     f.snapshot(&invoices, invoice).await.unwrap();
     assert!(f.saved_versions(&lines, editable).await.is_empty());
@@ -1029,10 +1029,10 @@ async fn releasing_full_locks_preserves_history_and_column_locks() {
     let invoice = f.post(&invoices, vec![("title", text("A"))]).await.unwrap();
     let target = resolve_visible_table(&*f.pool, &f.profile, &invoices).await.unwrap();
     let title = f.physical(&invoices, "title").await;
-    f.freeze(&invoices, invoice).await.unwrap();
+    f.lock(&invoices, invoice).await.unwrap();
     let mut tx = f.pool.begin().await.unwrap();
     for (owner, lock_level, locked_columns) in [
-        ("period", RowLockLevel::Frozen, vec![]),
+        ("period", RowLockLevel::Locked, vec![]),
         ("title", RowLockLevel::Columns, vec![title]),
     ] {
         acquire_row_locks_batch_in_tx(
@@ -1045,7 +1045,7 @@ async fn releasing_full_locks_preserves_history_and_column_locks() {
     }
     tx.commit().await.unwrap();
     f.snapshot(&invoices, invoice).await.unwrap();
-    assert_eq!(f.unfreeze(&invoices, invoice, "resume").await.unwrap(), FreezeState::Frozen);
+    assert_eq!(f.unlock(&invoices, invoice, "resume").await.unwrap(), LockState::Locked);
     assert_eq!(f.saved_versions(&invoices, invoice).await, [1]);
     let mut tx = f.pool.begin().await.unwrap();
     release_locks_by_owner_in_tx(&mut tx, target.schema_id, "tests", "period", None).await.unwrap();
@@ -1064,7 +1064,7 @@ async fn protected_children_can_be_captured_without_mutation_and_reused_after_sc
     let invoice = f.post(&invoices, vec![("title", text("A"))]).await.unwrap();
     let a = f.post(&lines, vec![("invoice", link_cell(invoice))]).await.unwrap();
     let b = f.post(&lines, vec![("invoice", link_cell(invoice))]).await.unwrap();
-    f.freeze(&lines, b).await.unwrap();
+    f.lock(&lines, b).await.unwrap();
     let revision = f.revision(&lines, b).await;
     f.snapshot(&invoices, invoice).await.unwrap();
     f.put(&lines, a, vec![("memo", text("edited sibling"))]).await.unwrap();
@@ -1080,7 +1080,7 @@ async fn protected_children_can_be_captured_without_mutation_and_reused_after_sc
     assert!(f.saved_versions(&lines, b).await.is_empty());
     assert_eq!(f.revision(&lines, b).await, revision);
     assert_refused(f.put(&lines, b, vec![("memo", text("still locked"))]).await);
-    f.unfreeze(&lines, b, "").await.unwrap();
+    f.unlock(&lines, b, "").await.unwrap();
     assert!(f.saved_versions(&lines, b).await.is_empty());
 }
 
@@ -1259,8 +1259,8 @@ async fn ordinary_edits_never_create_versions_based_on_age() {
 
     // Neither resubmitting the same link nor an actual change requests a version.
     fixture.put(&lines, id, vec![("invoice", link_cell(invoice))]).await.unwrap();
-    fixture.freeze(&lines, id).await.unwrap();
-    fixture.unfreeze(&lines, id, "reopen").await.unwrap();
+    fixture.lock(&lines, id).await.unwrap();
+    fixture.unlock(&lines, id, "reopen").await.unwrap();
     assert_refused(
         put_table_data(
             &fixture.pool,
@@ -1441,8 +1441,8 @@ async fn two_links_to_one_generation_keep_separate_movements_after_unlock_and_sn
         ("picked", link_cell(id)), ("reviewed", link_cell(id)),
     ]).await.unwrap();
     fixture.post(&moves, movement(5)).await.unwrap();
-    fixture.freeze(&observations, observation).await.unwrap();
-    fixture.unfreeze(&observations, observation, "reviewed").await.unwrap();
+    fixture.lock(&observations, observation).await.unwrap();
+    fixture.unlock(&observations, observation, "reviewed").await.unwrap();
     fixture.post(&moves, movement(9)).await.unwrap();
     fixture.snapshot(&observations, observation).await.unwrap();
     assert_eq!(fixture.read(goods, id, "stock").await, "17");
@@ -1712,8 +1712,8 @@ async fn locking_and_unlocking_do_not_create_versions_or_allow_locked_postings()
         .unwrap();
 
     assert_eq!(
-        fixture.freeze(&goods, id).await.unwrap(),
-        FreezeState::Frozen
+        fixture.lock(&goods, id).await.unwrap(),
+        LockState::Locked
     );
     assert_refused(
         fixture
@@ -1725,7 +1725,7 @@ async fn locking_and_unlocking_do_not_create_versions_or_allow_locked_postings()
     );
     assert_eq!(fixture.read(&goods, id, "stock").await, "3");
     assert_eq!(fixture.freeze_state(&goods, id).await, "frozen");
-    assert_eq!(fixture.unfreeze(&goods, id, "").await.unwrap(), FreezeState::Open);
+    assert_eq!(fixture.unlock(&goods, id, "").await.unwrap(), LockState::Unlocked);
     assert!(fixture.saved_versions(&goods, id).await.is_empty());
 
     // A real snapshot still pins the ledger movement.
@@ -1745,7 +1745,7 @@ async fn locking_and_unlocking_do_not_create_versions_or_allow_locked_postings()
 }
 
 #[tokio::test]
-async fn frozen_and_sealed_invoices_keep_their_payment_results() {
+async fn locked_and_sealed_invoices_keep_their_payment_results() {
     use common::blueprint::ScriptEnforcement::{Overridable, Strict};
     use common::proto::kompress::table_script::PostTableScriptRequest;
     use server::table_script::post_table_script;
@@ -1782,7 +1782,7 @@ async fn frozen_and_sealed_invoices_keep_their_payment_results() {
     ]).await.unwrap();
     let payment = |amount| vec![("invoice", link_cell(id)), ("amount", integer(amount))];
     f.post("payments", payment(0)).await.unwrap();
-    f.freeze("invoices", id).await.unwrap();
+    f.lock("invoices", id).await.unwrap();
     let before = f.revision("invoices", id).await;
     let first = f.post("payments", payment(10)).await.unwrap();
     assert_eq!(f.revision("invoices", id).await, before);
@@ -1808,7 +1808,7 @@ async fn frozen_and_sealed_invoices_keep_their_payment_results() {
 }
 
 #[tokio::test]
-async fn frozen_and_sealed_invoices_refuse_ledger_postings() {
+async fn locked_and_sealed_invoices_refuse_ledger_postings() {
     let fixture = Fixture::new().await;
     let invoices = suffixed("ledger_invoices");
     let payments = suffixed("ledger_payments");
@@ -1889,7 +1889,7 @@ async fn frozen_and_sealed_invoices_refuse_ledger_postings() {
     assert_eq!(fixture.read(&invoices, id, "paid_amount").await, "30");
     assert_eq!(fixture.read(&invoices, id, "remaining_due").await, "70");
     assert_eq!(fixture.read(&invoices, id, "doubled_total").await, "200");
-    assert_eq!(fixture.freeze(&invoices, id).await.unwrap(), FreezeState::Frozen);
+    assert_eq!(fixture.lock(&invoices, id).await.unwrap(), LockState::Locked);
     assert_refused(
         fixture.post(&payments, vec![("invoice", link_cell(id)), ("amount", integer(10))]).await,
     );
@@ -1929,7 +1929,7 @@ async fn locking_an_ordinary_reference_leaves_the_referring_row_editable() {
         .await
         .unwrap();
 
-    fixture.freeze(&invoices, invoice).await.unwrap();
+    fixture.lock(&invoices, invoice).await.unwrap();
     fixture.put(&lines, line, vec![("memo", text("updated"))]).await.unwrap();
     assert_eq!(fixture.read(&lines, line, "memo").await, "updated");
 }
@@ -1967,8 +1967,8 @@ async fn a_locked_owner_protects_its_lines() {
         .unwrap();
 
     assert_eq!(
-        fixture.freeze(&invoices, issued).await.unwrap(),
-        FreezeState::Frozen
+        fixture.lock(&invoices, issued).await.unwrap(),
+        LockState::Locked
     );
     assert_refused(
         fixture
@@ -2003,8 +2003,8 @@ async fn a_locked_owner_protects_its_lines() {
     assert_eq!(fixture.read(&lines, line, "memo").await, "first");
 
     assert_eq!(
-        fixture.unfreeze(&invoices, issued, "").await.unwrap(),
-        FreezeState::Open
+        fixture.unlock(&invoices, issued, "").await.unwrap(),
+        LockState::Unlocked
     );
     fixture
         .put(&lines, line, vec![("memo", text("changed"))])
@@ -2036,7 +2036,7 @@ async fn newly_created_rows_are_editable_until_sealed() {
     );
     assert_refused(fixture.delete(&events, id).await);
     // Sealing never creates a reversible manual lock.
-    assert_code(fixture.unfreeze(&events, id, "mistake").await, Code::NotFound);
+    assert_code(fixture.unlock(&events, id, "mistake").await, Code::NotFound);
     assert_eq!(fixture.freeze_state(&events, id).await, "sealed");
     let title = fixture.physical(&events, "title").await;
     let error = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -2121,7 +2121,7 @@ async fn closed_period_date_protects_both_sides_of_each_write_until_reopened() {
     assert_refused(f.put(table, first, vec![("Units", integer(12))]).await);
     assert_refused(f.put(table, first, vec![("Day", february.clone())]).await);
     assert_refused(f.delete(table, first).await);
-    assert_refused(server::tables_data::retire_row(
+    assert_refused(server::tables_data::retire_record(
         &f.pool, &f.profile, table, first, f.revision(table, first).await, None, "retire", &f.indexer,
     ).await);
     assert_refused(f.set_policy(table, Default::default()).await);

@@ -1,7 +1,7 @@
 //! Enum ledger: rows of other tables push one of a column's options, each
 //! with its date, and the column holds the winner. The latest date wins; on
 //! the same date the option declared later wins. With no push the column
-//! holds its first option. A frozen row or owner still allows this column
+//! holds its first option. A locked row or owner still allows this column
 //! to follow its pushes, while the row's calculated results wait for unlock.
 //!
 //! A final option wins over every date, and a column that holds one keeps it:
@@ -387,7 +387,7 @@ async fn resolve_target_metadata(
 }
 
 /// Locks the target row and returns what its column holds. Retirement also
-/// freezes the row, so check it separately from ordinary freezes.
+/// locks the row, so check it separately from ordinary locks.
 async fn lock_target(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,

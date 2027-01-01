@@ -4,21 +4,21 @@ use tonic::Status;
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, strum::EnumString, strum::IntoStaticStr)]
-pub enum RowAuditEventKind {
+pub enum RecordAuditEventKind {
     #[strum(serialize = "version_saved")]
     VersionSaved,
     #[strum(serialize = "row_frozen")]
-    RowFrozen,
+    RecordLocked,
     #[strum(serialize = "row_unfrozen")]
-    RowUnfrozen,
+    RecordUnlocked,
     #[strum(serialize = "row_sealed")]
-    RowSealed,
+    RecordSealed,
     #[strum(serialize = "row_retired")]
-    RowRetired,
+    RecordRetired,
     #[strum(serialize = "row_unretired")]
-    RowUnretired,
+    RecordRestored,
     #[strum(serialize = "row_soft_deleted")]
-    RowSoftDeleted,
+    RecordSoftDeleted,
     #[strum(serialize = "period_closed")]
     PeriodClosed,
     #[strum(serialize = "period_reopened")]
@@ -27,7 +27,7 @@ pub enum RowAuditEventKind {
     ProfileApproved,
 }
 
-impl RowAuditEventKind {
+impl RecordAuditEventKind {
     pub fn as_str(self) -> &'static str {
         self.into()
     }
@@ -47,11 +47,11 @@ impl RowAuditEventKind {
 }
 
 #[derive(Debug)]
-pub struct RowAuditEventSpec {
+pub struct RecordAuditEventSpec {
     pub schema_id: i64,
     pub table_definition_id: Option<i64>,
     pub row_id: Option<i64>,
-    pub event_kind: RowAuditEventKind,
+    pub event_kind: RecordAuditEventKind,
     pub actor_id: Option<Uuid>,
     pub row_revision: Option<i64>,
     pub version_number: Option<i64>,
@@ -60,15 +60,15 @@ pub struct RowAuditEventSpec {
 }
 
 #[derive(Debug)]
-pub struct RowAuditEventRecord {
+pub struct RecordAuditEventRecord {
     pub id: i64,
     pub occurred_at: jiff::Timestamp,
-    pub event: RowAuditEventSpec,
+    pub event: RecordAuditEventSpec,
 }
 
-pub async fn record_row_audit_event(
+pub async fn record_audit_event(
     conn: &mut PgConnection,
-    spec: RowAuditEventSpec,
+    spec: RecordAuditEventSpec,
 ) -> Result<i64, Status> {
     sqlx::query_scalar(
         "INSERT INTO row_audit_events
@@ -91,12 +91,12 @@ pub async fn record_row_audit_event(
     .map_err(crate::error::internal)
 }
 
-pub async fn list_row_audit_events(
+pub async fn list_record_audit_events(
     conn: &mut PgConnection,
     schema_id: i64,
     table_definition_id: i64,
     row_id: i64,
-) -> Result<Vec<RowAuditEventRecord>, Status> {
+) -> Result<Vec<RecordAuditEventRecord>, Status> {
     list_events(
         conn,
         schema_id,
@@ -113,18 +113,18 @@ pub async fn list_row_audit_events(
 pub async fn list_schema_audit_events(
     conn: &mut PgConnection,
     schema_id: i64,
-    event_kind_filter: Option<RowAuditEventKind>,
-) -> Result<Vec<RowAuditEventRecord>, Status> {
+    event_kind_filter: Option<RecordAuditEventKind>,
+) -> Result<Vec<RecordAuditEventRecord>, Status> {
     list_events(conn, schema_id, None, None, event_kind_filter, None, true, true).await
 }
 
-pub async fn list_row_audit_events_limited(
+pub async fn list_record_audit_events_limited(
     conn: &mut PgConnection,
     schema_id: i64,
     table_definition_id: i64,
     row_id: i64,
     limit: u32,
-) -> Result<Vec<RowAuditEventRecord>, Status> {
+) -> Result<Vec<RecordAuditEventRecord>, Status> {
     list_events(
         conn,
         schema_id,
@@ -141,11 +141,11 @@ pub async fn list_row_audit_events_limited(
 pub async fn list_schema_audit_events_limited(
     conn: &mut PgConnection,
     schema_id: i64,
-    event_kind_filter: Option<RowAuditEventKind>,
+    event_kind_filter: Option<RecordAuditEventKind>,
     limit: u32,
     include_table_events: bool,
     include_accounting_events: bool,
-) -> Result<Vec<RowAuditEventRecord>, Status> {
+) -> Result<Vec<RecordAuditEventRecord>, Status> {
     list_events(
         conn,
         schema_id,
@@ -173,11 +173,11 @@ async fn list_events(
     schema_id: i64,
     table_definition_id: Option<i64>,
     row_id: Option<i64>,
-    event_kind: Option<RowAuditEventKind>,
+    event_kind: Option<RecordAuditEventKind>,
     limit: Option<i64>,
     include_table_events: bool,
     include_accounting_events: bool,
-) -> Result<Vec<RowAuditEventRecord>, Status> {
+) -> Result<Vec<RecordAuditEventRecord>, Status> {
     let rows: Vec<StoredEvent> = sqlx::query_as(
         "SELECT id, table_definition_id, row_id, event_kind, actor_id, occurred_at,
                 row_revision, version_number, reason, details
@@ -193,7 +193,7 @@ async fn list_events(
     .bind(schema_id)
     .bind(table_definition_id)
     .bind(row_id)
-    .bind(event_kind.map(RowAuditEventKind::as_str))
+    .bind(event_kind.map(RecordAuditEventKind::as_str))
     .bind(limit)
     .bind(include_table_events)
     .bind(include_accounting_events)
@@ -202,14 +202,14 @@ async fn list_events(
     .map_err(crate::error::internal)?;
     rows.into_iter()
         .map(|row| {
-            Ok(RowAuditEventRecord {
+            Ok(RecordAuditEventRecord {
                 id: row.id,
                 occurred_at: row.occurred_at.to_jiff(),
-                event: RowAuditEventSpec {
+                event: RecordAuditEventSpec {
                     schema_id,
                     table_definition_id: row.table_definition_id,
                     row_id: row.row_id,
-                    event_kind: RowAuditEventKind::parse(&row.event_kind)?,
+                    event_kind: RecordAuditEventKind::parse(&row.event_kind)?,
                     actor_id: row.actor_id,
                     row_revision: row.row_revision,
                     version_number: row.version_number,
@@ -241,22 +241,23 @@ mod tests {
 
     #[test]
     fn audit_event_kinds_round_trip() {
-        for kind in [
-            RowAuditEventKind::VersionSaved,
-            RowAuditEventKind::RowFrozen,
-            RowAuditEventKind::RowUnfrozen,
-            RowAuditEventKind::RowSealed,
-            RowAuditEventKind::RowRetired,
-            RowAuditEventKind::RowUnretired,
-            RowAuditEventKind::RowSoftDeleted,
-            RowAuditEventKind::PeriodClosed,
-            RowAuditEventKind::PeriodReopened,
-            RowAuditEventKind::ProfileApproved,
+        for (kind, stored) in [
+            (RecordAuditEventKind::VersionSaved, "version_saved"),
+            (RecordAuditEventKind::RecordLocked, "row_frozen"),
+            (RecordAuditEventKind::RecordUnlocked, "row_unfrozen"),
+            (RecordAuditEventKind::RecordSealed, "row_sealed"),
+            (RecordAuditEventKind::RecordRetired, "row_retired"),
+            (RecordAuditEventKind::RecordRestored, "row_unretired"),
+            (RecordAuditEventKind::RecordSoftDeleted, "row_soft_deleted"),
+            (RecordAuditEventKind::PeriodClosed, "period_closed"),
+            (RecordAuditEventKind::PeriodReopened, "period_reopened"),
+            (RecordAuditEventKind::ProfileApproved, "profile_approved"),
         ] {
-            assert_eq!(RowAuditEventKind::parse(kind.as_str()).unwrap(), kind);
+            assert_eq!(kind.as_str(), stored);
+            assert_eq!(RecordAuditEventKind::parse(stored).unwrap(), kind);
         }
         for invalid in ["", "   ", "unknown_event"] {
-            let err = RowAuditEventKind::parse(invalid).unwrap_err();
+            let err = RecordAuditEventKind::parse(invalid).unwrap_err();
             assert_eq!(err.code(), tonic::Code::DataLoss);
         }
     }

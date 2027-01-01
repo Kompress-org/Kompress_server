@@ -215,7 +215,7 @@ pub(crate) async fn resolve_writes_with_versions(
                     crate::catalog::shared::table_source::load(&mut **tx, link.target_table_id)
                         .await?;
                 if !unchanged && source.has_retirement_columns() {
-                    // `retire_row` locks the target `FOR UPDATE` in `open_row`, which conflicts
+                    // `retire_record` locks the target `FOR UPDATE` in `open_row`, which conflicts
                     // with `FOR KEY SHARE`, while keeping `FOR KEY SHARE` compatible with
                     // `FOR NO KEY UPDATE` used by concurrent ledger target updates.
                     let retired: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(

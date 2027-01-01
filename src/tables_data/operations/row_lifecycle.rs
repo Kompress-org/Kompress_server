@@ -1,7 +1,7 @@
 //! Manual lock, unlock and retirement actions. Unlock and restore
 //! release only their own lock, leaving independent locks intact.
 
-use crate::tables_data::audit_events::{RowAuditEventKind, RowAuditEventSpec, record_row_audit_event};
+use crate::tables_data::audit_events::{RecordAuditEventKind, RecordAuditEventSpec, record_audit_event};
 use common::proto::kompress::tables_data::OwnerMovePreview;
 use sqlx::{PgPool, Postgres, Transaction};
 use tokio::sync::mpsc;
@@ -15,19 +15,20 @@ use crate::catalog::shared::table_source::TableSource;
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
 use crate::table_definition::lifecycle_policy::load_table_lifecycle_policy;
 use crate::tables_data::row_locks::{
-    self, FreezeState, RetirementChange, RowLockLevel, RowLockSpec,
+    self, LockState, RetirementChange, RowLockLevel, RowLockSpec,
 };
 use crate::tables_data::write_transaction;
 
 const MANUAL_OWNER: &str = "manual";
-const FREEZE_REF: &str = "freeze";
+// The value stored with every manual lock.
+const LOCK_REF: &str = "freeze";
 const RETIRED_REF: &str = "retired";
 
 /// The row after a lifecycle change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RowLifecycleOutcome {
+pub struct RecordLifecycleOutcome {
     pub row_revision: i64,
-    pub freeze_state: FreezeState,
+    pub lock_state: LockState,
     pub retired_at: Option<jiff::Timestamp>,
 }
 
@@ -36,8 +37,8 @@ struct OpenedRow {
     source: TableSource,
 }
 
-/// Freezes the row. Only enum ledger postings can still change its values.
-pub async fn freeze_row(
+/// Locks the record. Only enum ledger postings can still change its values.
+pub async fn lock_record_manually(
     db_pool: &PgPool,
     profile_name: &str,
     table_name: &str,
@@ -45,11 +46,11 @@ pub async fn freeze_row(
     expected_revision: i64,
     actor_id: Option<Uuid>,
     reason: &str,
-) -> Result<RowLifecycleOutcome, Status> {
+) -> Result<RecordLifecycleOutcome, Status> {
     write_transaction::retry(|| async {
         let (mut tx, row) =
             open_row(db_pool, profile_name, table_name, row_id, expected_revision).await?;
-        let outcome = freeze_row_in_tx(
+        let outcome = lock_record_in_tx(
             &mut tx, &row.source, row.target.table_definition_id, row_id, actor_id, reason,
         ).await?;
         write_transaction::commit(tx, actor_id).await?;
@@ -62,22 +63,22 @@ pub(crate) async fn invoice_state(
     tx: &mut Transaction<'_, Postgres>,
     source: &TableSource,
     row_id: i64,
-) -> Result<FreezeState, Status> {
+) -> Result<LockState, Status> {
     let state = row_state(tx, source, row_id).await?;
     if state.retired_at.is_some() {
         return Err(crate::i18n::status(Code::FailedPrecondition, "server-invoice-retired"));
     }
-    Ok(state.freeze_state)
+    Ok(state.lock_state)
 }
 
-async fn freeze_row_in_tx(
+async fn lock_record_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     source: &TableSource,
     table: i64,
     row_id: i64,
     actor_id: Option<Uuid>,
     reason: &str,
-) -> Result<RowLifecycleOutcome, Status> {
+) -> Result<RecordLifecycleOutcome, Status> {
     row_locks::acquire_row_lock(
         tx,
         source,
@@ -86,21 +87,21 @@ async fn freeze_row_in_tx(
         row_id,
         RowLockSpec {
             owner_module: MANUAL_OWNER.into(),
-            owner_ref: FREEZE_REF.into(),
-            lock_level: RowLockLevel::Frozen,
+            owner_ref: LOCK_REF.into(),
+            lock_level: RowLockLevel::Locked,
             locked_columns: Vec::new(),
             locked_by: actor_id,
             reason: reason.trim().to_string(),
         },
     )
     .await?;
-    let event = audit_event(source, table, row_id, RowAuditEventKind::RowFrozen, actor_id, reason);
+    let event = audit_event(source, table, row_id, RecordAuditEventKind::RecordLocked, actor_id, reason);
     record_change(tx, source, row_id, event).await
 }
 
 /// Release only the manual lock. The shared lock release path advances
-/// a pinned version once when the last lock is released.
-pub async fn unfreeze_row(
+/// a pinned revision once when the last lock is released.
+pub async fn unlock_record_manually(
     db_pool: &PgPool,
     profile_name: &str,
     table_name: &str,
@@ -108,13 +109,13 @@ pub async fn unfreeze_row(
     expected_revision: i64,
     actor_id: Option<Uuid>,
     reason: &str,
-) -> Result<RowLifecycleOutcome, Status> {
+) -> Result<RecordLifecycleOutcome, Status> {
     unlock(db_pool, profile_name, table_name, row_id, expected_revision, actor_id, reason,
         None, "", true).await.map(|(outcome, _)| outcome)
 }
 
 /// Retires an active row and holds a manual lock until it is restored.
-pub async fn retire_row(
+pub async fn retire_record(
     db_pool: &PgPool,
     profile_name: &str,
     table_name: &str,
@@ -123,7 +124,7 @@ pub async fn retire_row(
     actor_id: Option<Uuid>,
     reason: &str,
     indexer_tx: &mpsc::Sender<IndexCommand>,
-) -> Result<RowLifecycleOutcome, Status> {
+) -> Result<RecordLifecycleOutcome, Status> {
     write_transaction::retry(|| async {
         let (mut tx, row) =
             open_row(db_pool, profile_name, table_name, row_id, expected_revision).await?;
@@ -140,7 +141,7 @@ pub async fn retire_row(
             RowLockSpec {
                 owner_module: MANUAL_OWNER.into(),
                 owner_ref: RETIRED_REF.into(),
-                lock_level: RowLockLevel::Frozen,
+                lock_level: RowLockLevel::Locked,
                 locked_columns: Vec::new(),
                 locked_by: actor_id,
                 reason: reason.trim().to_string(),
@@ -150,14 +151,14 @@ pub async fn retire_row(
             },
         )
         .await?;
-        let event = audit_event(&row.source, row.target.table_definition_id, row_id, RowAuditEventKind::RowRetired, actor_id, reason);
+        let event = audit_event(&row.source, row.target.table_definition_id, row_id, RecordAuditEventKind::RecordRetired, actor_id, reason);
         finish_retirement(tx, &row, row_id, indexer_tx, event).await
     })
     .await
 }
 
 /// Restores a retired row and releases its retirement lock.
-pub async fn unretire_row(
+pub async fn restore_record(
     db_pool: &PgPool,
     profile_name: &str,
     table_name: &str,
@@ -166,7 +167,7 @@ pub async fn unretire_row(
     actor_id: Option<Uuid>,
     reason: &str,
     indexer_tx: &mpsc::Sender<IndexCommand>,
-) -> Result<RowLifecycleOutcome, Status> {
+) -> Result<RecordLifecycleOutcome, Status> {
     unlock(db_pool, profile_name, table_name, row_id, expected_revision, actor_id, reason,
         Some(indexer_tx), "", true).await.map(|(outcome, _)| outcome)
 }
@@ -182,7 +183,7 @@ pub(crate) async fn unlock(
     retirement: Option<&mpsc::Sender<IndexCommand>>,
     token: &str,
     apply: bool,
-) -> Result<(RowLifecycleOutcome, OwnerMovePreview), Status> {
+) -> Result<(RecordLifecycleOutcome, OwnerMovePreview), Status> {
     write_transaction::retry(|| async {
         let (mut tx, row) =
             open_row(db_pool, profile_name, table_name, row_id, expected_revision).await?;
@@ -190,9 +191,9 @@ pub(crate) async fn unlock(
             if retirement_state(&mut tx, &row, row_id).await?.retired_at.is_none() {
                 return Err(crate::i18n::status(Code::FailedPrecondition, "server-lifecycle-not-retired"));
             }
-            (RETIRED_REF, RowAuditEventKind::RowUnretired, Some(RetirementChange::Restore))
+            (RETIRED_REF, RecordAuditEventKind::RecordRestored, Some(RetirementChange::Restore))
         } else {
-            (FREEZE_REF, RowAuditEventKind::RowUnfrozen, None)
+            (LOCK_REF, RecordAuditEventKind::RecordUnlocked, None)
         };
         let schema = row.target.schema_id;
         let table = row.target.table_definition_id;
@@ -200,7 +201,7 @@ pub(crate) async fn unlock(
             &mut tx, &row.source, schema, table, row_id, MANUAL_OWNER, reference, Vec::new(), change,
         ).await?;
         // A removed Sales binding leaves its document's lines with the manual lock.
-        if reference == FREEZE_REF && !row_locks::list_row_locks(&mut tx, schema, table, row_id).await?
+        if reference == LOCK_REF && !row_locks::list_row_locks(&mut tx, schema, table, row_id).await?
             .iter().any(|lock| lock.owner_module == crate::modules::sales::ID)
         {
             released.extend(row_locks::release_lookups(&mut tx, schema, &[
@@ -226,7 +227,7 @@ async fn retirement_state(
     tx: &mut Transaction<'_, Postgres>,
     row: &OpenedRow,
     row_id: i64,
-) -> Result<RowLifecycleOutcome, Status> {
+) -> Result<RecordLifecycleOutcome, Status> {
     let state = row_state(tx, &row.source, row_id).await?;
     row_locks::reject_sealed(
         &row_locks::list_row_locks(tx, row.target.schema_id, row.target.table_definition_id, row_id).await?,
@@ -239,8 +240,8 @@ async fn finish_retirement(
     row: &OpenedRow,
     row_id: i64,
     indexer_tx: &mpsc::Sender<IndexCommand>,
-    event: RowAuditEventSpec,
-) -> Result<RowLifecycleOutcome, Status> {
+    event: RecordAuditEventSpec,
+) -> Result<RecordLifecycleOutcome, Status> {
     finish(tx, row, row_id, event, Some(indexer_tx)).await
 }
 
@@ -364,7 +365,7 @@ pub(crate) async fn record_seal(
     table: i64,
     row_id: i64,
 ) -> Result<(), Status> {
-    let event = audit_event(source, table, row_id, RowAuditEventKind::RowSealed, None, "");
+    let event = audit_event(source, table, row_id, RecordAuditEventKind::RecordSealed, None, "");
     record_change(tx, source, row_id, event).await.map(|_| ())
 }
 
@@ -372,11 +373,11 @@ fn audit_event(
     source: &TableSource,
     table: i64,
     row_id: i64,
-    event_kind: RowAuditEventKind,
+    event_kind: RecordAuditEventKind,
     actor_id: Option<Uuid>,
     reason: &str,
-) -> RowAuditEventSpec {
-    RowAuditEventSpec {
+) -> RecordAuditEventSpec {
+    RecordAuditEventSpec {
         schema_id: source.schema_id,
         table_definition_id: Some(table),
         row_id: Some(row_id),
@@ -393,17 +394,17 @@ async fn record_change(
     tx: &mut Transaction<'_, Postgres>,
     source: &TableSource,
     row_id: i64,
-    mut event: RowAuditEventSpec,
-) -> Result<RowLifecycleOutcome, Status> {
+    mut event: RecordAuditEventSpec,
+) -> Result<RecordLifecycleOutcome, Status> {
     let outcome = row_state(tx, source, row_id).await?;
     event.row_revision = Some(outcome.row_revision);
     if let Some(details) = event.details.as_object_mut() {
         details.insert(
             "resulting_freeze_state".to_owned(),
-            outcome.freeze_state.as_str().into(),
+            outcome.lock_state.as_str().into(),
         );
     }
-    record_row_audit_event(tx, event).await?;
+    record_audit_event(tx, event).await?;
     Ok(outcome)
 }
 
@@ -411,9 +412,9 @@ async fn finish(
     mut tx: Transaction<'static, Postgres>,
     row: &OpenedRow,
     row_id: i64,
-    event: RowAuditEventSpec,
+    event: RecordAuditEventSpec,
     reindex: Option<&mpsc::Sender<IndexCommand>>,
-) -> Result<RowLifecycleOutcome, Status> {
+) -> Result<RecordLifecycleOutcome, Status> {
     let actor = event.actor_id;
     let outcome = record_change(&mut tx, &row.source, row_id, event).await?;
     // Retirement changes which rows are visible in search.
@@ -440,7 +441,7 @@ async fn row_state(
     tx: &mut Transaction<'_, Postgres>,
     source: &TableSource,
     row_id: i64,
-) -> Result<RowLifecycleOutcome, Status> {
+) -> Result<RecordLifecycleOutcome, Status> {
     let (row_revision, state, retired_at): (i64, String, Option<jiff_sqlx::Timestamp>) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT row_revision, freeze_state, retired_at FROM {} WHERE id = $1 AND {}",
         source.physical_relation(),
@@ -450,9 +451,9 @@ async fn row_state(
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
-    Ok(RowLifecycleOutcome {
+    Ok(RecordLifecycleOutcome {
         row_revision,
-        freeze_state: FreezeState::parse(&state)?,
+        lock_state: LockState::parse(&state)?,
         retired_at: retired_at.map(|value| value.to_jiff()),
     })
 }

@@ -66,7 +66,7 @@ pub(super) mod database {
 
     use common::proto::kompress::einvoicing as api;
     use common::proto::kompress::table_definition as td;
-    use common::proto::kompress::tables_data::{PostTableDataRequest, RecordDelivery, RowFreezeState};
+    use common::proto::kompress::tables_data::{PostTableDataRequest, RecordDelivery, RecordLockState};
     use common::proto::kompress::xml as xml_api;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::sync::mpsc;
@@ -383,7 +383,7 @@ pub(super) mod database {
         let status = async || values(&db, PROFILE, "invoices_for_year", link, &["Current status"]).await;
         assert_eq!(status().await, ["draft"]);
         let revision = values(&db, "global", "einvoices", invoice, &["row_revision"]).await[0].parse().unwrap();
-        crate::tables_data::operations::freeze_row(
+        crate::tables_data::operations::lock_record_manually(
             &db, "global", "einvoices", invoice, revision, Some(writer.actor), "",
         ).await.unwrap();
         assert_eq!(status().await, ["locked"]);
@@ -941,7 +941,7 @@ pub(super) mod database {
     }
 
     /// The lock of an invoice and its last delivery outside the sandbox.
-    async fn record_state(db: &DatabaseContext, profile: &str, record_id: i64) -> (RowFreezeState, RecordDelivery) {
+    async fn record_state(db: &DatabaseContext, profile: &str, record_id: i64) -> (RecordLockState, RecordDelivery) {
         let mut tx = db.begin().await.unwrap();
         let schema = service::require_enabled(&mut tx, profile).await.unwrap();
         let table = storage::setup(&mut tx, schema).await.unwrap().table_id;
@@ -958,7 +958,7 @@ pub(super) mod database {
     async fn locked_invoice(db: &DatabaseContext) -> i64 {
         let id = fill_invoice(db, PROFILE, "2020123456").await;
         let revision = values(db, PROFILE, "einvoices", id, &["row_revision"]).await[0].parse().unwrap();
-        crate::tables_data::operations::freeze_row(db, PROFILE, "einvoices", id, revision, None, "").await.unwrap();
+        crate::tables_data::operations::lock_record_manually(db, PROFILE, "einvoices", id, revision, None, "").await.unwrap();
         id
     }
 
@@ -986,7 +986,7 @@ pub(super) mod database {
         let review = preview(&db, PROFILE, note).await.unwrap();
         assert!(review.xml.contains("<cac:BillingReferenceLine>"));
         assert!(!review.can_issue);
-        assert_eq!(record_state(&db, PROFILE, note).await.0, RowFreezeState::Open);
+        assert_eq!(record_state(&db, PROFILE, note).await.0, RecordLockState::Unlocked);
         assert!(review.issues.iter().any(|issue| issue.message == crate::i18n::text("server-invoice-original-required")));
     }
 
@@ -1161,7 +1161,7 @@ pub(super) mod database {
         }
 
         let revision = values(&db, PROFILE, "einvoices", id, &["row_revision"]).await[0].parse().unwrap();
-        crate::tables_data::operations::freeze_row(&db, PROFILE, "einvoices", id, revision, None, "").await.unwrap();
+        crate::tables_data::operations::lock_record_manually(&db, PROFILE, "einvoices", id, revision, None, "").await.unwrap();
         for (role, second) in chosen {
             type_over(&db, book, second, &[("Nazov", "Premenovaná s.r.o."), ("Ulica", "Dlhá 9"), ("IC DPH", "SK1")]).await;
             assert_eq!(values(&db, PROFILE, book, second, &["Ulica"]).await, ["Dlhá 9"]);
@@ -1487,12 +1487,12 @@ pub(super) mod database {
             assert_eq!(message_key(&error), "server-outgoing-pending");
             record_state(&db, PROFILE, record_id).await
         };
-        assert_eq!(blocked().await, (RowFreezeState::Frozen, RecordDelivery::Waiting));
+        assert_eq!(blocked().await, (RecordLockState::Locked, RecordDelivery::Waiting));
         deliveries::finish(&db, PROFILE, None, delivery.id, storage::DeliveryStatus::Failed, "").await;
-        assert_eq!(blocked().await, (RowFreezeState::Frozen, RecordDelivery::SendAgain));
+        assert_eq!(blocked().await, (RecordLockState::Locked, RecordDelivery::SendAgain));
         sqlx::query("UPDATE einvoicing_deliveries SET retry_until = CURRENT_TIMESTAMP WHERE id = $1")
             .bind(delivery.id).execute(&pool).await.unwrap();
-        assert_eq!(blocked().await, (RowFreezeState::Frozen, RecordDelivery::Unknown));
+        assert_eq!(blocked().await, (RecordLockState::Locked, RecordDelivery::Unknown));
     }
 
     #[sqlx::test(migrations = false)]
@@ -1701,18 +1701,18 @@ pub(super) mod database {
         let revision = async || values(&db, PROFILE, "einvoices", record_id, &["row_revision"]).await[0].parse().unwrap();
         let state = || record_state(&db, PROFILE, record_id);
         let (indexer, _rx) = mpsc::channel(8);
-        let retired = crate::tables_data::retire_row(
+        let retired = crate::tables_data::retire_record(
             &db, PROFILE, "einvoices", record_id, revision().await, actor, "", &indexer,
         ).await.unwrap();
         assert_eq!(message_key(&preview(&db, PROFILE, record_id).await.unwrap_err()), "server-invoice-retired");
-        crate::tables_data::unretire_row(
+        crate::tables_data::restore_record(
             &db, PROFILE, "einvoices", record_id, retired.row_revision, actor, "", &indexer,
         ).await.unwrap();
         assert_eq!(preview(&db, PROFILE, record_id).await.unwrap().xml, EXPECTED);
-        assert_eq!(state().await, (RowFreezeState::Open, RecordDelivery::None));
+        assert_eq!(state().await, (RecordLockState::Unlocked, RecordDelivery::None));
 
         let first = deliveries::seed(&db, PROFILE, CHANNEL, record_id, false).await;
-        assert_eq!(state().await, (RowFreezeState::Frozen, RecordDelivery::Waiting));
+        assert_eq!(state().await, (RecordLockState::Locked, RecordDelivery::Waiting));
         assert!(try_type_over(&db, PROFILE, "einvoice_lines", 1, &[("Item", "changed")]).await.is_err());
         assert!(try_type_over(&db, PROFILE, "einvoice_vat", 1, &[("VAT rate", "0")]).await.is_err());
         for apply in [false, true] {
@@ -1730,7 +1730,7 @@ pub(super) mod database {
         deliveries::answer(&db, refused.id, storage::DeliveryStatus::Rejected, 400, "", "Refused").await;
         assert_eq!(message_key(&preview(&db, PROFILE, record_id).await.unwrap_err()), "server-outgoing-pending");
         storage::retry_pending(&db, PROFILE).await;
-        assert_eq!(state().await, (RowFreezeState::Frozen, RecordDelivery::Refused));
+        assert_eq!(state().await, (RecordLockState::Locked, RecordDelivery::Refused));
         let status = async || values(&db, PROFILE, "einvoices", record_id, &["Status"]).await;
         assert_eq!(status().await, ["refused"]);
         unlock(&db, PROFILE, "einvoices", record_id, revision().await, actor, "", None, "", true).await.unwrap();
@@ -1743,17 +1743,17 @@ pub(super) mod database {
         deliveries::answer(&db, accepted.id, storage::DeliveryStatus::Accepted, 202, "doc_1", "").await;
         assert!(unlock(&db, PROFILE, "einvoices", record_id, revision().await, actor, "", None, "", true).await.is_err());
         storage::retry_pending(&db, PROFILE).await;
-        assert_eq!(state().await, (RowFreezeState::Sealed, RecordDelivery::Accepted));
+        assert_eq!(state().await, (RecordLockState::Sealed, RecordDelivery::Accepted));
         assert!(kept_delivery(&pool, accepted.id).await.1.is_some());
         assert_eq!(message_key(&preview(&db, PROFILE, record_id).await.unwrap_err()), "server-manual-duplicate");
         let mut connection = db.acquire().await.unwrap();
         let schema_id = service::require_enabled(&mut connection, PROFILE).await.unwrap();
         let channel = storage::load_channel(&mut connection, schema_id, CHANNEL).await.unwrap();
-        let events = crate::tables_data::audit_events::list_row_audit_events(
+        let events = crate::tables_data::audit_events::list_record_audit_events(
             &mut connection, schema_id, channel.table_id, record_id,
         ).await.unwrap();
         drop(connection);
-        assert_eq!(events.iter().filter(|e| e.event.event_kind == crate::tables_data::audit_events::RowAuditEventKind::RowSealed).count(), 1);
+        assert_eq!(events.iter().filter(|e| e.event.event_kind == crate::tables_data::audit_events::RecordAuditEventKind::RecordSealed).count(), 1);
 
         // Another module sealed the record before the provider accepted it.
         let other = fill_invoice(&db, PROFILE, "2020123456").await;
@@ -1764,7 +1764,7 @@ pub(super) mod database {
         tx.commit().await.unwrap();
         let accepted = deliveries::seed(&db, PROFILE, CHANNEL, other, false).await;
         assert!(deliveries::finish(&db, PROFILE, actor, accepted.id, storage::DeliveryStatus::Accepted, "doc_2").await.is_some());
-        assert_eq!(record_state(&db, PROFILE, other).await, (RowFreezeState::Sealed, RecordDelivery::Accepted));
+        assert_eq!(record_state(&db, PROFILE, other).await, (RecordLockState::Sealed, RecordDelivery::Accepted));
     }
 
     #[sqlx::test(migrations = false)]
@@ -1798,7 +1798,7 @@ pub(super) mod database {
         );
         let accepted = first.ok().xor(second.ok()).expect("one decision");
         assert_eq!(accepted.status(), api::DeliveryStatus::Accepted);
-        assert_eq!(record_state(&db, PROFILE, record_id).await.0, RowFreezeState::Sealed);
+        assert_eq!(record_state(&db, PROFILE, record_id).await.0, RecordLockState::Sealed);
         assert_eq!(accepted.provider_document_id, "provider-45");
         let archived = crate::modules::legal_archive::service::get_entry(
             &db, PROFILE, accepted.archive_id.unwrap(),
@@ -3294,7 +3294,7 @@ pub(super) mod database {
         assert!(!review.xml.contains("Hlavná 1"));
         assert!(review.can_issue && review.requires_validation_override);
         assert!(review.issues.iter().any(|issue| issue.severity() == api::Severity::Error));
-        assert_eq!(record_state(&db, PROFILE, record_id).await.0, RowFreezeState::Open);
+        assert_eq!(record_state(&db, PROFILE, record_id).await.0, RecordLockState::Unlocked);
         type_over(&db, "einvoices", record_id, &[("Number", "FIX-1")]).await;
     }
 
@@ -3549,7 +3549,7 @@ pub(super) mod database {
         // 10. frozen with receiver refused -> refused by buyer
         let id_buyer_refused = insert_case("buyer-refused", "frozen").await;
         insert_delivery(id_buyer_refused, "accepted", RecordDelivery::ReceiverRefused, false, false, 0).await;
-        // 11. frozen with rejected + active manual freeze lock -> refused
+        // 11. frozen with rejected + active manual lock -> refused
         let id_refused = insert_case("refused", "frozen").await;
         sqlx::query(
             "INSERT INTO table_row_locks (schema_id, table_definition_id, row_id, owner_module, owner_ref, lock_level, locked_at)
@@ -3562,7 +3562,7 @@ pub(super) mod database {
         .await
         .unwrap();
         insert_delivery(id_refused, "rejected", RecordDelivery::Refused, false, false, 0).await;
-        // 12. frozen with rejected but no manual freeze lock -> locked (refusal forgotten on unlock)
+        // 12. frozen with rejected but no manual lock -> locked (refusal forgotten on unlock)
         let id_refused_unlocked = insert_case("refused-unlocked", "frozen").await;
         insert_delivery(id_refused_unlocked, "rejected", RecordDelivery::Refused, false, false, 0).await;
         // 13. frozen with unknown -> unknown

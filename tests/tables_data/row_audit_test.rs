@@ -8,9 +8,9 @@ use server::modules::accounting::{
 };
 use server::modules::legal_archive::storage::verify_chain_on;
 use server::tables_data::audit_events::{
-    RowAuditEventKind, list_row_audit_events, list_schema_audit_events,
+    RecordAuditEventKind, list_record_audit_events, list_schema_audit_events,
 };
-use server::tables_data::{retire_row, unretire_row};
+use server::tables_data::{retire_record, restore_record};
 use uuid::Uuid;
 
 use super::lifecycle_policy_test::{Fixture, column, suffixed, text};
@@ -25,13 +25,13 @@ async fn row_lifecycle_and_explicit_version_are_audited() {
         .post(&table, vec![("name", text("Item"))])
         .await
         .unwrap();
-    fixture.freeze(&table, row_id).await.unwrap();
+    fixture.lock(&table, row_id).await.unwrap();
     fixture
-        .unfreeze(&table, row_id, "correct the name")
+        .unlock(&table, row_id, "correct the name")
         .await
         .unwrap();
     fixture.snapshot(&table, row_id).await.unwrap();
-    retire_row(
+    retire_record(
         &fixture.pool,
         &fixture.profile,
         &table,
@@ -43,7 +43,7 @@ async fn row_lifecycle_and_explicit_version_are_audited() {
     )
     .await
     .unwrap();
-    unretire_row(
+    restore_record(
         &fixture.pool,
         &fixture.profile,
         &table,
@@ -68,16 +68,16 @@ async fn row_lifecycle_and_explicit_version_are_audited() {
     .fetch_one(&mut *conn)
     .await
     .unwrap();
-    let events = list_row_audit_events(&mut conn, schema_id, table_id, row_id)
+    let events = list_record_audit_events(&mut conn, schema_id, table_id, row_id)
         .await
         .unwrap();
     for kind in [
-        RowAuditEventKind::RowFrozen,
-        RowAuditEventKind::RowUnfrozen,
-        RowAuditEventKind::RowRetired,
-        RowAuditEventKind::RowUnretired,
-        RowAuditEventKind::VersionSaved,
-        RowAuditEventKind::RowSoftDeleted,
+        RecordAuditEventKind::RecordLocked,
+        RecordAuditEventKind::RecordUnlocked,
+        RecordAuditEventKind::RecordRetired,
+        RecordAuditEventKind::RecordRestored,
+        RecordAuditEventKind::VersionSaved,
+        RecordAuditEventKind::RecordSoftDeleted,
     ] {
         assert_eq!(
             events
@@ -87,23 +87,23 @@ async fn row_lifecycle_and_explicit_version_are_audited() {
             1
         );
     }
-    let unfrozen = events
+    let unlocked = events
         .iter()
-        .find(|record| record.event.event_kind == RowAuditEventKind::RowUnfrozen)
+        .find(|record| record.event.event_kind == RecordAuditEventKind::RecordUnlocked)
         .unwrap();
-    assert_eq!(unfrozen.event.reason, "correct the name");
-    assert_eq!(unfrozen.event.details["resulting_freeze_state"], "open");
+    assert_eq!(unlocked.event.reason, "correct the name");
+    assert_eq!(unlocked.event.details["resulting_freeze_state"], "open");
     let snapshot = events
         .iter()
-        .find(|record| record.event.event_kind == RowAuditEventKind::VersionSaved)
+        .find(|record| record.event.event_kind == RecordAuditEventKind::VersionSaved)
         .unwrap();
     assert!(snapshot.event.row_revision.is_some());
     let version = snapshot.event.version_number.unwrap();
-    assert!(unfrozen.event.details.get("saved_version").is_none());
+    assert!(unlocked.event.details.get("saved_version").is_none());
     for (kind, state) in [
-        (RowAuditEventKind::RowFrozen, "frozen"),
-        (RowAuditEventKind::RowRetired, "frozen"),
-        (RowAuditEventKind::RowUnretired, "open"),
+        (RecordAuditEventKind::RecordLocked, "frozen"),
+        (RecordAuditEventKind::RecordRetired, "frozen"),
+        (RecordAuditEventKind::RecordRestored, "open"),
     ] {
         let event = events
             .iter()
@@ -215,10 +215,10 @@ async fn period_reopen_preserves_closure_and_approval_seals_a_certificate() {
     assert_eq!(
         kinds,
         [
-            RowAuditEventKind::ProfileApproved,
-            RowAuditEventKind::PeriodClosed,
-            RowAuditEventKind::PeriodReopened,
-            RowAuditEventKind::PeriodClosed,
+            RecordAuditEventKind::ProfileApproved,
+            RecordAuditEventKind::PeriodClosed,
+            RecordAuditEventKind::PeriodReopened,
+            RecordAuditEventKind::PeriodClosed,
         ]
     );
     let prior = &events[2].event.details;

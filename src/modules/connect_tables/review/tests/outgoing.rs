@@ -742,18 +742,18 @@ async fn exercise(pool: PgPool) {
 
     let retire = async |profile: &str, table: &str, id| {
         let revision = get(&f, table, id).await.data["row_revision"].parse().unwrap();
-        tables_data::operations::retire_row(
+        tables_data::operations::retire_record(
             &f.api.db, profile, table, id, revision, Some(actor), "", &f.api.indexer,
         ).await.unwrap().row_revision
     };
-    let unretire = async |profile: &str, table: &str, id, revision| {
-        tables_data::operations::unretire_row(
+    let restore = async |profile: &str, table: &str, id, revision| {
+        tables_data::operations::restore_record(
             &f.api.db, profile, table, id, revision, Some(actor), "", &f.api.indexer,
         ).await.unwrap();
     };
     let retired = retire(YEAR, fields["order"], source).await;
     assert_eq!(tracked(source).await.rows[1].targets["line"], new_line);
-    unretire(YEAR, fields["order"], source, retired).await;
+    restore(YEAR, fields["order"], source, retired).await;
 
     edit(&f, "einvoices", recreated, &[("Seller", link(seller).to_proto().into())]).await.unwrap();
     let retired = retire("global", "einvoices", recreated).await;
@@ -767,7 +767,7 @@ async fn exercise(pool: PgPool) {
     let temporary = post(unfinished, "k").await;
     let empty = tracked(unfinished).await.rows[0].targets["invoice"];
     assert_eq!(tracked(unfinished).await.rows[0].targets["seller"], seller);
-    unretire("global", "einvoices", recreated, retired).await;
+    restore("global", "einvoices", recreated, retired).await;
     delete(&f, fields["posting"], temporary).await.unwrap();
     assert!(gone(empty).await);
     assert_eq!(get(&f, fields["order"], unfinished).await.data[fields["state"]], "e");
@@ -783,7 +783,7 @@ async fn exercise(pool: PgPool) {
     let revision = get(&f, "einvoices", recreated).await.data["row_revision"]
         .parse()
         .unwrap();
-    tables_data::operations::freeze_row(
+    tables_data::operations::lock_record_manually(
         &f.api.db,
         "global",
         "einvoices",
@@ -802,7 +802,7 @@ async fn exercise(pool: PgPool) {
                  WHERE target_id = $1")
         .bind(recreated).bind(issued).execute(&f.api.db).await.unwrap();
     let revision = get(&f, fields["posting"], posting).await.data["row_revision"].parse().unwrap();
-    let frozen = tables_data::operations::freeze_row(
+    let locked = tables_data::operations::lock_record_manually(
         &f.api.db, YEAR, fields["posting"], posting, revision, Some(actor), "",
     ).await.unwrap();
     finish(delivery.id, DeliveryStatus::Accepted).await;
@@ -812,8 +812,8 @@ async fn exercise(pool: PgPool) {
     };
     assert!(pending().await);
     assert!(!tracked(source).await.sealed);
-    tables_data::operations::unfreeze_row(
-        &f.api.db, YEAR, fields["posting"], posting, frozen.row_revision, Some(actor), "",
+    tables_data::operations::unlock_record_manually(
+        &f.api.db, YEAR, fields["posting"], posting, locked.row_revision, Some(actor), "",
     ).await.unwrap();
     sqlx::query("UPDATE table_connection_reviews SET taken = jsonb_set(taken, '{actor}', to_jsonb($2::uuid))
                  WHERE target_id = $1")
@@ -1637,7 +1637,7 @@ async fn issuing_closes_only_the_reviewed_record_and_rolls_back_on_refusal(pool:
         .await.unwrap().table_definition_id;
     let source = crate::catalog::shared::table_source::load(&mut *tx, table).await.unwrap();
     row_locks::acquire_row_lock(&mut tx, &source, source.schema_id, table, posting, row_locks::RowLockSpec {
-        owner_module: "manual".into(), owner_ref: "freeze".into(), lock_level: row_locks::RowLockLevel::Frozen,
+        owner_module: "manual".into(), owner_ref: "freeze".into(), lock_level: row_locks::RowLockLevel::Locked,
         locked_columns: vec![], locked_by: Some(actor), reason: "Review".into(),
     }).await.unwrap();
     tx.commit().await.unwrap();
@@ -1768,13 +1768,13 @@ async fn dispatch(pool: PgPool) {
     let locked = edit(&f, "dispatches", header, &[("Number", text("24").to_proto().into())]).await.unwrap_err();
     assert_eq!(locked.message(), refusal.message());
     let revision = get(&f, "dispatches", header).await.data["row_revision"].parse().unwrap();
-    let frozen = tables_data::operations::freeze_row(
+    let locked = tables_data::operations::lock_record_manually(
         &f.api.db, YEAR, "dispatches", header, revision, Some(actor), "",
     ).await.unwrap();
     let error = edit(&f, "letters", letter, &[("State", text("s").to_proto().into())]).await.unwrap_err();
     assert!(error.message().contains("dispatches"), "{error}");
-    tables_data::operations::unfreeze_row(
-        &f.api.db, YEAR, "dispatches", header, frozen.row_revision, Some(actor), "",
+    tables_data::operations::unlock_record_manually(
+        &f.api.db, YEAR, "dispatches", header, locked.row_revision, Some(actor), "",
     ).await.unwrap();
     let manual = async |header| {
         let fields = [("Dispatch", link(header)), ("Card", link(card)), ("Quantity", Cell::Decimal(dec!(1)))];
@@ -1834,14 +1834,14 @@ async fn dispatch(pool: PgPool) {
     weigh(dec!(2)).await.unwrap();
     assert_eq!(get(&f, "dispatches", header).await.data["Weight"], "2");
     let revision = get(&f, "dispatches", header).await.data["row_revision"].parse().unwrap();
-    let frozen = tables_data::operations::freeze_row(
+    let locked = tables_data::operations::lock_record_manually(
         &f.api.db, YEAR, "dispatches", header, revision, Some(actor), "",
     ).await.unwrap();
     let error = weigh(dec!(4)).await.unwrap_err();
     assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-connect-locked");
     assert_eq!(get(&f, "orders", order).await.data["Weight"], "2");
-    tables_data::operations::unfreeze_row(
-        &f.api.db, YEAR, "dispatches", header, frozen.row_revision, Some(actor), "",
+    tables_data::operations::unlock_record_manually(
+        &f.api.db, YEAR, "dispatches", header, locked.row_revision, Some(actor), "",
     ).await.unwrap();
     delete(&f, "letters", letter).await.unwrap();
     assert_eq!(balance().await, "10");
@@ -2204,14 +2204,14 @@ async fn followed_dates_and_named_exceptions(pool: PgPool) {
     all.push((flag, CellWrite::manual(Cell::Boolean(true).to_proto())));
     edit(&f, "Zakazka", order, &all).await.unwrap();
     state("k").await;
-    // The pending delivery owns a frozen destination until the provider answers.
+    // The pending delivery owns a locked destination until the provider answers.
     let (table, draft) = tracked("Drafts").await.unwrap();
     let mut tx = f.api.db.begin().await.unwrap();
     let source = crate::catalog::shared::table_source::load(&mut *tx, table).await.unwrap();
     use crate::tables_data::row_locks;
     row_locks::acquire_row_lock(&mut tx, &source, source.schema_id, table, draft, row_locks::RowLockSpec {
         owner_module: einvoicing::ID.into(), owner_ref: "pending".into(),
-        lock_level: row_locks::RowLockLevel::Frozen, locked_columns: vec![], locked_by: Some(actor),
+        lock_level: row_locks::RowLockLevel::Locked, locked_columns: vec![], locked_by: Some(actor),
         reason: "Sending".into(),
     }).await.unwrap();
     tx.commit().await.unwrap();

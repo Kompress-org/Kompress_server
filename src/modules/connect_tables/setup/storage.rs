@@ -76,7 +76,7 @@ pub(super) async fn protect_links(
         if replacement.is_some_and(|next| keeps_drafts(saved, next)) {
             return Ok(());
         }
-        // Column locks have no freeze state to undo. A global draft can be
+        // Column locks have no record lock state to undo. A global draft can be
         // owned by a connection in any year.
         sqlx::query("DELETE FROM table_row_locks WHERE owner_module = $1 AND lock_level = 'columns'
                      AND owner_ref LIKE $2")

@@ -22,7 +22,7 @@ pub(crate) mod status;
 pub(crate) mod write_transaction;
 
 pub use operations::{
-    RowLifecycleOutcome, freeze_row, retire_row, unfreeze_row, unretire_row,
+    RecordLifecycleOutcome, lock_record_manually, retire_record, unlock_record_manually, restore_record,
     delete_table_data, get_adjacent_table_data, get_last_table_data,
     get_last_table_data_for_timezone, get_table_data, get_table_data_by_position,
     get_table_data_by_position_for_timezone, get_table_data_count, get_table_data_for_timezone,

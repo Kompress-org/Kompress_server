@@ -2,7 +2,7 @@
 
 use super::super::{type_over, values};
 use super::*;
-use common::proto::kompress::tables_data::{RecordDelivery, RowFreezeState};
+use common::proto::kompress::tables_data::{RecordDelivery, RecordLockState};
 use storage::DeliveryStatus::{Failed, Submitted, Tested, Unconfirmed};
 
 const SENDER: &str = "0245:1234567890";
@@ -41,7 +41,7 @@ async fn an_open_delivery_holds_the_invoice_until_it_was_only_a_try(pool: sqlx::
     assert!(preview(&db, PROFILE, id).await.unwrap().can_issue);
 
     let revision = values(&db, PROFILE, "einvoices", id, &["row_revision"]).await[0].parse().unwrap();
-    crate::tables_data::unfreeze_row(&db, PROFILE, "einvoices", id, revision, Some(actor), "").await.unwrap();
+    crate::tables_data::unlock_record_manually(&db, PROFILE, "einvoices", id, revision, Some(actor), "").await.unwrap();
     type_over(&db, "einvoices", id, &[("Number", "KEY-2")]).await;
     assert_eq!(listed(&db).await, ["KEY-2"]);
     assert!(preview(&db, PROFILE, id).await.unwrap().xml.contains("<cbc:ID>KEY-2</cbc:ID>"));
@@ -58,11 +58,11 @@ async fn an_interrupted_send_stays_out_of_manual_issuance_and_keeps_its_key(pool
     let deliveries::Seeded { key, .. } = deliveries::seed(&db, PROFILE, CHANNEL, id, false).await;
     // A list read neither releases the reservation nor offers manual issuance.
     assert_eq!(listed(&db).await, ["KEY-4"]);
-    assert_eq!(record_state(&db, PROFILE, id).await, (RowFreezeState::Frozen, RecordDelivery::Waiting));
+    assert_eq!(record_state(&db, PROFILE, id).await, (RecordLockState::Locked, RecordDelivery::Waiting));
     storage::release_abandoned(&db, PROFILE).await;
     assert_eq!(listed(&db).await, ["KEY-4"]);
     assert_eq!(message_key(&preview(&db, PROFILE, id).await.unwrap_err()), "server-outgoing-pending");
-    assert_eq!(record_state(&db, PROFILE, id).await, (RowFreezeState::Frozen, RecordDelivery::SendAgain));
+    assert_eq!(record_state(&db, PROFILE, id).await, (RecordLockState::Locked, RecordDelivery::SendAgain));
     let uncertain = crate::i18n::text("server-postman-uncertain");
     let history = service::list_deliveries(&db, PROFILE, CHANNEL, id).await.unwrap();
     assert_eq!((history[0].status(), &history[0].submission_key), (api::DeliveryStatus::Failed, &key.to_string()));

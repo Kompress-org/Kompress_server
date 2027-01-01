@@ -1,6 +1,6 @@
 //! Row lifecycle locks.
 //!
-//! A module freezes, seals or column-locks one managed row by holding a lock
+//! A module locks, seals or column-locks one managed row by holding a lock
 //! in `table_row_locks`. The strongest local lock is mirrored in
 //! `freeze_state`. Writes also check each owner without overwriting the
 //! child's own locks. The `enforce_row_immutability` trigger additionally
@@ -34,16 +34,16 @@ const OBJECT_NOT_IN_PREREQUISITE_STATE: &str = "55000";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[derive(strum::EnumString, strum::IntoStaticStr)]
-pub enum FreezeState {
+pub enum LockState {
     #[strum(serialize = "open")]
-    Open,
+    Unlocked,
     #[strum(serialize = "frozen")]
-    Frozen,
+    Locked,
     #[strum(serialize = "sealed")]
     Sealed,
 }
 
-impl FreezeState {
+impl LockState {
     pub fn as_str(self) -> &'static str {
         self.into()
     }
@@ -51,7 +51,7 @@ impl FreezeState {
     pub fn parse(value: &str) -> Result<Self, Status> {
         value
             .parse()
-            .map_err(|_| crate::error::internal(format!("Unknown row freeze state '{value}'")))
+            .map_err(|_| crate::error::internal(format!("Unknown record lock state '{value}'")))
     }
 }
 
@@ -60,7 +60,7 @@ pub enum RowLockLevel {
     #[strum(serialize = "columns")]
     Columns,
     #[strum(serialize = "frozen")]
-    Frozen,
+    Locked,
     #[strum(serialize = "sealed")]
     Sealed,
 }
@@ -77,11 +77,11 @@ impl RowLockLevel {
     }
 
     /// The row state this lock alone imposes.
-    pub fn freeze_state(self) -> FreezeState {
+    pub fn lock_state(self) -> LockState {
         match self {
-            Self::Columns => FreezeState::Open,
-            Self::Frozen => FreezeState::Frozen,
-            Self::Sealed => FreezeState::Sealed,
+            Self::Columns => LockState::Unlocked,
+            Self::Locked => LockState::Locked,
+            Self::Sealed => LockState::Sealed,
         }
     }
 }
@@ -106,7 +106,7 @@ impl RowLockSpec {
             RowLockLevel::Columns if self.locked_columns.is_empty() => {
                 return Err(invalid_lock("a column lock names no column"));
             }
-            RowLockLevel::Frozen | RowLockLevel::Sealed if !self.locked_columns.is_empty() => {
+            RowLockLevel::Locked | RowLockLevel::Sealed if !self.locked_columns.is_empty() => {
                 return Err(invalid_lock("only a column lock names locked columns"));
             }
             _ => {}
@@ -138,7 +138,7 @@ pub struct RowLockRecord {
 impl RowLockRecord {
     pub(crate) fn held_for_delivery(&self) -> bool {
         self.owner_module == crate::modules::einvoicing::ID
-            && matches!(self.lock_level, RowLockLevel::Frozen | RowLockLevel::Sealed)
+            && matches!(self.lock_level, RowLockLevel::Locked | RowLockLevel::Sealed)
     }
 
     fn owner(&self) -> String {
@@ -177,7 +177,7 @@ pub enum RowMutationKind {
     Delete,
 }
 
-/// A retirement change written in the same `UPDATE` as the row's freeze
+/// A retirement change written in the same `UPDATE` as the row's lock
 /// state, so a retire or restore advances `row_revision` exactly once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RetirementChange {
@@ -202,7 +202,7 @@ pub async fn acquire_row_lock(
 }
 
 /// [`acquire_row_lock`] that also retires or restores the row in the same
-/// `UPDATE` that moves its freeze state.
+/// `UPDATE` that moves its lock state.
 pub async fn acquire_row_lock_with_retirement(
     tx: &mut Transaction<'_, Postgres>,
     source: &TableSource,
@@ -298,7 +298,7 @@ async fn acquire_row_lock_changing(
     if spec.lock_level != RowLockLevel::Columns {
         apply_to_tree(tx, source, table_definition_id, &[row_id], TreeAction::SuspendLookups(LookupHold::Manual)).await?;
     }
-    sync_freeze_state(
+    sync_lock_state(
         tx,
         source,
         schema_id,
@@ -311,7 +311,7 @@ async fn acquire_row_lock_changing(
     Ok(record)
 }
 
-/// Drops one owner's lock. The row reopens only when no frozen or sealed
+/// Drops one owner's lock. The row reopens only when no full or sealed
 /// lock remains; a sealed lock can never be released. What the lock kept
 /// from following its inputs catches up.
 pub async fn release_row_lock(
@@ -377,7 +377,7 @@ pub(crate) async fn release_row_lock_changing(
         immutability_status(&error).unwrap_or_else(|| crate::error::internal(error))
     })?;
     if let Some(current_state) = current_state {
-        released.extend(sync_freeze_state(
+        released.extend(sync_lock_state(
             tx,
             source,
             schema_id,
@@ -522,15 +522,15 @@ pub(crate) async fn acquire_with_lookups(
         apply_to_tree(tx, &source, table_definition_id, &live, TreeAction::SuspendLookups(hold)).await?;
     }
     if changes_state {
-        sync_freeze_states(tx, &source, schema_id, table_definition_id, &live).await?;
+        sync_lock_states(tx, &source, schema_id, table_definition_id, &live).await?;
     }
     Ok(live)
 }
 
-/// Freezes rows a module recorded, table by table in id order: a closed
-/// period freezes the rows it posted. Tables outside the profile, deleted
+/// Locks rows a module recorded, table by table in id order: a closed
+/// period locks the rows it posted. Tables outside the profile, deleted
 /// tables and tables without row locks are skipped.
-pub async fn freeze_rows_in_tx(
+pub async fn lock_records_in_tx(
     tx: &mut PgConnection,
     schema_id: i64,
     rows: &[(i64, i64)],
@@ -539,10 +539,10 @@ pub async fn freeze_rows_in_tx(
     locked_by: Option<Uuid>,
     reason: &str,
 ) -> Result<(), Status> {
-    freeze_with_lookups(tx, schema_id, rows, owner_module, owner_ref, locked_by, reason, LookupHold::Manual).await
+    lock_with_lookups(tx, schema_id, rows, owner_module, owner_ref, locked_by, reason, LookupHold::Manual).await
 }
 
-pub(crate) async fn freeze_with_lookups(
+pub(crate) async fn lock_with_lookups(
     tx: &mut PgConnection,
     schema_id: i64,
     rows: &[(i64, i64)],
@@ -571,7 +571,7 @@ pub(crate) async fn freeze_with_lookups(
             &RowLockSpec {
                 owner_module: owner_module.into(),
                 owner_ref: owner_ref.into(),
-                lock_level: RowLockLevel::Frozen,
+                lock_level: RowLockLevel::Locked,
                 locked_columns: Vec::new(),
                 locked_by,
                 reason: reason.into(),
@@ -631,7 +631,7 @@ pub async fn seal_all_live_rows_in_table(
 }
 
 /// Drops every lock `(owner_module, owner_ref)` holds in the profile. A row
-/// reopens only when no other frozen or sealed lock remains on it. Refused,
+/// reopens only when no other full or sealed lock remains on it. Refused,
 /// and nothing released, when the owner sealed any row.
 pub async fn release_locks_by_owner_in_tx(
     tx: &mut PgConnection,
@@ -672,8 +672,8 @@ pub(crate) async fn release_module_locks(
         }
         match level {
             RowLockLevel::Sealed => return Err(sealed(&reason)),
-            // Only a frozen lock can leave the row's state behind.
-            RowLockLevel::Frozen => {
+            // Only a full lock can leave the row's state behind.
+            RowLockLevel::Locked => {
                 by_table.entry(table_definition_id).or_default().insert(row_id);
             }
             RowLockLevel::Columns => {
@@ -681,9 +681,9 @@ pub(crate) async fn release_module_locks(
             }
         }
     }
-    for (table_definition_id, frozen_rows) in by_table {
-        let frozen_rows = frozen_rows.into_iter().collect::<Vec<_>>();
-        let source = if frozen_rows.is_empty() || !table_in_schema(tx, schema_id, table_definition_id).await? {
+    for (table_definition_id, locked_rows) in by_table {
+        let locked_rows = locked_rows.into_iter().collect::<Vec<_>>();
+        let source = if locked_rows.is_empty() || !table_in_schema(tx, schema_id, table_definition_id).await? {
             None
         } else {
             let source =
@@ -697,7 +697,7 @@ pub(crate) async fn release_module_locks(
                 source.physical_relation(),
                 source.scope_predicate()
             )))
-            .bind(&frozen_rows)
+            .bind(&locked_rows)
             .execute(&mut *tx)
             .await
             .map_err(crate::error::internal)?;
@@ -718,7 +718,7 @@ pub(crate) async fn release_module_locks(
         })?;
         if let Some(source) = &source {
             released.extend(
-                sync_freeze_states(tx, source, schema_id, table_definition_id, &frozen_rows).await?,
+                sync_lock_states(tx, source, schema_id, table_definition_id, &locked_rows).await?,
             );
         }
     }
@@ -740,8 +740,8 @@ async fn table_in_schema(
     .map_err(crate::error::internal)
 }
 
-/// [`sync_freeze_state`] for many rows of one table at once.
-async fn sync_freeze_states(
+/// [`sync_lock_state`] for many rows of one table at once.
+async fn sync_lock_states(
     tx: &mut PgConnection,
     source: &TableSource,
     schema_id: i64,
@@ -774,7 +774,7 @@ async fn sync_freeze_states(
     let changed = updated.iter().map(|(id, _)| *id).collect::<Vec<_>>();
     crate::search::enqueue_row_revisions(tx, source, &changed).await?;
     let reopened = updated.into_iter().filter_map(|(id, state)| {
-        (state == FreezeState::Open.as_str()).then_some(id)
+        (state == LockState::Unlocked.as_str()).then_some(id)
     }).collect::<Vec<_>>();
     if reopened.is_empty() {
         return Ok(TreeRows::new());
@@ -793,7 +793,7 @@ pub async fn guard_row_mutation(
     mutation_kind: RowMutationKind,
 ) -> Result<(), Status> {
     let locks = list_row_locks(tx, schema_id, table_definition_id, row_id).await?;
-    reject_frozen(&locks)?;
+    reject_locked(&locks)?;
     for lock in &locks {
         if lock.lock_level != RowLockLevel::Columns {
             continue;
@@ -862,7 +862,7 @@ pub(crate) async fn guard_result_refresh(
     policy: &TableLifecyclePolicy,
 ) -> Result<Option<OwnerChain>, Status> {
     let locks = list_row_locks(tx, schema_id, table_id, row_id).await?;
-    reject_frozen(&locks)?;
+    reject_locked(&locks)?;
     if policy.owner_link_column.is_none() {
         return Ok(None);
     }
@@ -894,7 +894,7 @@ pub(crate) async fn guard_ledger_projection(
     guard_row_mutation(tx, schema_id, table_definition_id, row_id, target_physical_columns, RowMutationKind::Update).await
 }
 
-/// Only the enum ledger's own column may follow postings through a freeze.
+/// Only the enum ledger's own column may follow postings through a lock.
 /// The caller has locked the target row and ruled out retirement.
 pub(crate) async fn guard_enum_ledger_projection(
     tx: &mut Transaction<'_, Postgres>,
@@ -948,15 +948,15 @@ pub(crate) fn reject_sealed(locks: &[RowLockRecord]) -> Result<(), Status> {
     Ok(())
 }
 
-fn reject_frozen(locks: &[RowLockRecord]) -> Result<(), Status> {
+fn reject_locked(locks: &[RowLockRecord]) -> Result<(), Status> {
     reject_sealed(locks)?;
     if let Some(lock) = locks
         .iter()
-        .find(|lock| lock.lock_level == RowLockLevel::Frozen)
+        .find(|lock| lock.lock_level == RowLockLevel::Locked)
     {
         return Err(crate::i18n::status_args(
             Code::FailedPrecondition,
-            "server-row-lock-frozen",
+            "server-row-lock-record",
             &[
                 ("owner", lock.owner()),
                 (
@@ -1058,7 +1058,7 @@ pub(crate) async fn lock_physical_row(
     tx: &mut Transaction<'_, Postgres>,
     source: &TableSource,
     row_id: i64,
-) -> Result<Option<(bool, FreezeState)>, Status> {
+) -> Result<Option<(bool, LockState)>, Status> {
     let relation = source.physical_relation();
     if !supports_row_locks(tx, source).await? {
         return Err(crate::i18n::status(
@@ -1079,7 +1079,7 @@ pub(crate) async fn lock_physical_row(
         let state: String = row
             .try_get("freeze_state")
             .map_err(crate::error::internal)?;
-        Ok((deleted, FreezeState::parse(&state)?))
+        Ok((deleted, LockState::parse(&state)?))
     })
     .transpose()
 }
@@ -1214,12 +1214,12 @@ async fn lock_owners(
         for row in rows {
             let id: i64 = row.try_get("id").map_err(crate::error::internal)?;
             let retired: bool = row.try_get("retired").map_err(crate::error::internal)?;
-            let state = FreezeState::parse(
+            let state = LockState::parse(
                 row.try_get("freeze_state").map_err(crate::error::internal)?,
             )?;
             let blocked = match access {
-                OwnerAccess::Change | OwnerAccess::CheckEditable => state != FreezeState::Open,
-                OwnerAccess::EnumLedger => state == FreezeState::Sealed,
+                OwnerAccess::Change | OwnerAccess::CheckEditable => state != LockState::Unlocked,
+                OwnerAccess::EnumLedger => state == LockState::Sealed,
                 OwnerAccess::Reference => false,
             };
             if retired || blocked {
@@ -1229,7 +1229,7 @@ async fn lock_owners(
                 let mut args = vec![("table", source.relation.clone()), ("row", id.to_string())];
                 let key = if retired {
                     "server-owner-retired"
-                } else if state == FreezeState::Sealed {
+                } else if state == LockState::Sealed {
                     let locks = list_row_locks(&mut *tx, source.schema_id, table_id, id).await?;
                     let refusal = reject_sealed(&locks).err().unwrap_or_else(|| sealed(""));
                     args.push(("detail", refusal.message().to_owned()));
@@ -1420,21 +1420,21 @@ pub(super) async fn stored_parent(
 
 /// Moves the row's `freeze_state` to the strongest lock still held. Returns
 /// the rows this opened, which are the row and what it owns.
-async fn sync_freeze_state(
+async fn sync_lock_state(
     tx: &mut Transaction<'_, Postgres>,
     source: &TableSource,
     schema_id: i64,
     table_definition_id: i64,
     row_id: i64,
-    current: FreezeState,
+    current: LockState,
     retirement: Option<RetirementChange>,
 ) -> Result<TreeRows, Status> {
     let effective = list_row_locks(tx, schema_id, table_definition_id, row_id)
         .await?
         .iter()
-        .map(|lock| lock.lock_level.freeze_state())
+        .map(|lock| lock.lock_level.lock_state())
         .max()
-        .unwrap_or(FreezeState::Open);
+        .unwrap_or(LockState::Unlocked);
     if effective == current && retirement.is_none() {
         return Ok(TreeRows::new());
     }
@@ -1468,11 +1468,11 @@ async fn sync_freeze_state(
     };
     if updated.rows_affected() != 1 {
         return Err(crate::error::internal(
-            "Locked row disappeared while changing its freeze state",
+            "Locked row disappeared while changing its lock state",
         ));
     }
     crate::search::enqueue_row_revisions(tx, source, &[row_id]).await?;
-    if current != FreezeState::Open && effective == FreezeState::Open {
+    if current != LockState::Unlocked && effective == LockState::Unlocked {
         return apply_to_tree(tx, source, table_definition_id, &[row_id], TreeAction::Reopen).await;
     }
     Ok(TreeRows::new())
@@ -1592,22 +1592,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn freeze_state_orders_by_strength() {
-        assert!(FreezeState::Open < FreezeState::Frozen);
-        assert!(FreezeState::Frozen < FreezeState::Sealed);
-        for state in [FreezeState::Open, FreezeState::Frozen, FreezeState::Sealed] {
-            assert_eq!(FreezeState::parse(state.as_str()).unwrap(), state);
+    fn lock_state_orders_by_strength() {
+        assert!(LockState::Unlocked < LockState::Locked);
+        assert!(LockState::Locked < LockState::Sealed);
+        for (state, stored) in [
+            (LockState::Unlocked, "open"), (LockState::Locked, "frozen"), (LockState::Sealed, "sealed"),
+        ] {
+            assert_eq!(state.as_str(), stored);
+            assert_eq!(LockState::parse(stored).unwrap(), state);
         }
     }
 
     #[test]
     fn lock_levels_round_trip() {
-        for level in [
-            RowLockLevel::Columns,
-            RowLockLevel::Frozen,
-            RowLockLevel::Sealed,
+        for (level, stored) in [
+            (RowLockLevel::Columns, "columns"),
+            (RowLockLevel::Locked, "frozen"),
+            (RowLockLevel::Sealed, "sealed"),
         ] {
-            assert_eq!(RowLockLevel::parse(level.as_str()).unwrap(), level);
+            assert_eq!(level.as_str(), stored);
+            assert_eq!(RowLockLevel::parse(stored).unwrap(), level);
         }
         assert!(RowLockLevel::parse("open").is_err());
     }

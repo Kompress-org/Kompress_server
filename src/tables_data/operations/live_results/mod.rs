@@ -184,7 +184,7 @@ pub(crate) async fn unlock(
     for (table, ids) in groups {
         let ids = ids.into_iter().collect::<Vec<_>>();
         // A column lock does not capture LOOKUPs. Keep enforcing its named
-        // columns, but resume the rest when a temporary freeze ends. Sales
+        // columns, but resume the rest when a temporary lock ends. Sales
         // and period suspensions still have their own entries in $holds.
         let rows: Vec<i64> = sqlx::query_scalar(
             "SELECT row_id FROM table_row_lookup_suspensions h

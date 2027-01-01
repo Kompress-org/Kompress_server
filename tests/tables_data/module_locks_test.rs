@@ -233,7 +233,7 @@ impl Fixture {
             RowLockSpec {
                 owner_module: "test".into(),
                 owner_ref: owner_ref.into(),
-                lock_level: RowLockLevel::Frozen,
+                lock_level: RowLockLevel::Locked,
                 locked_columns: Vec::new(),
                 locked_by: None,
                 reason: "second holder".into(),
@@ -383,7 +383,7 @@ fn owners(locks: &[RowLockRecord]) -> Vec<(String, String, RowLockLevel)> {
 
 #[tokio::test]
 #[serial_test::serial]
-async fn period_close_freezes_posted_sources_and_reopen_keeps_other_holders() {
+async fn period_close_locks_posted_sources_and_reopen_keeps_other_holders() {
     let fixture = Fixture::new().await;
     let period = fixture.accounting().await;
     let actor = fixture.accountant().await;
@@ -399,7 +399,7 @@ async fn period_close_freezes_posted_sources_and_reopen_keeps_other_holders() {
             [(
                 "accounting".into(),
                 period_ref.clone(),
-                RowLockLevel::Frozen
+                RowLockLevel::Locked
             )]
         );
     }
@@ -431,7 +431,7 @@ async fn period_close_freezes_posted_sources_and_reopen_keeps_other_holders() {
     assert_eq!(fixture.freeze_state("invoices", released).await, "open");
     assert_eq!(
         owners(&fixture.locks("invoices", held).await),
-        [("test".into(), "holder".into(), RowLockLevel::Frozen)]
+        [("test".into(), "holder".into(), RowLockLevel::Locked)]
     );
     assert_eq!(fixture.freeze_state("invoices", held).await, "frozen");
     fixture.release("invoices", held, "holder").await;
@@ -536,7 +536,7 @@ async fn profile_approval_seals_tables_and_refuses_new_rows_except_keep_open() {
 
 #[tokio::test]
 #[serial_test::serial]
-async fn sales_states_lock_columns_then_freeze_and_setup_delete_releases() {
+async fn sales_states_lock_columns_then_the_record_and_setup_delete_releases() {
     let fixture = Fixture::new().await;
     enable_profile_modules(&fixture.pool, &fixture.profile, &["sales"]).await;
     let column = |name: &str, field_type: &str| ColumnDefinition {
@@ -640,7 +640,7 @@ async fn sales_states_lock_columns_then_freeze_and_setup_delete_releases() {
         .await
         .unwrap();
 
-    // Accepted is terminal: the same lock becomes a freeze.
+    // Accepted is terminal: the same lock now covers the record.
     fixture
         .put("quotes", quote, vec![("Approval", text("accepted"))])
         .await
@@ -650,7 +650,7 @@ async fn sales_states_lock_columns_then_freeze_and_setup_delete_releases() {
         [(
             "sales".into(),
             "document_state".into(),
-            RowLockLevel::Frozen
+            RowLockLevel::Locked
         )]
     );
     assert_eq!(fixture.freeze_state("quotes", quote).await, "frozen");

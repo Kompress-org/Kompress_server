@@ -234,10 +234,10 @@ async fn save(
     .fetch_optional(&mut **tx).await.map_err(database)?
     .ok_or_else(|| Status::aborted("Concurrent version request"))?;
     snapshot.persist(tx, result.id).await?;
-    use crate::tables_data::audit_events::{record_row_audit_event, RowAuditEventKind, RowAuditEventSpec};
-    record_row_audit_event(tx, RowAuditEventSpec {
+    use crate::tables_data::audit_events::{record_audit_event, RecordAuditEventKind, RecordAuditEventSpec};
+    record_audit_event(tx, RecordAuditEventSpec {
         schema_id: scope, table_definition_id: Some(table), row_id: Some(row),
-        event_kind: RowAuditEventKind::VersionSaved,
+        event_kind: RecordAuditEventKind::VersionSaved,
         actor_id: (!actor.is_nil()).then_some(actor), row_revision: Some(revision),
         version_number: Some(result.number), reason: name.to_owned(), details: serde_json::json!({}),
     }).await?;
