@@ -2,6 +2,7 @@ use common::field_type::{FieldType, PricingField};
 use crate::capabilities::contracts::IntrinsicOptions;
 use crate::column_types::registry::ColumnTypeSpec;
 use crate::column_types::storage::Storage;
+use super::model::{ManualPricePolicy, MissingPricePolicy, PriceOrigin, Publication, SelectionStrategy};
 
 pub(super) const COLUMN_TYPES: &[ColumnTypeSpec] = &[
     ColumnTypeSpec::generated(FieldType::Pricing(PricingField::Publication)),
@@ -34,12 +35,12 @@ pub(super) fn intrinsic_options(field_type: &FieldType) -> Option<IntrinsicOptio
         return None;
     };
     let values: &'static [&'static str] = match kind {
-        PricingField::Publication => &["draft", "published", "retired"],
-        PricingField::SelectionStrategy => &["customer_then_quantity"],
-        PricingField::MissingPolicy => &["allow_manual", "require_match"],
-        PricingField::ManualPolicy => &["allowed", "forbidden"],
+        PricingField::Publication => Publication::VALUES,
+        PricingField::SelectionStrategy => SelectionStrategy::VALUES,
+        PricingField::MissingPolicy => MissingPricePolicy::VALUES,
+        PricingField::ManualPolicy => ManualPricePolicy::VALUES,
         PricingField::Rounding => &["none", "half_up"],
-        PricingField::Origin => &["rule", "manual", "retained"],
+        PricingField::Origin => PriceOrigin::VALUES,
         PricingField::TableRef | PricingField::ColumnRef => return None,
     };
     Some(IntrinsicOptions {

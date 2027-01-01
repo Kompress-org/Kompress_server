@@ -5,8 +5,9 @@ use super::model::{
     ReceiptCostRevision,
 };
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, strum::IntoStaticStr)]
 #[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
 pub(super) enum OperationKind {
     AdoptPool,
     PostMovements,
@@ -17,18 +18,13 @@ pub(super) enum OperationKind {
 
 impl OperationKind {
     pub fn storage(self) -> &'static str {
-        match self {
-            Self::AdoptPool => "adopt_pool",
-            Self::PostMovements => "post_movements",
-            Self::Opening => "opening",
-            Self::AcceptCosts => "accept_costs",
-            Self::CorrectMovements => "correct_movements",
-        }
+        self.into()
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, strum::EnumString)]
 #[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
 pub(super) enum OperationState {
     Preparing,
     Ready,
@@ -38,16 +34,9 @@ pub(super) enum OperationState {
 
 impl OperationState {
     pub fn parse(value: &str) -> Result<Self, tonic::Status> {
-        match value {
-            "preparing" => Ok(Self::Preparing),
-            "ready" => Ok(Self::Ready),
-            "applied" => Ok(Self::Applied),
-            "cancelled" => Ok(Self::Cancelled),
-            _ => Err(crate::i18n::status(
-                tonic::Code::DataLoss,
-                "server-35d4ffc6503b",
-            )),
-        }
+        value
+            .parse()
+            .map_err(|_| crate::i18n::status(tonic::Code::DataLoss, "server-35d4ffc6503b"))
     }
 }
 

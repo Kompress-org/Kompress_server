@@ -12,20 +12,19 @@ use crate::catalog::shared::object_naming::{
     column_index_name, column_unique_index_name, foreign_key_index_name, foreign_key_name,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::EnumString, strum::IntoStaticStr)]
 pub(crate) enum ManagedTableKind {
+    #[strum(serialize = "dynamic")]
     Dynamic,
+    #[strum(serialize = "system_editable")]
     SystemEditable,
+    #[strum(serialize = "system_locked")]
     SystemLocked,
 }
 
 impl ManagedTableKind {
     pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Dynamic => "dynamic",
-            Self::SystemEditable => "system_editable",
-            Self::SystemLocked => "system_locked",
-        }
+        self.into()
     }
 
     pub(crate) fn is_system(self) -> bool {
@@ -37,12 +36,9 @@ impl TryFrom<String> for ManagedTableKind {
     type Error = anyhow::Error;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        match value.as_str() {
-            "dynamic" => Ok(Self::Dynamic),
-            "system_editable" => Ok(Self::SystemEditable),
-            "system_locked" => Ok(Self::SystemLocked),
-            _ => Err(anyhow::anyhow!("Unknown managed table kind '{value}'")),
-        }
+        value
+            .parse()
+            .map_err(|_| anyhow::anyhow!("Unknown managed table kind '{value}'"))
     }
 }
 

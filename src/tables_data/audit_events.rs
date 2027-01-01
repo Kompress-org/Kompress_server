@@ -3,34 +3,33 @@ use sqlx::PgConnection;
 use tonic::Status;
 use uuid::Uuid;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, strum::EnumString, strum::IntoStaticStr)]
 pub enum RowAuditEventKind {
+    #[strum(serialize = "version_saved")]
     VersionSaved,
+    #[strum(serialize = "row_frozen")]
     RowFrozen,
+    #[strum(serialize = "row_unfrozen")]
     RowUnfrozen,
+    #[strum(serialize = "row_sealed")]
     RowSealed,
+    #[strum(serialize = "row_retired")]
     RowRetired,
+    #[strum(serialize = "row_unretired")]
     RowUnretired,
+    #[strum(serialize = "row_soft_deleted")]
     RowSoftDeleted,
+    #[strum(serialize = "period_closed")]
     PeriodClosed,
+    #[strum(serialize = "period_reopened")]
     PeriodReopened,
+    #[strum(serialize = "profile_approved")]
     ProfileApproved,
 }
 
 impl RowAuditEventKind {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::VersionSaved => "version_saved",
-            Self::RowFrozen => "row_frozen",
-            Self::RowUnfrozen => "row_unfrozen",
-            Self::RowSealed => "row_sealed",
-            Self::RowRetired => "row_retired",
-            Self::RowUnretired => "row_unretired",
-            Self::RowSoftDeleted => "row_soft_deleted",
-            Self::PeriodClosed => "period_closed",
-            Self::PeriodReopened => "period_reopened",
-            Self::ProfileApproved => "profile_approved",
-        }
+    pub fn as_str(self) -> &'static str {
+        self.into()
     }
 
     pub const fn is_accounting_event(self) -> bool {
@@ -41,19 +40,9 @@ impl RowAuditEventKind {
     }
 
     pub fn parse(value: &str) -> Result<Self, Status> {
-        match value {
-            "version_saved" => Ok(Self::VersionSaved),
-            "row_frozen" => Ok(Self::RowFrozen),
-            "row_unfrozen" => Ok(Self::RowUnfrozen),
-            "row_sealed" => Ok(Self::RowSealed),
-            "row_retired" => Ok(Self::RowRetired),
-            "row_unretired" => Ok(Self::RowUnretired),
-            "row_soft_deleted" => Ok(Self::RowSoftDeleted),
-            "period_closed" => Ok(Self::PeriodClosed),
-            "period_reopened" => Ok(Self::PeriodReopened),
-            "profile_approved" => Ok(Self::ProfileApproved),
-            _ => Err(crate::i18n::status(tonic::Code::DataLoss, "server-2ca8aa2c1021")),
-        }
+        value
+            .parse()
+            .map_err(|_| crate::i18n::status(tonic::Code::DataLoss, "server-2ca8aa2c1021"))
     }
 }
 

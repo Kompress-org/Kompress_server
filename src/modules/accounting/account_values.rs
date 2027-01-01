@@ -6,36 +6,27 @@ use crate::catalog::shared::cell::Cell;
 
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(strum::EnumString, strum::IntoStaticStr, strum::VariantNames)]
 pub(crate) enum AccountBalanceSide {
+    #[strum(serialize = "debit")]
     Debit,
+    #[strum(serialize = "credit")]
     Credit,
+    #[strum(serialize = "either")]
     Either,
 }
 
 impl AccountBalanceSide {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Debit => "debit",
-            Self::Credit => "credit",
-            Self::Either => "either",
-        }
+    fn as_str(self) -> &'static str {
+        self.into()
     }
 
     pub(crate) fn parse(value: &str) -> Option<Self> {
-        match value {
-            "debit" => Some(Self::Debit),
-            "credit" => Some(Self::Credit),
-            "either" => Some(Self::Either),
-            _ => None,
-        }
+        value.parse().ok()
     }
 }
 
-pub const ACCOUNT_BALANCE_SIDES: [&str; 3] = [
-    AccountBalanceSide::Debit.as_str(),
-    AccountBalanceSide::Credit.as_str(),
-    AccountBalanceSide::Either.as_str(),
-];
+pub const ACCOUNT_BALANCE_SIDES: &[&str] = <AccountBalanceSide as strum::VariantNames>::VARIANTS;
 
 pub(crate) fn apply_account_balance_side_defaults(
     data: &mut HashMap<String, Cell>,
@@ -69,40 +60,29 @@ pub(crate) fn apply_account_balance_side_defaults(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(strum::EnumString, strum::IntoStaticStr, strum::VariantNames)]
 pub(crate) enum StatementClass {
+    #[strum(serialize = "A")]
     Assets,
+    #[strum(serialize = "P")]
     EquityAndLiabilities,
+    #[strum(serialize = "N")]
     Expenses,
+    #[strum(serialize = "V")]
     Revenue,
 }
 
 impl StatementClass {
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Assets => "A",
-            Self::EquityAndLiabilities => "P",
-            Self::Expenses => "N",
-            Self::Revenue => "V",
-        }
+    pub(crate) fn as_str(self) -> &'static str {
+        self.into()
     }
 
     pub(crate) fn parse(value: &str) -> Option<Self> {
-        match value {
-            "A" => Some(Self::Assets),
-            "P" => Some(Self::EquityAndLiabilities),
-            "N" => Some(Self::Expenses),
-            "V" => Some(Self::Revenue),
-            _ => None,
-        }
+        value.parse().ok()
     }
 }
 
-pub const STATEMENT_CLASSES: [&str; 4] = [
-    StatementClass::Assets.as_str(),
-    StatementClass::EquityAndLiabilities.as_str(),
-    StatementClass::Expenses.as_str(),
-    StatementClass::Revenue.as_str(),
-];
+pub const STATEMENT_CLASSES: &[&str] = <StatementClass as strum::VariantNames>::VARIANTS;
 
 /// Validates and normalizes the logical account-classification column types.
 ///

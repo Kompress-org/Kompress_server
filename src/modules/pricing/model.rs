@@ -9,24 +9,24 @@ use crate::column_types::money::IsoMoney;
 macro_rules! storage_enum {
     ($name:ident { $($variant:ident => $value:literal),+ $(,)? }) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+        #[derive(strum::EnumString, strum::IntoStaticStr, strum::VariantNames)]
         pub(super) enum $name {
-            $(#[serde(rename = $value)] $variant),+
+            $(#[serde(rename = $value)] #[strum(serialize = $value)] $variant),+
         }
 
         impl $name {
+            pub(super) const VALUES: &'static [&'static str] = <Self as strum::VariantNames>::VARIANTS;
+
             pub(super) fn parse(value: &str) -> Result<Self, Status> {
-                match value {
-                    $($value => Ok(Self::$variant),)+
-                    _ => Err(crate::i18n::status_args(
-                        tonic::Code::InvalidArgument,
-                        "server-template-90961c9deea7",
-                        &[("label0", stringify!($name).to_owned())],
-                    )),
-                }
+                value.parse().map_err(|_| crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-90961c9deea7",
+                    &[("label0", stringify!($name).to_owned())],
+                ))
             }
 
             pub(super) fn as_str(self) -> &'static str {
-                match self { $(Self::$variant => $value,)+ }
+                self.into()
             }
         }
     };

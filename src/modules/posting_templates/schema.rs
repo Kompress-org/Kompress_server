@@ -2,6 +2,7 @@ use common::field_type::{FieldType, PostingTemplateField};
 use crate::capabilities::contracts::IntrinsicOptions;
 use crate::column_types::registry::ColumnTypeSpec;
 use crate::column_types::storage::Storage;
+use crate::modules::accounting::AccountSide;
 
 pub(super) const COLUMN_TYPES: &[ColumnTypeSpec] = &[
     ColumnTypeSpec::generated(FieldType::PostingTemplates(PostingTemplateField::TableRef)),
@@ -30,7 +31,7 @@ pub(super) fn intrinsic_options(field_type: &FieldType) -> Option<IntrinsicOptio
     let values: &'static [&'static str] = match kind {
         PostingTemplateField::InputKind => super::model::InputKind::STORED,
         PostingTemplateField::AmountKind => super::model::AmountKind::STORED,
-        PostingTemplateField::Side => &["debit", "credit"],
+        PostingTemplateField::Side => <AccountSide as strum::VariantNames>::VARIANTS,
         PostingTemplateField::TableRef | PostingTemplateField::ColumnRef => return None,
     };
     Some(IntrinsicOptions {

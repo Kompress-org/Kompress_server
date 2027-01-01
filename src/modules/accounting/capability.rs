@@ -273,8 +273,8 @@ impl Capability for AccountingCapability {
     ) -> Option<crate::capabilities::contracts::IntrinsicOptions> {
         let FieldType::Accounting(kind) = field_type else { return None };
         let (values, case_insensitive) = match kind {
-            AccountingField::BalanceSide => (super::account_values::ACCOUNT_BALANCE_SIDES.as_slice(), true),
-            AccountingField::StatementClass => (super::account_values::STATEMENT_CLASSES.as_slice(), true),
+            AccountingField::BalanceSide => (super::account_values::ACCOUNT_BALANCE_SIDES, true),
+            AccountingField::StatementClass => (super::account_values::STATEMENT_CLASSES, true),
             AccountingField::PaymentMethod => (super::cash_rounding::PaymentMethod::VALUES, false),
             AccountingField::InventoryAccountingEffect => (
                 crate::modules::inventory_valuation::integration::EffectKind::VALUES, false,
