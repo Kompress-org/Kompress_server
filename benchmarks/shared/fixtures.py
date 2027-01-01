@@ -108,7 +108,7 @@ class Fixture:
         for table, build in builders.items():
             descriptor = self.rpc("table_structure.TableStructureService", "GetTableImportDescriptor",
                                   {"profileName": "bench", "tableName": table}, "data")
-            revision = int(descriptor["tableRevision"])
+            revision = int(descriptor["importRevision"])
             if revision <= 0:
                 raise RuntimeError(f"Invalid import-contract revision for {table}")
             started = time.monotonic()
@@ -119,7 +119,7 @@ class Fixture:
                 request = {"importId": session["importId"]}
                 try:
                     staged = self.rpc("tables_data.TablesData", "StageTableDataImport", {
-                        **request, "tableName": table, "expectedTableRevision": str(revision),
+                        **request, "tableName": table, "expectedImportRevision": str(revision),
                         "rows": [{"data": build(n)} for n in range(first, last + 1)]}, "data")
                     count = last - first + 1
                     if int(staged.get("stagedRows", 0)) != count or int(staged.get("totalStagedRows", 0)) != count:

@@ -56,7 +56,7 @@ fn rate() -> CurrencyConversionOptions {
         source: ExchangeRateSource::SavedCustom.into(),
         specific_rate_date: Some("2026-11-02".into()),
         custom_rate_record_id: None,
-        custom_rate_version: None,
+        custom_rate_row_revision: None,
         reason: "Contract rate".into(),
         rate_source_id: None,
     })
@@ -732,7 +732,7 @@ async fn imported_bindings_also_provision_the_companion_after_commit() {
         .stage_table_data_import(f.auth(StageTableDataImportRequest {
             import_id: import_id.clone(),
             table_name: "price_links".into(),
-            expected_table_revision: revision,
+            expected_import_revision: revision,
             rows: vec![TableDataImportRow {
                 data: f.row("price_links", f.binding_data().await).data,
                 link_matches: vec![],

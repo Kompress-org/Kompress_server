@@ -67,7 +67,7 @@ impl Fixture {
 
     pub(super) async fn refresh_link(&self, table: &str, id: i64, link: &str, destination: i64, version: i64) {
         use common::proto::kompress::common::{CellValue, LinkValue, cell_value::Kind};
-        let selection = CellValue { kind: Some(Kind::Link(LinkValue { id: destination, version: Some(version) })) };
+        let selection = CellValue { kind: Some(Kind::Link(LinkValue { id: destination, revision: Some(version) })) };
         self.review_link(table, id, link, selection, None).await;
     }
 
@@ -213,7 +213,7 @@ async fn table_policy_round_trips_public_aliases_and_enforces_rbac() {
             nonnegative_ledger_columns: vec!["PAID".into(), "paid".into()],
             ..policy.clone()
         }),
-        expected_row_version: initial.table_revision,
+        expected_table_revision: initial.table_revision,
     };
     assert_code(
         service
@@ -311,11 +311,11 @@ async fn table_policy_round_trips_public_aliases_and_enforces_rbac() {
         ..policy
     };
     assert_eq!(got.policy.as_ref(), Some(&renamed_policy));
-    assert_eq!(got.table_revision, renamed.row_version);
+    assert_eq!(got.table_revision, renamed.table_revision);
 
     let set = SetTableLifecyclePolicyRequest {
         policy: Some(renamed_policy.clone()),
-        expected_row_version: renamed.row_version,
+        expected_table_revision: renamed.table_revision,
         ..set
     };
     for invalid_alias in ["Order link", "unknown", &physical_link] {

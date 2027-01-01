@@ -52,7 +52,7 @@ fn text(value: &str) -> CellWrite {
 }
 
 fn link(id: i64) -> CellWrite {
-    cell(Kind::Link(LinkValue { id, version: None })).into()
+    cell(Kind::Link(LinkValue { id, revision: None })).into()
 }
 
 async fn table(pool: &DatabaseContext, profile: &str, name: &str, columns: Vec<ColumnDefinition>) {

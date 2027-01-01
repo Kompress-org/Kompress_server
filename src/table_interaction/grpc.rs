@@ -67,7 +67,7 @@ impl TableInteraction for TableInteractionService {
         let table_id = resolved.table_definition_id;
         // The version is read before the rules: a change between the two
         // reads then fails the next save instead of being overwritten.
-        let row_version = sqlx::query_scalar::<_, i64>(
+        let table_revision = sqlx::query_scalar::<_, i64>(
             "SELECT row_revision FROM table_definitions WHERE id = $1 AND deleted = FALSE",
         )
         .bind(table_id)
@@ -78,7 +78,7 @@ impl TableInteraction for TableInteractionService {
         let rules = repo::load_for_table(&self.db_pool, table_id).await?;
         Ok(Response::new(GetTableInteractionsResponse {
             rules: common::interaction::rules_to_proto(&rules),
-            row_version,
+            table_revision,
         }))
     }
 
@@ -97,7 +97,7 @@ impl TableInteraction for TableInteractionService {
         }
         let table_name =
             validate_table_identifier(&request.table_name, TableIdentifierKind::UserTable)?;
-        if request.expected_row_version < 1 {
+        if request.expected_table_revision < 1 {
             return Err(crate::i18n::status(
                 Code::InvalidArgument,
                 "server-4329f0cb8921",
@@ -111,7 +111,7 @@ impl TableInteraction for TableInteractionService {
         let mut tx = self.db_pool.begin().await.map_err(crate::error::internal)?;
         let resolved = resolve_visible_table(&mut *tx, &profile_name, &table_name).await?;
         let table_id = resolved.table_definition_id;
-        let row_version = sqlx::query_scalar::<_, i64>(
+        let table_revision = sqlx::query_scalar::<_, i64>(
             "SELECT row_revision FROM table_definitions WHERE id = $1 AND deleted = FALSE FOR UPDATE",
         )
         .bind(table_id)
@@ -123,13 +123,13 @@ impl TableInteraction for TableInteractionService {
         // written through forms keep them.
         crate::catalog::shared::features::require(&mut *tx, table_id, CatalogFeature::WriteRows)
             .await?;
-        if row_version != request.expected_row_version {
+        if table_revision != request.expected_table_revision {
             return Err(crate::i18n::status_args(
                 Code::FailedPrecondition,
                 "server-template-7354ec7031c8",
                 &[
-                    ("v0", request.expected_row_version.to_string()),
-                    ("v1", row_version.to_string()),
+                    ("v0", request.expected_table_revision.to_string()),
+                    ("v1", table_revision.to_string()),
                 ],
             ));
         }
@@ -137,10 +137,10 @@ impl TableInteraction for TableInteractionService {
         repo::validate_rules_for_table(&mut *tx, table_id, &resolved.table_name, &rules).await?;
         if !repo::replace_for_table(&mut tx, table_id, &rules).await? {
             tx.commit().await.map_err(crate::error::internal)?;
-            return Ok(Response::new(SetTableInteractionsResponse { row_version }));
+            return Ok(Response::new(SetTableInteractionsResponse { table_revision }));
         }
 
-        let row_version = sqlx::query_scalar::<_, i64>(
+        let table_revision = sqlx::query_scalar::<_, i64>(
             "UPDATE table_definitions SET columns = columns WHERE id = $1 RETURNING row_revision",
         )
         .bind(table_id)
@@ -152,6 +152,6 @@ impl TableInteraction for TableInteractionService {
             .await
             .map_err(crate::error::internal)?;
 
-        Ok(Response::new(SetTableInteractionsResponse { row_version }))
+        Ok(Response::new(SetTableInteractionsResponse { table_revision }))
     }
 }

@@ -744,13 +744,13 @@ async fn registry_refresh_keeps_accepted_values_and_advances_only_approved_links
         }),
     })).await.unwrap().into_inner();
     assert!(original.id > 0);
-    assert_eq!(original.version, 1);
+    assert_eq!(original.revision, 1);
     let mut ids = Vec::new();
     for contact in ["Anna", "Martin"] {
         let saved = server::tables_data::post_table_data(&db, data::PostTableDataRequest {
             profile_name: "global".into(), table_name: "partners".into(),
             data: HashMap::from([
-                ("Supplier".into(), common::cell_input::accepted_link_value(original.id, original.version).unwrap().into()),
+                ("Supplier".into(), common::cell_input::accepted_link_value(original.id, original.revision).unwrap().into()),
                 ("Supplier source".into(), text("Slovakia (RPO)").into()),
                 ("Contact".into(), text(contact).into()),
                 ("Mailing city".into(), crate::test_support::manual_cell(text("Local override"))),
@@ -803,14 +803,14 @@ async fn registry_refresh_keeps_accepted_values_and_advances_only_approved_links
     let stale_selection = server::tables_data::post_table_data(&db, data::PostTableDataRequest {
         profile_name: "global".into(), table_name: "partners".into(),
         data: value_writes([
-            ("Supplier".into(), common::cell_input::accepted_link_value(original.id, original.version).unwrap().into()),
+            ("Supplier".into(), common::cell_input::accepted_link_value(original.id, original.revision).unwrap().into()),
             ("Contact".into(), text("Stale selection")),
         ]),
     }, &indexer).await;
     assert_eq!(stale_selection.err().unwrap().code(), tonic::Code::FailedPrecondition);
     assert!(!first.updates[0].requires_impact_review);
     let offer = first.updates[0].proposal.as_ref().unwrap();
-    assert_eq!((offer.company_id, offer.accepted_version, offer.proposed_version), (original.id, 1, 2));
+    assert_eq!((offer.company_id, offer.accepted_revision, offer.proposed_revision), (original.id, 1, 2));
     let link = first.updates[0].link.as_ref().unwrap();
     assert_eq!(link.status(), data::ResolvedTableLinkStatus::Superseded);
     assert_eq!(link.saved.as_ref().unwrap().data["name"], "Original");
@@ -849,9 +849,9 @@ async fn registry_refresh_keeps_accepted_values_and_advances_only_approved_links
         assert_eq!(baseline.data["name"], "Original");
         assert_eq!(baseline.revision, 1);
     }
-    assert_eq!(changes[0].proposal.as_ref().unwrap().proposed_version, 3);
+    assert_eq!(changes[0].proposal.as_ref().unwrap().proposed_revision, 3);
     let mut wrong = approval(&changes[0]);
-    wrong.proposal.as_mut().unwrap().accepted_version = 2;
+    wrong.proposal.as_mut().unwrap().accepted_revision = 2;
     let refused = service.apply_company_updates(apply(vec![wrong])).await.unwrap().into_inner();
     assert_eq!(refused.results[0].outcome(), CompanyApplyOutcome::Stale);
     let mut wrong_revision = approval(&changes[0]);
@@ -879,7 +879,7 @@ async fn registry_refresh_keeps_accepted_values_and_advances_only_approved_links
     assert_eq!(batch.results[0].outcome(), CompanyApplyOutcome::Stale);
     assert_eq!(batch.results[1].outcome(), CompanyApplyOutcome::Applied);
     for result in [&batch.results[1], &saved.results[0]] {
-        assert_eq!((result.company_id, result.version), (original.id, 3));
+        assert_eq!((result.company_id, result.revision), (original.id, 3));
     }
     service.reconcile().await.unwrap();
     assert!(service.list_company_updates(check(0, 0)).await.unwrap().into_inner().updates.is_empty());
@@ -892,12 +892,12 @@ async fn registry_refresh_keeps_accepted_values_and_advances_only_approved_links
     service.reconcile().await.unwrap();
     let returned = service.list_company_updates(check(0, 0)).await.unwrap().into_inner().updates;
     assert_eq!(returned.len(), 2);
-    assert_eq!(returned[0].proposal.as_ref().unwrap().proposed_version, 4);
+    assert_eq!(returned[0].proposal.as_ref().unwrap().proposed_revision, 4);
     let mut decline = approval(&returned[0]);
     decline.keep_current = true;
     let kept = offline.apply_company_updates(apply(vec![decline])).await.unwrap().into_inner();
     assert_eq!(kept.results[0].outcome(), CompanyApplyOutcome::Kept);
-    assert_eq!(kept.results[0].version, 3);
+    assert_eq!(kept.results[0].revision, 3);
     service.reconcile().await.unwrap();
     let remaining = service.list_company_updates(check(0, 0)).await.unwrap().into_inner().updates;
     assert_eq!(remaining.len(), 1);
@@ -910,7 +910,7 @@ async fn registry_refresh_keeps_accepted_values_and_advances_only_approved_links
     service.reconcile().await.unwrap();
     let offered = service.list_company_updates(check(0, 0)).await.unwrap().into_inner().updates;
     assert_eq!(offered.len(), 2);
-    assert!(offered.iter().all(|change| change.proposal.as_ref().unwrap().accepted_version == 3));
+    assert!(offered.iter().all(|change| change.proposal.as_ref().unwrap().accepted_revision == 3));
     service.apply_company_updates(apply(offered.iter().map(approval).collect())).await.unwrap();
     service.reconcile().await.unwrap();
     assert!(service.list_company_updates(check(0, 0)).await.unwrap().into_inner().updates.is_empty());
@@ -1346,7 +1346,7 @@ async fn company_sources_ignore_old_lists_for_writes_links_settings_and_year_cop
     let error = server::table_definition::set_column_option_aliases(&db, td::SetColumnOptionAliasesRequest {
         profile_name: "first".into(), table_name: "adresar".into(),
         column_id: detail.column_behaviors["Firma source"].column_id,
-        expected_row_version: detail.row_version, aliases: Vec::new(),
+        expected_table_revision: detail.table_revision, aliases: Vec::new(),
     }).await.unwrap_err();
     assert!(error.message().contains("adresar.Firma source"));
     // The Validation page always sends every rule, with no list when none was entered.

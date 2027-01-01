@@ -47,7 +47,7 @@ fn posting(name: &str, field_type: &str, target: &str, date: &str) -> ColumnDefi
 
 fn link(id: i64) -> Value {
     Value {
-        kind: Some(Kind::Link(common::proto::kompress::common::LinkValue { id, version: None })),
+        kind: Some(Kind::Link(common::proto::kompress::common::LinkValue { id, revision: None })),
     }
 }
 
@@ -298,7 +298,7 @@ async fn a_final_state_stays_and_the_push_that_set_it_cannot_be_taken_back(pool:
         .unwrap_err();
     assert_eq!(refused.code(), Code::FailedPrecondition, "{refused}");
 
-    let (column_id, row_version) = sqlx::query_as::<_, (i64, i64)>(
+    let (column_id, table_revision) = sqlx::query_as::<_, (i64, i64)>(
         "SELECT column_definition.id, definition.row_revision
          FROM table_definition_columns column_definition
          JOIN active_table_definitions definition ON definition.id = column_definition.table_definition_id
@@ -315,7 +315,7 @@ async fn a_final_state_stays_and_the_push_that_set_it_cannot_be_taken_back(pool:
         table_name: "moves".to_string(),
         column_id,
         ledger_postings: Vec::new(),
-        expected_row_version: row_version,
+        expected_table_revision: table_revision,
     })
     .await
     .unwrap_err();
@@ -347,7 +347,7 @@ async fn moves_without_postings(
             .unwrap();
     }
 
-    let (column_id, row_version) = sqlx::query_as::<_, (i64, i64)>(
+    let (column_id, table_revision) = sqlx::query_as::<_, (i64, i64)>(
         "SELECT column_definition.id, definition.row_revision
          FROM table_definition_columns column_definition
          JOIN active_table_definitions definition ON definition.id = column_definition.table_definition_id
@@ -365,7 +365,7 @@ async fn moves_without_postings(
         table_name: "moves".to_string(),
         column_id,
         ledger_postings: posting("quantity", "int", "stock", "").ledger_postings,
-        expected_row_version: row_version,
+        expected_table_revision: table_revision,
     };
     (chair, request)
 }
@@ -382,9 +382,9 @@ async fn setting_column_postings_reposts_only_active_rows(pool: sqlx::PgPool) {
     delete_move(&pool, &indexer_tx, deleted.inserted_id, deleted.row_revision).await;
 
     assert_eq!(read(&pool, chair, "stock").await, "0");
-    let previous_version = request.expected_row_version;
+    let previous_version = request.expected_table_revision;
     let response = set_column_ledger_postings(&pool, request).await.unwrap();
-    assert_eq!(response.row_version, previous_version + 1);
+    assert_eq!(response.table_revision, previous_version + 1);
     assert_eq!(response.reposted_rows, 2);
     assert_eq!(read(&pool, chair, "stock").await, "7");
 }
@@ -400,9 +400,9 @@ async fn clearing_column_postings_reverses_existing_contributions(pool: sqlx::Pg
     let added = set_column_ledger_postings(&pool, request.clone()).await.unwrap();
     assert_eq!(read(&pool, chair, "stock").await, "7");
     request.ledger_postings.clear();
-    request.expected_row_version = added.row_version;
+    request.expected_table_revision = added.table_revision;
     let cleared = set_column_ledger_postings(&pool, request).await.unwrap();
-    assert_eq!(cleared.row_version, added.row_version + 1);
+    assert_eq!(cleared.table_revision, added.table_revision + 1);
     assert_eq!(cleared.reposted_rows, 2);
     assert_eq!(read(&pool, chair, "stock").await, original_stock);
 
@@ -429,7 +429,7 @@ async fn stale_column_postings_request_leaves_postings_and_balance_intact(pool: 
         .await
         .unwrap();
     assert_eq!(read(&pool, chair, "stock").await, "10");
-    request.expected_row_version = added.row_version;
+    request.expected_table_revision = added.table_revision;
     set_column_ledger_postings(&pool, request).await.unwrap();
 }
 
@@ -1096,7 +1096,7 @@ async fn ledger_postings_and_repost_work_through_projected_link_column(pool: sql
     assert_eq!(read(&pool, chair, "stock").await, "0");
     assert_eq!(read(&pool, table, "stock").await, "0");
 
-    let (column_id, row_version): (i64, i64) = sqlx::query_as(
+    let (column_id, table_revision): (i64, i64) = sqlx::query_as(
         "SELECT c.id, td.row_revision
          FROM table_definition_columns c
          JOIN active_table_definitions td ON td.id = c.table_definition_id
@@ -1115,7 +1115,7 @@ async fn ledger_postings_and_repost_work_through_projected_link_column(pool: sql
             profile_name: PROFILE.to_string(),
             table_name: "receipts".to_string(),
             column_id,
-            expected_row_version: row_version,
+            expected_table_revision: table_revision,
             ledger_postings: vec![LedgerPostingDefinition {
                 link_column: "goods".to_string(),
                 target_column: "stock".to_string(),
@@ -1223,7 +1223,7 @@ async fn ledger_postings_and_repost_work_through_projected_link_column(pool: sql
             profile_name: PROFILE.to_string(),
             table_name: "receipts".to_string(),
             column_id,
-            expected_row_version: added.row_version,
+            expected_table_revision: added.table_revision,
             ledger_postings: Vec::new(),
         },
     )

@@ -195,7 +195,7 @@ pub(super) async fn refreshed_sources(
         if old.revision == new.revision && before_entry_id == after_entry_id && same_cells { return }
         changes.push(RefreshedSource {
             column: column.display_name.clone(), source_id: new.id,
-            before_version: old.revision, after_version: new.revision,
+            before_revision: old.revision, after_revision: new.revision,
             before_entry_id, after_entry_id,
         });
     };
@@ -447,8 +447,8 @@ async fn run_attempt(
                 field_type: record_fields::public_type(&column.field_type).into(),
                 source_table: field.target_name.clone(),
                 source_id: position.id,
-                source_version: position.revision,
-                latest_version: new.revision,
+                source_revision: position.revision,
+                latest_revision: new.revision,
                 copied: Some(column.preview_value(copied)),
                 manual: manual.map(|value| column.preview_value(value)),
                 latest: Some(column.preview_value(latest_value)),

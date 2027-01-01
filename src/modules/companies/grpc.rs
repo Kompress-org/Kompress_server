@@ -467,19 +467,19 @@ impl CompaniesService {
         if !confirmed {
             return Ok(Response::new(SelectCompanyResponse {
                 id: 0,
-                version: 0,
+                revision: 0,
                 details: Some(company),
                 preview_changed: true,
             }));
         }
         if source == CompanySource::Manual {
-            let version = sqlx::query_scalar::<_, i64>(
+            let revision = sqlx::query_scalar::<_, i64>(
                 "SELECT row_revision FROM company_directory WHERE schema_id = $1 AND id = $2",
             ).bind(schema_id).bind(key.id.parse::<i64>().map_err(crate::error::internal)?)
                 .fetch_one(&mut *tx).await.map_err(db)?;
             tx.commit().await.map_err(db)?;
             return Ok(Response::new(SelectCompanyResponse {
-                version,
+                revision,
                 id: key.id.parse::<i64>().map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-986a41607fba"))?,
                 details: Some(company),
                 preview_changed: false,
@@ -507,12 +507,12 @@ impl CompaniesService {
                 .bind(&company.headquarters_address).bind(&company.registration_authority).bind(&record.payload)
                 .execute(&mut *tx).await.map_err(db)?;
         }
-        let (id, version) = store_company(
+        let (id, revision) = store_company(
             &mut tx, &input.profile_name, schema_id, key, &company, previous.as_ref().map(|saved| saved.revision),
         ).await?;
         write_transaction::commit(tx, Some(actor)).await?;
         Ok(Response::new(SelectCompanyResponse {
-            id, version,
+            id, revision,
             details: Some(company),
             preview_changed: false,
         }))

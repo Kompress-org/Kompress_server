@@ -441,7 +441,7 @@ async fn execute_copy_profile(
         let table = crate::catalog::shared::table_resolution::resolve_visible_table(
             &mut **tx, target_profile_name, &name,
         ).await?;
-        let mut config = common::proto::kompress::tables_data::VersionHook {
+        let mut config = common::proto::kompress::tables_data::VersionActions {
             manual, buttons, script, ..Default::default()
         };
         crate::tables_data::operations::record_versions::store_hook(

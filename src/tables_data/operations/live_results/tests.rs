@@ -40,7 +40,7 @@ fn cell(kind: Kind) -> CellWrite {
 }
 
 fn link(id: i64) -> CellWrite {
-    cell(Kind::Link(LinkValue { id, version: None }))
+    cell(Kind::Link(LinkValue { id, revision: None }))
 }
 
 fn int(value: i64) -> CellWrite {
@@ -800,7 +800,7 @@ async fn row_currency_of_a_copied_price_is_pinned(pool: sqlx::PgPool) {
             table_name: "order_line".into(),
             row_id: line,
             row_data: std::collections::HashMap::from([("product".into(), CellValue {
-                kind: Some(Kind::Link(LinkValue { id: product, version: None })),
+                kind: Some(Kind::Link(LinkValue { id: product, revision: None })),
             })]),
         },
     ).await.unwrap();
@@ -1261,7 +1261,7 @@ async fn try_posting(f: &Fixture, table: &str, name: &str) -> Result<(), Status>
             profile_name: PROFILE.into(),
             table_name: table.into(),
             column_id: f.column_id(table, name).await,
-            expected_row_version: revision,
+            expected_table_revision: revision,
             ledger_postings: posted(name, &[("wallet", "balance")]).ledger_postings,
         },
     ).await.map(|_| ())

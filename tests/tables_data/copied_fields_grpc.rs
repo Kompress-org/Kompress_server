@@ -474,7 +474,7 @@ async fn a_changed_source_offers_a_refresh_or_keeping_the_old_price_as_manual() 
     inspect.selections.clear();
     let saved = service.preview_copied_fields(authenticated(writer, inspect)).await.unwrap().into_inner();
     let field = |name: &str| saved.fields.iter().find(|field| field.column == name).unwrap();
-    assert_eq!(field("purchase").source_version, field("purchase").latest_version);
+    assert_eq!(field("purchase").source_revision, field("purchase").latest_revision);
     assert_eq!((field("purchase").copied.clone(), field("purchase").manual.clone()), (Some(price("15.00")), Some(price("12.00"))));
     assert_eq!(field("strict").copied, Some(price("12.00")));
     // A field that is manual already keeps its value through a refresh instead.
@@ -686,7 +686,7 @@ async fn refresh_one_copy_keeps_its_source_revision_and_manual_price() {
     let mut request = review(&f, line, "PURCHASE", CopiedFieldAction::Refresh).await;
     let first = service.preview_copied_fields(authenticated(writer, request.clone())).await.unwrap().into_inner();
     let term = first.fields.iter().find(|field| field.column == "purchase").unwrap();
-    assert_eq!((term.source_version, term.latest_version), (1, 2));
+    assert_eq!((term.source_revision, term.latest_revision), (1, 2));
     assert_eq!(term.copied, Some(integer(150)));
     assert_eq!(term.latest, Some(integer(200)));
     assert_eq!(term.manual, Some(integer(130)));
@@ -713,9 +713,9 @@ async fn refresh_one_copy_keeps_its_source_revision_and_manual_price() {
     let mut reset = review(&f, line, "purchase", CopiedFieldAction::ResetOverride).await;
     let result = service.preview_copied_fields(authenticated(writer, reset.clone())).await.unwrap().into_inner();
     let term = result.fields.iter().find(|field| field.column == "purchase").unwrap();
-    assert_eq!((term.source_version, term.latest_version), (accepted, f.revision("products", product).await));
+    assert_eq!((term.source_revision, term.latest_revision), (accepted, f.revision("products", product).await));
     assert_eq!(term.after, Some(integer(250)));
-    assert_eq!(result.fields.iter().find(|field| field.column == "sale").unwrap().source_version, 1);
+    assert_eq!(result.fields.iter().find(|field| field.column == "sale").unwrap().source_revision, 1);
     reset.preview_token = result.preview_token;
     service.apply_copied_fields(authenticated(writer, reset)).await.unwrap();
     assert_eq!(f.read("lines", line, "purchase").await, "250");
@@ -801,7 +801,7 @@ async fn refreshed_stock_keeps_the_selected_movement_after_later_postings() {
     let mut request = review(&f, line, "quantity", CopiedFieldAction::Refresh).await;
     let result = service.preview_copied_fields(authenticated(writer, request.clone())).await.unwrap().into_inner();
     let stock = result.fields.iter().find(|field| field.column == "quantity").unwrap();
-    assert_eq!(stock.latest_version, f.revision(&goods.table_name, product).await);
+    assert_eq!(stock.latest_revision, f.revision(&goods.table_name, product).await);
     assert_ne!(stock.source_entry_id, stock.latest_entry_id);
     assert_eq!(stock.copied, Some(integer(100)));
     assert_eq!(stock.after, Some(integer(90)));
@@ -816,7 +816,7 @@ async fn refreshed_stock_keeps_the_selected_movement_after_later_postings() {
     assert_eq!(new.source_entry_id, stock.latest_entry_id);
     assert_ne!(new.latest_entry_id, new.source_entry_id);
     assert_eq!(new.after, Some(integer(85)));
-    assert_eq!(new.source_version, stock.latest_version);
+    assert_eq!(new.source_revision, stock.latest_revision);
     assert_eq!(new.copied, Some(integer(90)));
 
     use super::super::lifecycle_policy_test::{field, linked};
@@ -896,7 +896,7 @@ async fn accepting_the_same_product_reviews_even_equal_balances_at_different_mov
     let original = service.preview_copied_fields(authenticated(writer, inspect(revision))).await.unwrap().into_inner();
     let stock = &original.fields[0];
     f.post(&moves, post(-10)).await.unwrap();
-    let select = |revision| CellValue { kind: Some(Kind::Link(LinkValue { id: product, version: Some(revision) })) };
+    let select = |revision| CellValue { kind: Some(Kind::Link(LinkValue { id: product, revision: Some(revision) })) };
     let selected = select(f.revision(&goods.table_name, product).await);
     assert_code(f.put("lines", line, vec![("product", selected.clone())]).await, Code::FailedPrecondition);
     let mut request = PutTableDataConfirmedRequest {
@@ -917,7 +917,7 @@ async fn accepting_the_same_product_reviews_even_equal_balances_at_different_mov
     request.owner_move.as_mut().unwrap().preview_token.clear();
     let fresh = service.preview_owner_move(authenticated(writer, request.clone())).await.unwrap().into_inner();
     let source = fresh.refreshed_sources.iter().find(|source| source.column == "quantity").unwrap();
-    assert_eq!((source.before_version, source.after_version), (stock.source_version, revision));
+    assert_eq!((source.before_revision, source.after_revision), (stock.source_revision, revision));
     assert_eq!(source.before_entry_id, stock.source_entry_id);
     assert_ne!(source.before_entry_id, source.after_entry_id);
     request.owner_move.as_mut().unwrap().preview_token = fresh.preview_token;

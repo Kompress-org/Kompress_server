@@ -462,7 +462,7 @@ impl Inserter<'_> {
             data.insert(column.clone(), cell);
         }
         if let (Some(link), Some(parent)) = (&scope_def.link, parent) {
-            data.insert(link.clone(), Cell::Link { id: parent, version: None });
+            data.insert(link.clone(), Cell::Link { id: parent, revision: None });
         }
         let data = PhysicalRow::from_storage(data);
         let first = self.unfilled_links.len();

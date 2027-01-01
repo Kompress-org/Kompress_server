@@ -138,7 +138,7 @@ async fn carry_rules_are_validated_versioned_and_shared_in_profile_details() {
         profile_name: profile.clone(),
         table_name: "records".into(),
         transfers: transfers.iter().map(Into::into).collect(),
-        expected_row_version: initial.row_version,
+        expected_table_revision: initial.table_revision,
     };
     let admin = create_user(&pool, "carry_admin", rbac::ADMIN).await;
     let denied = set_carry_rules(&pool, user_request(admin, request.clone()))
@@ -147,19 +147,19 @@ async fn carry_rules_are_validated_versioned_and_shared_in_profile_details() {
     assert_eq!(denied.code(), Code::PermissionDenied);
 
     let saved = set_carry_rules(&pool, superadmin_request(request.clone())).await.expect("save carry rules");
-    assert_eq!(saved.row_version, initial.row_version + 1);
+    assert_eq!(saved.table_revision, initial.table_revision + 1);
     let table = records(&pool, &profile).await;
-    assert_eq!(table.row_version, saved.row_version);
+    assert_eq!(table.table_revision, saved.table_revision);
     assert_eq!(table.carry_rules.as_ref().unwrap().defaults, request.transfers);
 
     let stale = set_carry_rules(&pool, superadmin_request(request.clone())).await.expect_err("reject stale version");
     assert_eq!(stale.code(), Code::FailedPrecondition);
-    request.expected_row_version = saved.row_version;
+    request.expected_table_revision = saved.table_revision;
 
     let mut same_rules = request.clone();
     same_rules.transfers[0].fields[0].field = "date".into();
     let unchanged = set_carry_rules(&pool, superadmin_request(same_rules)).await.expect("save equivalent rules");
-    assert_eq!(unchanged.row_version, saved.row_version);
+    assert_eq!(unchanged.table_revision, saved.table_revision);
 
     let mut duplicate = transfers[0].clone();
     duplicate.fields.insert("date".into(), CarryRule::Today);
@@ -183,7 +183,7 @@ async fn carry_rules_are_validated_versioned_and_shared_in_profile_details() {
         assert_eq!(error.code(), Code::InvalidArgument);
     }
     let table = records(&pool, &profile).await;
-    assert_eq!(table.row_version, saved.row_version);
+    assert_eq!(table.table_revision, saved.table_revision);
     assert_eq!(table.carry_rules.as_ref().unwrap().defaults, request.transfers);
 
     let copied_profile = unique_profile_name();
@@ -217,9 +217,9 @@ async fn carry_rules_are_validated_versioned_and_shared_in_profile_details() {
     assert_eq!(records(&pool, &profile).await.carry_rules.unwrap().defaults, request.transfers);
 
     request.transfers.clear();
-    request.expected_row_version = renamed.row_version;
+    request.expected_table_revision = renamed.table_revision;
     let cleared = set_carry_rules(&pool, superadmin_request(request)).await.expect("clear carry rules");
-    assert_eq!(cleared.row_version, renamed.row_version + 1);
+    assert_eq!(cleared.table_revision, renamed.table_revision + 1);
     assert!(records(&pool, &profile).await.carry_rules.unwrap().defaults.is_empty());
     assert_eq!(records(&pool, &copied_profile).await.carry_rules, copied.carry_rules);
 }
@@ -258,13 +258,13 @@ async fn personal_carry_rules_override_defaults_and_track_changes() {
         profile_name: profile.clone(),
         table_name: "records".into(),
         transfers: Vec::new(),
-        expected_row_version: initial.row_version,
+        expected_table_revision: initial.table_revision,
     };
     set_my_carry_rules(&pool, user_request(user, empty_override))
         .await
         .expect("save an override with no stored rules");
     let empty = records_for(&pool, details(user, &profile)).await;
-    assert_eq!(empty.row_version, initial.row_version);
+    assert_eq!(empty.table_revision, initial.table_revision);
     assert_eq!(empty.carry_rules.unwrap().mine, Some(Default::default()));
 
     let today = transfer(CarryDestination::This, "Date", CarryRule::Today);
@@ -279,7 +279,7 @@ async fn personal_carry_rules_override_defaults_and_track_changes() {
         profile_name: profile.clone(),
         table_name: "records".into(),
         transfers: vec![(&today).into(), (&hidden).into()],
-        expected_row_version: initial.row_version,
+        expected_table_revision: initial.table_revision,
     };
     let saved = set_carry_rules(&pool, superadmin_request(defaults.clone()))
         .await
@@ -288,25 +288,25 @@ async fn personal_carry_rules_override_defaults_and_track_changes() {
         profile_name: profile.clone(),
         table_name: "records".into(),
         transfers: vec![(&sticky).into(), (&hidden).into()],
-        expected_row_version: saved.row_version,
+        expected_table_revision: saved.table_revision,
     };
     set_my_carry_rules(&pool, user_request(user, mine.clone()))
         .await
         .expect("save personal rules with read access");
 
     let own_table = records_for(&pool, details(user, &profile)).await;
-    assert_eq!(own_table.row_version, saved.row_version);
+    assert_eq!(own_table.table_revision, saved.table_revision);
     let own = CarryRules::try_from(own_table.carry_rules.unwrap()).unwrap();
     assert_eq!(own.effective(), std::slice::from_ref(&sticky));
     assert_eq!(own.mine.as_ref().unwrap().seen_defaults, [today.clone()]);
     assert!(!own.defaults_changed());
     let other_table = records_for(&pool, details(other, &profile)).await;
-    assert_eq!(other_table.row_version, saved.row_version);
+    assert_eq!(other_table.table_revision, saved.table_revision);
     let other_rules = CarryRules::try_from(other_table.carry_rules.unwrap()).unwrap();
     assert!(other_rules.mine.is_none());
     assert_eq!(other_rules.effective(), std::slice::from_ref(&today));
 
-    defaults.expected_row_version = saved.row_version;
+    defaults.expected_table_revision = saved.table_revision;
     defaults.transfers = vec![(&clear).into()];
     let changed = set_carry_rules(&pool, superadmin_request(defaults))
         .await
@@ -338,10 +338,10 @@ async fn personal_carry_rules_override_defaults_and_track_changes() {
     assert!(copied.mine.is_none());
 
     mine.transfers.clear();
-    mine.expected_row_version = changed.row_version;
+    mine.expected_table_revision = changed.table_revision;
     set_my_carry_rules(&pool, user_request(user, mine)).await.expect("save empty override");
     let own = records_for(&pool, details(user, &profile)).await;
-    assert_eq!(own.row_version, changed.row_version);
+    assert_eq!(own.table_revision, changed.table_revision);
     let own = CarryRules::try_from(own.carry_rules.unwrap()).unwrap();
     assert!(own.effective().is_empty());
     assert_eq!(own.mine.as_ref().unwrap().seen_defaults, [clear.clone()]);
@@ -354,7 +354,7 @@ async fn personal_carry_rules_override_defaults_and_track_changes() {
     .await
     .expect("restore defaults");
     let reset = records_for(&pool, details(user, &profile)).await;
-    assert_eq!(reset.row_version, changed.row_version);
+    assert_eq!(reset.table_revision, changed.table_revision);
     let reset = CarryRules::try_from(reset.carry_rules.unwrap()).unwrap();
     assert!(reset.mine.is_none());
     assert_eq!(reset.effective(), std::slice::from_ref(&clear));

@@ -54,7 +54,7 @@ pub(crate) async fn set_column_presentation_for_actor(
             label: "Table name",
         },
     )?;
-    if request.expected_row_version < 1 {
+    if request.expected_table_revision < 1 {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-4329f0cb8921",
@@ -70,7 +70,7 @@ pub(crate) async fn set_column_presentation_for_actor(
         &mut tx,
         &profile_name,
         &table_name,
-        request.expected_row_version,
+        request.expected_table_revision,
         request.columns,
         actor_id,
     )
@@ -85,7 +85,7 @@ pub(crate) async fn execute_set_column_presentation(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
     table_name: &str,
-    expected_row_version: i64,
+    expected_table_revision: i64,
     requested: Vec<ColumnPresentation>,
     actor_id: Option<Uuid>,
 ) -> Result<SetColumnPresentationResponse, Status> {
@@ -115,12 +115,12 @@ pub(crate) async fn execute_set_column_presentation(
     .await
     .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
-    if table.row_revision != expected_row_version {
+    if table.row_revision != expected_table_revision {
         return Err(crate::i18n::status_args(
             tonic::Code::FailedPrecondition,
             "server-template-7354ec7031c8",
             &[
-                ("v0", format!("{}", expected_row_version)),
+                ("v0", format!("{}", expected_table_revision)),
                 ("v1", format!("{}", table.row_revision)),
             ],
         ));
@@ -358,7 +358,7 @@ pub(crate) async fn execute_set_column_presentation(
         group.columns = rename_list(std::mem::take(&mut group.columns));
     }
     let row_display_columns = rename_list(table.row_display_columns);
-    let row_version = sqlx::query_scalar!(
+    let table_revision = sqlx::query_scalar!(
         r#"UPDATE table_definitions
            SET columns = $1, indexes = $2, row_display_columns = $3, unique_groups = $5
            WHERE id = $4
@@ -408,6 +408,6 @@ pub(crate) async fn execute_set_column_presentation(
             ],
         ),
         columns: normalized,
-        row_version,
+        table_revision,
     })
 }

@@ -322,7 +322,7 @@ snapshot. Profile overrides do not grant physical schema-editing capabilities.
 clears selected required-field and row-display overrides on a module table.
 Its request identifies the profile and table,
 lists stable `column_alias_ids` and/or `column_required_ids`, optionally sets
-`reset_row_display_columns`, and supplies `expected_row_version`. Empty
+`reset_row_display_columns`, and supplies `expected_table_revision`. Empty
 selections, duplicate IDs within a setting, and columns without module defaults
 are rejected. The `ResetModuleDefaults` catalog feature advertises support.
 

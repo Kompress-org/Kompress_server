@@ -646,7 +646,7 @@ async fn portable_import_creates_missing_global_and_never_copies_rows() {
         superadmin_request(SetCarryRulesRequest {
             profile_name: source_profile.clone(),
             table_name: LOCAL_TABLE.into(),
-            expected_row_version: 1,
+            expected_table_revision: 1,
             transfers: carry.iter().map(Into::into).collect(),
         }),
     )

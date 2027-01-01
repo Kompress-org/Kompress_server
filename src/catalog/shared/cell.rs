@@ -29,7 +29,7 @@ pub enum Cell {
     /// Jiff's standard text. It is parsed for its column only when bound,
     /// because an instant is read in the writer's time zone.
     Temporal(String),
-    Link { id: i64, version: Option<i64> },
+    Link { id: i64, revision: Option<i64> },
 }
 
 impl Cell {
@@ -58,12 +58,12 @@ impl Cell {
             ),
             Some(Kind::Temporal(text)) => Self::Temporal(text),
             Some(Kind::Link(link)) => {
-                if link.id <= 0 || link.version.is_some_and(|version| version <= 0) {
+                if link.id <= 0 || link.revision.is_some_and(|revision| revision <= 0) {
                     return Err(error("server-cell-invalid-link", None));
                 }
                 Self::Link {
                     id: link.id,
-                    version: link.version,
+                    revision: link.revision,
                 }
             }
         })
@@ -135,7 +135,7 @@ impl Cell {
                 Ok(Self::Integer(value))
             }
             (Some(Storage::Link), Value::Number(number)) => Ok(Self::Link {
-                id: number.as_i64().filter(|id| *id > 0).ok_or_else(invalid)?, version: None,
+                id: number.as_i64().filter(|id| *id > 0).ok_or_else(invalid)?, revision: None,
             }),
             (Some(Storage::Temporal(temporal)), Value::String(text)) => {
                 Self::stored_temporal(text, temporal)
@@ -218,9 +218,9 @@ impl Cell {
             Self::Decimal(value) => Kind::Decimal(common::decimal::format_decimal(value)),
             Self::Money(money) => Kind::Money(common::iso_money::money_to_proto(money)),
             Self::Temporal(text) => Kind::Temporal(text.clone()),
-            Self::Link { id, version } => Kind::Link(LinkValue {
+            Self::Link { id, revision } => Kind::Link(LinkValue {
                 id: *id,
-                version: *version,
+                revision: *revision,
             }),
         };
         CellValue { kind: Some(kind) }
@@ -313,7 +313,7 @@ impl Cell {
                 .map(|value| value.map(|value| Self::Integer(i64::from(value)))),
             Storage::Link => row
                 .try_get::<Option<i64>, _>(column)
-                .map(|value| value.map(|id| Self::Link { id, version: None })),
+                .map(|value| value.map(|id| Self::Link { id, revision: None })),
             Storage::BigInt => row
                 .try_get::<Option<i64>, _>(column)
                 .map(|value| value.map(Self::Integer)),
@@ -397,8 +397,8 @@ mod tests {
     fn same_value_compares_values_not_their_spelling() {
         assert!(Cell::Decimal(Decimal::new(1250, 2)).same_value(&Cell::Decimal(Decimal::new(125, 1))));
         assert!(Cell::Text(String::new()).same_value(&Cell::Empty));
-        assert!(Cell::Link { id: 7, version: None }.same_value(&Cell::Link { id: 7, version: Some(2) }));
-        assert!(!Cell::Integer(7).same_value(&Cell::Link { id: 7, version: None }));
+        assert!(Cell::Link { id: 7, revision: None }.same_value(&Cell::Link { id: 7, revision: Some(2) }));
+        assert!(!Cell::Integer(7).same_value(&Cell::Link { id: 7, revision: None }));
         assert!(!Cell::Integer(7).same_value(&Cell::Integer(8)));
         assert!(!Cell::Text("7".into()).same_value(&Cell::Integer(7)));
         assert!(!Cell::Empty.same_value(&Cell::Integer(0)));
@@ -421,12 +421,12 @@ mod tests {
         assert_eq!(
             request(Kind::Link(LinkValue {
                 id: 7,
-                version: Some(2)
+                revision: Some(2)
             }))
             .unwrap(),
             Cell::Link {
                 id: 7,
-                version: Some(2)
+                revision: Some(2)
             }
         );
     }
@@ -442,8 +442,8 @@ mod tests {
             }))
             .is_err()
         );
-        for (id, version) in [(0, None), (1, Some(0))] {
-            assert!(request(Kind::Link(LinkValue { id, version })).is_err());
+        for (id, revision) in [(0, None), (1, Some(0))] {
+            assert!(request(Kind::Link(LinkValue { id, revision })).is_err());
         }
     }
 
@@ -454,7 +454,7 @@ mod tests {
             Cell::parse_import(raw, field_type, None, "Column", text_input).unwrap()
         };
         assert_eq!(import("KUPE SRO", &link, false), Cell::Text("KUPE SRO".into()));
-        assert_eq!(import("12", &link, false), Cell::Link { id: 12, version: None });
+        assert_eq!(import("12", &link, false), Cell::Link { id: 12, revision: None });
         assert_eq!(import("221/20/1", &link, true), Cell::Text("221/20/1".into()));
         assert!(Cell::parse("KUPE SRO", &link, None, "Column").is_err());
     }
@@ -470,7 +470,7 @@ mod tests {
             ScriptValue::Text(text) if text == "421"
         ));
         assert!(matches!(
-            Cell::Link { id: 3, version: None }.script_value(Some(&FieldType::Link("customers".into()))).unwrap(),
+            Cell::Link { id: 3, revision: None }.script_value(Some(&FieldType::Link("customers".into()))).unwrap(),
             ScriptValue::Text(text) if text == "3"
         ));
         assert!(matches!(

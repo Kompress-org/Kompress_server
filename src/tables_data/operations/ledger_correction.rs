@@ -403,7 +403,7 @@ async fn correct_attempt(
         // snapshot. An outside write still causes a serialization failure.
         let table = &tables[&selection.table_name];
         let current = table.read(&mut tx, selection.id).await?;
-        let link = Cell::Link { id: ids[1], version: None };
+        let link = Cell::Link { id: ids[1], revision: None };
         let names = ColumnNames::from_mappings(&table.columns)?;
         let physical_link = names.physical(&selection.link_column)?;
         let update = PutTableDataRequest {

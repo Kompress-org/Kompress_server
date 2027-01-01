@@ -38,7 +38,7 @@ pub async fn set_row_display_columns(
     }
     let table_name =
         validate_table_identifier(&request.table_name, TableIdentifierKind::UserTable)?;
-    if request.expected_row_version < 1 {
+    if request.expected_table_revision < 1 {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-4329f0cb8921",
@@ -94,12 +94,12 @@ pub async fn set_row_display_columns(
         source.storage.as_ref(),
     )
     .require(common::proto::kompress::table_definition::CatalogFeature::RowDisplayColumns)?;
-    if table.row_revision != request.expected_row_version {
+    if table.row_revision != request.expected_table_revision {
         return Err(crate::i18n::status_args(
             tonic::Code::FailedPrecondition,
             "server-template-7354ec7031c8",
             &[
-                ("v0", format!("{}", request.expected_row_version)),
+                ("v0", format!("{}", request.expected_table_revision)),
                 ("v1", format!("{}", table.row_revision)),
             ],
         ));
@@ -205,7 +205,7 @@ pub(crate) async fn store_row_display_columns(
     } else {
         None
     };
-    let row_version = if table.row_display_columns == display_columns
+    let table_revision = if table.row_display_columns == display_columns
         && table.module_row_display_columns_override == display_override
     {
         table.row_revision
@@ -226,7 +226,7 @@ pub(crate) async fn store_row_display_columns(
         })?
     };
 
-    if row_version != table.row_revision {
+    if table_revision != table.row_revision {
         crate::search::enqueue_table_search_reindex(tx, &source.schema, &source.relation)
             .await.map_err(crate::error::internal)?;
     }
@@ -234,6 +234,6 @@ pub(crate) async fn store_row_display_columns(
     Ok(SetRowDisplayColumnsResponse {
         success: true,
         row_display_columns: display_columns,
-        row_version,
+        table_revision,
     })
 }

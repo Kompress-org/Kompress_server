@@ -95,7 +95,7 @@ impl Fixture {
         ).bind(&self.profile).bind(table).bind(removed).fetch_one(&self.db).await.unwrap();
         server::table_definition::put_table_definition(&self.db, td::PutTableDefinitionRequest {
             profile_name: self.profile.clone(), table_name: table.into(), new_table_name: new_name.into(),
-            expected_row_version: revision, remove_column_ids: column.into_iter().collect(), ..Default::default()
+            expected_table_revision: revision, remove_column_ids: column.into_iter().collect(), ..Default::default()
         }).await.map(|_| ())
     }
 
@@ -279,7 +279,7 @@ fn list(path: &str, table: &str, link: &str) -> TextTemplateList {
 }
 
 fn link(id: i64) -> Kind {
-    Kind::Link(LinkValue { id, version: None })
+    Kind::Link(LinkValue { id, revision: None })
 }
 
 fn text(value: &str) -> Kind {

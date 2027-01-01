@@ -191,11 +191,11 @@ mod tests {
 
     #[test]
     fn links_and_integers_do_not_stand_in_for_each_other() {
-        assert!(bind(Cell::Link { id: 7, version: None }, Storage::Link).is_ok());
+        assert!(bind(Cell::Link { id: 7, revision: None }, Storage::Link).is_ok());
         assert!(bind(Cell::Integer(7), Storage::Link).is_err());
-        assert!(bind(Cell::Link { id: 7, version: None }, Storage::BigInt).is_err());
+        assert!(bind(Cell::Link { id: 7, revision: None }, Storage::BigInt).is_err());
         assert!(add_stored(&mut PgArguments::default(), &Cell::Integer(7), Storage::Link).is_err());
-        assert!(add_stored(&mut PgArguments::default(), &Cell::Link { id: 7, version: None }, Storage::BigInt).is_err());
+        assert!(add_stored(&mut PgArguments::default(), &Cell::Link { id: 7, revision: None }, Storage::BigInt).is_err());
     }
 
     #[test]

@@ -122,7 +122,7 @@ async fn presentation_preserves_unicode_aliases_and_rejects_equivalent_spellings
                     alias: "APPLE🙂".to_string(),
                 },
             ],
-            expected_row_version: 1,
+            expected_table_revision: 1,
         },
     )
     .await
@@ -144,7 +144,7 @@ async fn presentation_preserves_unicode_aliases_and_rejects_equivalent_spellings
                     alias: "State, final.".to_string(),
                 },
             ],
-            expected_row_version: 1,
+            expected_table_revision: 1,
         },
     )
     .await
@@ -208,12 +208,12 @@ async fn presentation_reorders_and_renames_without_changing_physical_identity() 
                     alias: "amount".to_string(),
                 },
             ],
-            expected_row_version: 1,
+            expected_table_revision: 1,
         },
     )
     .await
     .expect("presentation must update");
-    assert_eq!(updated.row_version, 2);
+    assert_eq!(updated.table_revision, 2);
 
     let stale = set_column_presentation(
         &pool,
@@ -230,7 +230,7 @@ async fn presentation_reorders_and_renames_without_changing_physical_identity() 
                     alias: "status".to_string(),
                 },
             ],
-            expected_row_version: 1,
+            expected_table_revision: 1,
         },
     )
     .await
@@ -1673,7 +1673,7 @@ async fn ledger_accounts_column_presentation_allows_renaming_with_currency_colum
             profile_name: profile_name.clone(),
             table_name: "ledger_accounts".to_string(),
             columns: requested.clone(),
-            expected_row_version: row_revision,
+            expected_table_revision: row_revision,
         },
     )
     .await

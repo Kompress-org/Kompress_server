@@ -312,7 +312,7 @@ async fn imported_deleted_duplicates_restore_safely_and_keep_navigation_exact() 
         r#""{}"."chart_of_accounts""#,
         profile_name.replace('"', "\"\"")
     );
-    let expected_table_revision =
+    let expected_import_revision =
         import_contract_revision(&pool, &profile_name, "chart_of_accounts").await;
     let import_id = service
         .begin_table_data_import(import_request(
@@ -332,7 +332,7 @@ async fn imported_deleted_duplicates_restore_safely_and_keep_navigation_exact() 
                 import_id: import_id.clone(),
                 table_name: "chart_of_accounts".into(),
                 rows: vec![deleted_account(), deleted_account()],
-                expected_table_revision,
+                expected_import_revision,
             },
         ))
         .await
@@ -932,7 +932,7 @@ async fn a_failed_import_rolls_back_source_rows_journals_and_ledger_lines() {
         db_pool: pool.clone(),
         indexer_tx: indexer_tx.clone(),
     };
-    let expected_table_revision =
+    let expected_import_revision =
         import_contract_revision(&pool, &profile_name, "atomic_journal_rows").await;
     let import_id = service
         .begin_table_data_import(import_request(
@@ -952,7 +952,7 @@ async fn a_failed_import_rolls_back_source_rows_journals_and_ledger_lines() {
                 import_id: import_id.clone(),
                 table_name: "atomic_journal_rows".to_string(),
                 rows: vec![row("ATOMIC01", "10.00", "0"), row("ATOMIC02", "0", "0")],
-                expected_table_revision,
+                expected_import_revision,
             },
         ))
         .await
@@ -1105,7 +1105,7 @@ async fn account_import_modes_validate_ids_and_preserve_numeric_paths() {
                         import_id: id.clone(),
                         table_name: "account_imports".into(),
                         rows: vec![row],
-                        expected_table_revision: revision,
+                        expected_import_revision: revision,
                     },
                 ))
                 .await?;
@@ -1257,7 +1257,7 @@ async fn account_import_modes_validate_ids_and_preserve_numeric_paths() {
             &service,
             actor,
             &profile,
-            descriptor.table_revision,
+            descriptor.import_revision,
             row(&format!("MODE{index}"), value, mode),
         )
         .await
@@ -1285,7 +1285,7 @@ async fn account_import_modes_validate_ids_and_preserve_numeric_paths() {
             &service,
             actor,
             &profile,
-            descriptor.table_revision,
+            descriptor.import_revision,
             row("REJECTED", &id.to_string(), ImportReferenceMatch::Id),
         )
         .await
@@ -1299,7 +1299,7 @@ async fn account_import_modes_validate_ids_and_preserve_numeric_paths() {
             &service,
             actor,
             &profile,
-            descriptor.table_revision,
+            descriptor.import_revision,
             invalid
         )
         .await

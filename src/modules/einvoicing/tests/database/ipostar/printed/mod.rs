@@ -1466,8 +1466,8 @@ async fn pending_and_uncertain_deliveries_cannot_be_issued_manually(pool: sqlx::
 }
 
 async fn version_rule(case: &Case, year: &str, table: &str, script: &str) {
-    use common::proto::kompress::tables_data::VersionHook;
-    crate::tables_data::operations::record_versions::configure(&case.db, VersionHook {
+    use common::proto::kompress::tables_data::VersionActions;
+    crate::tables_data::operations::record_versions::configure(&case.db, VersionActions {
         profile_name: year.into(), table_name: table.into(), script: script.into(), ..Default::default()
     }, true).await.unwrap();
 }
@@ -1480,7 +1480,7 @@ async fn saved_order(case: &Case, order: Order, state: &str) {
     let [(snapshot, table, row, workspace, name)] = versions.as_slice() else { panic!("{versions:?}") };
     assert_eq!((*row, workspace.as_str(), name.as_str()), (order.id, order.year, "Invoiced"));
     let request = GetRecordVersionRequest {
-        profile_name: order.year.into(), table_name: "orders".into(), id: order.id, snapshot_id: *snapshot,
+        profile_name: order.year.into(), table_name: "orders".into(), id: order.id, version_id: *snapshot,
     };
     let graph = crate::tables_data::operations::record_versions::open(&case.db, "accountant", *table, request).await.unwrap();
     assert_eq!(graph.members[0].table_name, "orders");
@@ -1740,7 +1740,7 @@ async fn each_year_prints_its_own_invoices_and_rights_decide(pool: sqlx::PgPool)
             profile_name: PROFILE.into(),
             table_name: "einvoices".into(),
             new_table_name: "faktury_spolu".into(),
-            expected_row_version: revision,
+            expected_table_revision: revision,
             ..Default::default()
         },
     )

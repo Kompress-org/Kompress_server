@@ -57,9 +57,24 @@ pub(crate) struct CapturedCell {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub manual: Option<common::proto::kompress::tables_data::ValueOverride>,
     pub field_type: common::field_type::FieldType,
+    #[serde(serialize_with = "stored_value")]
     pub value: common::proto::kompress::common::CellValue,
     #[serde(skip_serializing_if = "Option::is_none")]
     empty_currency: Option<String>,
+}
+
+/// Record states are immutable and found again by the digest of their
+/// content, which calls the revision of a link `version`. Keep that key.
+fn stored_value<S: serde::Serializer>(
+    value: &common::proto::kompress::common::CellValue, serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use common::proto::kompress::common::cell_value::Kind;
+    match &value.kind {
+        Some(Kind::Link(link)) => json!({
+            "kind": { "Link": { "id": link.id, "version": link.revision } },
+        }).serialize(serializer),
+        _ => value.serialize(serializer),
+    }
 }
 
 impl CapturedCell {
@@ -189,7 +204,7 @@ pub(crate) async fn projected_position(
             position = pin.links.remove(key);
         } else {
             if only_new && !data.contains_key(&parent.key)
-                && !matches!(cell, Cell::Link { version: Some(_), .. })
+                && !matches!(cell, Cell::Link { revision: Some(_), .. })
             {
                 return Ok(None);
             }
@@ -864,4 +879,21 @@ async fn capture_links(
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_captured_link_keeps_its_stored_key() {
+        let link = |id| crate::catalog::shared::cell::Cell::Link { id, revision: None }.to_proto();
+        let cell = CapturedCell {
+            id: 1, name: "Buyer".into(), label: None, rounding: None, link_key: None, manual: None,
+            field_type: common::field_type::FieldType::Link("customers".into()), value: link(7), empty_currency: None,
+        };
+        let stored = serde_json::to_value(&cell).unwrap();
+        assert_eq!(stored["value"], json!({ "kind": { "Link": { "id": 7, "version": null } } }));
+        assert_eq!(serde_json::from_value::<CapturedCell>(stored).unwrap(), cell);
+    }
 }

@@ -77,7 +77,7 @@ async fn put_atomically_removes_and_adds_columns_on_an_empty_table() {
             profile_name: profile_name.clone(),
             table_name: "orders".to_string(),
             remove_column_ids: vec![obsolete.0],
-            expected_row_version: 1,
+            expected_table_revision: 1,
             ..Default::default()
         },
     )
@@ -99,7 +99,7 @@ async fn put_atomically_removes_and_adds_columns_on_an_empty_table() {
                 ..Default::default()
             }],
             add_indexes: vec!["note".to_string()],
-            expected_row_version: 1,
+            expected_table_revision: 1,
             ..Default::default()
         },
     )
@@ -108,7 +108,7 @@ async fn put_atomically_removes_and_adds_columns_on_an_empty_table() {
 
     assert!(response.success);
     assert_eq!(response.removed_column_ids, [obsolete.0]);
-    assert!(response.row_version > 1);
+    assert!(response.table_revision > 1);
     assert!(response.sql.contains("DROP COLUMN"));
     assert!(response.sql.contains("ADD COLUMN"));
 
@@ -184,7 +184,7 @@ async fn put_renames_an_empty_table_and_releases_its_old_physical_names() {
             profile_name: profile_name.clone(),
             table_name: "orders".to_string(),
             new_table_name: "purchases".to_string(),
-            expected_row_version: 1,
+            expected_table_revision: 1,
             ..Default::default()
         },
     )
@@ -264,7 +264,7 @@ async fn put_rejects_a_table_with_even_one_physical_row_and_rolls_back_every_cha
             new_table_name: "orders".to_string(),
             remove_column_ids: vec![obsolete.0],
             add_columns: vec![text_column("note")],
-            expected_row_version: 1,
+            expected_table_revision: 1,
             ..Default::default()
         },
     )
@@ -305,7 +305,7 @@ async fn put_rejects_a_stale_definition_revision() {
             table_name: "orders".to_string(),
             new_table_name: "orders".to_string(),
             remove_column_ids: vec![obsolete.0],
-            expected_row_version: 1,
+            expected_table_revision: 1,
             ..Default::default()
         },
     )
@@ -332,7 +332,7 @@ async fn replacement_request(
     table_id: i64,
     columns: Vec<EmptyTableColumn>,
 ) -> PutTableDefinitionRequest {
-    let expected_row_version =
+    let expected_table_revision =
         sqlx::query_scalar::<_, i64>("SELECT row_revision FROM table_definitions WHERE id = $1")
             .bind(table_id)
             .fetch_one(pool)
@@ -342,7 +342,7 @@ async fn replacement_request(
         profile_name: profile.to_string(),
         table_name: "orders".to_string(),
         new_table_name: "orders".to_string(),
-        expected_row_version,
+        expected_table_revision,
         replacement: Some(EmptyTableDefinition { columns }),
         ..Default::default()
     }
@@ -671,7 +671,7 @@ async fn replacement_blocks_referenced_removal_but_allows_ordinal_changes() {
         vec![retain(a.0), new(text_column("middle")), retain(b.0)],
     )
     .await;
-    let revision = request.expected_row_version;
+    let revision = request.expected_table_revision;
     put_table_definition(&pool, request).await.unwrap();
     assert_eq!(
         catalog_alias_order(&pool, table_id).await,
@@ -877,7 +877,7 @@ async fn replacement_keeps_renamed_and_physical_looking_aliases_separate_from_id
         SetColumnPresentationRequest {
             profile_name: profile.clone(),
             table_name: "orders".into(),
-            expected_row_version: 1,
+            expected_table_revision: 1,
             columns: vec![
                 ColumnPresentation {
                     column_id: b.0,

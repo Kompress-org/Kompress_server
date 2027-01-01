@@ -35,7 +35,7 @@ pub async fn get_table_import_descriptor(
     .map_err(|error| {
         crate::error::internal(format!("Import table metadata lookup failed: {error}"))
     })?;
-    let table_revision = metadata.import_revision;
+    let import_revision = metadata.import_revision;
     let mut structures = super::query::get_table_structure(
         db_pool,
         GetTableStructureRequest {
@@ -171,7 +171,7 @@ pub async fn get_table_import_descriptor(
         ))
     })?
     .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-97f62201ac22"))?;
-    if current_revision != table_revision {
+    if current_revision != import_revision {
         return Err(crate::i18n::status(
             tonic::Code::Aborted,
             "server-97f62201ac22",
@@ -183,7 +183,7 @@ pub async fn get_table_import_descriptor(
         storage_profile_name: resolved.schema_name,
         table_name,
         table_id: resolved.table_definition_id,
-        table_revision,
+        import_revision,
         fields,
     })
 }

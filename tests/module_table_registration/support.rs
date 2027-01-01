@@ -211,7 +211,7 @@ impl Fixture {
             td::SetColumnPresentationRequest {
                 profile_name: profile.into(),
                 table_name: "entries".into(),
-                expected_row_version: module_reset_revision(self.db.pool(), table_id).await,
+                expected_table_revision: module_reset_revision(self.db.pool(), table_id).await,
                 columns: columns
                     .into_iter()
                     .map(|(column_id, physical, current)| td::ColumnPresentation {
@@ -266,7 +266,7 @@ impl Fixture {
                 data::StageTableDataImportRequest {
                     import_id: import_id.into(),
                     table_name: table.into(),
-                    expected_table_revision: descriptor.table_revision,
+                    expected_import_revision: descriptor.import_revision,
                     rows,
                 },
             ))

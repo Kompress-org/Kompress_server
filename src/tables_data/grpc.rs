@@ -501,7 +501,7 @@ impl TablesData for TablesDataService {
             import_id,
             actor_id,
             &request.table_name,
-            request.expected_table_revision,
+            request.expected_import_revision,
             request.rows,
         )
         .await?;
@@ -978,21 +978,21 @@ impl TablesData for TablesDataService {
             .await.map(Response::new)
     }
 
-    async fn get_version_hook(
+    async fn get_version_actions(
         &self,
         request: Request<GetTableDataRequest>,
-    ) -> Result<Response<wire::VersionHook>, Status> {
+    ) -> Result<Response<wire::VersionActions>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::SCRIPT).await?;
         let input = request.into_inner();
-        record_versions::configure(&self.db_pool, wire::VersionHook {
+        record_versions::configure(&self.db_pool, wire::VersionActions {
             profile_name: input.profile_name, table_name: input.table_name, ..Default::default()
         }, false).await.map(Response::new)
     }
 
-    async fn set_version_hook(
+    async fn set_version_actions(
         &self,
-        request: Request<wire::VersionHook>,
-    ) -> Result<Response<wire::VersionHook>, Status> {
+        request: Request<wire::VersionActions>,
+    ) -> Result<Response<wire::VersionActions>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::SCRIPT).await?;
         record_versions::configure(&self.db_pool, request.into_inner(), true)
             .await.map(Response::new)

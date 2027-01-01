@@ -260,13 +260,13 @@ class PipelineTests(TemporaryTest):
             calls.append((method.rsplit("/", 1)[1], data))
             if method.endswith("/GetTableImportDescriptor"):
                 self.assertEqual(token, "data-token")
-                return {"tableRevision": "7"}
+                return {"importRevision": "7"}
             if "TableDataImport" in method:
                 self.assertEqual(token, "data-token")
             if method.endswith("/BeginTableDataImport"):
                 return {"importId": "session"}
             if method.endswith("/StageTableDataImport"):
-                self.assertEqual(data["expectedTableRevision"], "7")
+                self.assertEqual(data["expectedImportRevision"], "7")
                 pending[:] = data["rows"]
                 return {"stagedRows": str(len(pending)), "totalStagedRows": str(len(pending))}
             if method.endswith("/CommitTableDataImport"):
@@ -295,7 +295,7 @@ class PipelineTests(TemporaryTest):
             calls.append(method.rsplit("/", 1)[1])
             self.assertEqual(token, "data-token")
             if calls[-1] == "GetTableImportDescriptor":
-                return {"tableRevision": "7"}
+                return {"importRevision": "7"}
             if calls[-1] == "BeginTableDataImport":
                 return {"importId": "session"}
             if calls[-1] == "StageTableDataImport":

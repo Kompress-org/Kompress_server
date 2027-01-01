@@ -37,7 +37,7 @@ fn decimal(value: &str) -> CellValue {
 
 fn link(id: i64) -> CellValue {
     CellValue {
-        kind: Some(Kind::Link(LinkValue { id, version: None })),
+        kind: Some(Kind::Link(LinkValue { id, revision: None })),
     }
 }
 

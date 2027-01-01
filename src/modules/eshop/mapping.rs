@@ -231,7 +231,7 @@ impl Mapping {
                                         ("v1", format!("{}", value)),
                                     ],
                                 ))?,
-                            version: None,
+                            revision: None,
                         }
                     },
                 },
@@ -665,7 +665,7 @@ mod tests {
             SetColumnPresentationRequest {
                 profile_name: "eshop_mapping".into(),
                 table_name: "products".into(),
-                expected_row_version: version,
+                expected_table_revision: version,
                 columns: columns
                     .iter()
                     .map(|c| ColumnPresentation {

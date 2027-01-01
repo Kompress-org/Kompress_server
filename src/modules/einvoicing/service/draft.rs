@@ -239,7 +239,7 @@ pub(in crate::modules::einvoicing) async fn create(
             db, &mut tx, &request, &omitted, actor, role, preferences, indexer, operation,
         ).await?;
         if !copy.replayed {
-            let link = |id| Cell::Link { id, version: None };
+            let link = |id| Cell::Link { id, revision: None };
             let insert = TransactionalInsert {
                 profile_name: profile.clone(),
                 table_name: references.table_name.clone(),

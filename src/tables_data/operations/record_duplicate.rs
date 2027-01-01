@@ -639,7 +639,7 @@ async fn plan(
         for (column, target) in &item.targets {
             let Some(new_id) = copies.ids.get(target) else { continue };
             if let Some(id) = *new_id && !item.circular.contains(column) {
-                item.input.data.insert(column.clone(), Cell::Link { id, version: None });
+                item.input.data.insert(column.clone(), Cell::Link { id, revision: None });
             } else {
                 if mandatory.contains(column) {
                     let names = ColumnNames::from_mappings(columns)?;
@@ -970,7 +970,7 @@ mod tests {
         terms.versions.insert("col_1_version".into(), ("col_1".into(), 5, 2));
         for (id, expected) in [(5, 2), (6, 9)] {
             let data = PhysicalRow::from_storage(HashMap::from([
-                ("col_1".into(), Cell::Link { id, version: None }),
+                ("col_1".into(), Cell::Link { id, revision: None }),
             ]));
             let mut writes = LinkWrites {
                 versions: vec![("col_1_version".into(), Some(9))],

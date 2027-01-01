@@ -187,7 +187,7 @@ fn text(value: &str) -> common::proto::kompress::common::CellValue {
 }
 
 async fn enable_versions(rows: &TablesDataService, admin: Uuid, profile: &str, table: &str) {
-    rows.set_version_hook(request(admin, data::VersionHook {
+    rows.set_version_actions(request(admin, data::VersionActions {
         profile_name: profile.into(),
         table_name: table.into(),
         manual: true,
@@ -344,7 +344,7 @@ async fn migrated_storage_uses_ordinary_grants_and_scopes_every_read(pool: PgPoo
                 profile_name: "first".into(),
                 table_name: "registered_notes".into(),
                 id: 1,
-                snapshot_id: 2,
+                version_id: 2,
             }
         ))
         .await
@@ -1629,7 +1629,7 @@ async fn migrated_lifecycle_keeps_named_versions_and_copies_independent_of_edits
                 profile_name: "first".into(),
                 table_name: "reports".into(),
                 id: 1,
-                snapshot_id: result.snapshot_id,
+                version_id: result.version_id,
             },
         ))
         .await
@@ -1681,7 +1681,7 @@ async fn migrated_lifecycle_keeps_named_versions_and_copies_independent_of_edits
                 profile_name: "first".into(),
                 table_name: "reports".into(),
                 id: 1,
-                snapshot_id: result.snapshot_id,
+                version_id: result.version_id,
             },
         ))
         .await
@@ -1744,7 +1744,7 @@ async fn migrated_lifecycle_keeps_named_versions_and_copies_independent_of_edits
                 profile_name: "first".into(),
                 table_name: "reports".into(),
                 id: 1,
-                snapshot_id: result.snapshot_id,
+                version_id: result.version_id,
             },
         ))
         .await
@@ -2025,7 +2025,7 @@ async fn catalog_feature_reporting_matches_table_rpc_guards(pool: PgPool) {
                 profile_name: "first".into(),
                 table_name: name.into(),
                 indexes: Vec::new(),
-                expected_row_version: detail.row_version,
+                expected_table_revision: detail.table_revision,
             },
         )
         .await;
@@ -2045,7 +2045,7 @@ async fn catalog_feature_reporting_matches_table_rpc_guards(pool: PgPool) {
                 profile_name: "first".into(),
                 table_name: name.into(),
                 row_display_columns: Vec::new(),
-                expected_row_version: current,
+                expected_table_revision: current,
             },
         )
         .await;
@@ -2124,7 +2124,7 @@ async fn global_module_alias_swaps_survive_startup(pool: PgPool) {
                 td::SetColumnPresentationRequest {
                     profile_name: "global".into(),
                     table_name: table_name.into(),
-                    expected_row_version: module_reset_revision(&pool, table_id).await,
+                    expected_table_revision: module_reset_revision(&pool, table_id).await,
                     columns: expected
                         .iter()
                         .rev()
@@ -2179,7 +2179,7 @@ async fn global_module_alias_swaps_survive_startup(pool: PgPool) {
                 td::SetColumnPresentationRequest {
                     profile_name: "global".into(),
                     table_name: table_name.into(),
-                    expected_row_version: module_reset_revision(&pool, table_id).await,
+                    expected_table_revision: module_reset_revision(&pool, table_id).await,
                     columns: columns
                         .iter()
                         .map(|(id, _, saved)| {
@@ -2246,7 +2246,7 @@ async fn readonly_module_labels_survive_registration_and_can_be_reset_without_en
             td::SetColumnPresentationRequest {
                 profile_name: "first".into(),
                 table_name: spec.name.clone(),
-                expected_row_version: module_reset_revision(&pool, first).await,
+                expected_table_revision: module_reset_revision(&pool, first).await,
                 columns: columns
                     .iter()
                     .map(|(id, physical, alias)| td::ColumnPresentation {
@@ -2317,7 +2317,7 @@ async fn readonly_module_labels_survive_registration_and_can_be_reset_without_en
         profile_name: "first".into(),
         table_name: spec.name.clone(),
         column_alias_ids: vec![title_id],
-        expected_row_version: module_reset_revision(&pool, first).await,
+        expected_table_revision: module_reset_revision(&pool, first).await,
         ..Default::default()
     };
     let before = module_reset_snapshot(&pool, first).await;
@@ -2389,7 +2389,7 @@ async fn readonly_module_labels_survive_registration_and_can_be_reset_without_en
     assert_eq!(module_reset_columns(&pool, first).await, before);
     let failed_reset = td::ResetModuleDefaultsRequest {
         column_alias_ids: vec![number_id],
-        expected_row_version: module_reset_revision(&pool, first).await,
+        expected_table_revision: module_reset_revision(&pool, first).await,
         ..reset.clone()
     };
     let snapshot = module_reset_snapshot(&pool, first).await;
@@ -2401,7 +2401,7 @@ async fn readonly_module_labels_survive_registration_and_can_be_reset_without_en
     );
     assert_eq!(module_reset_snapshot(&pool, first).await, snapshot);
     let reset = td::ResetModuleDefaultsRequest {
-        expected_row_version: module_reset_revision(&pool, first).await,
+        expected_table_revision: module_reset_revision(&pool, first).await,
         ..reset
     };
     service
@@ -2421,7 +2421,7 @@ async fn readonly_module_labels_survive_registration_and_can_be_reset_without_en
                 profile_name: "first".into(),
                 table_name: spec.name.clone(),
                 column_alias_ids: vec![number_id],
-                expected_row_version: module_reset_revision(&pool, first).await,
+                expected_table_revision: module_reset_revision(&pool, first).await,
                 ..Default::default()
             },
         ))
@@ -2472,7 +2472,7 @@ async fn new_module_columns_allocate_stable_aliases_and_public_rows_resolve_them
         td::SetColumnPresentationRequest {
             profile_name: "first".into(),
             table_name: initial.name().into(),
-            expected_row_version: module_reset_revision(&pool, table_id).await,
+            expected_table_revision: module_reset_revision(&pool, table_id).await,
             columns: columns
                 .iter()
                 .map(|(id, physical, alias)| td::ColumnPresentation {
@@ -2694,7 +2694,7 @@ async fn module_reset_defaults_accepts_builtin_table_names(pool: PgPool) {
             profile_name: "first".into(),
             table_name: table_name.into(),
             column_alias_ids: vec![column_id],
-            expected_row_version: module_reset_revision(&pool, table_id).await,
+            expected_table_revision: module_reset_revision(&pool, table_id).await,
             ..Default::default()
         };
         let response = service
@@ -2702,7 +2702,7 @@ async fn module_reset_defaults_accepts_builtin_table_names(pool: PgPool) {
             .await
             .unwrap()
             .into_inner();
-        assert!(response.success && response.row_version > reset.expected_row_version);
+        assert!(response.success && response.table_revision > reset.expected_table_revision);
         let mut expected = columns;
         expected
             .iter_mut()
@@ -2714,13 +2714,13 @@ async fn module_reset_defaults_accepts_builtin_table_names(pool: PgPool) {
             module_reset_snapshot(&pool, table_ids[1]).await,
             other_profile
         );
-        reset.expected_row_version = response.row_version;
+        reset.expected_table_revision = response.table_revision;
         let repeated = service
             .reset_module_defaults(request(admin, reset.clone()))
             .await
             .unwrap()
             .into_inner();
-        assert_eq!(repeated.row_version, response.row_version);
+        assert_eq!(repeated.table_revision, response.table_revision);
         let before = module_reset_snapshot(&pool, table_id).await;
         for invalid in [
             td::ResetModuleDefaultsRequest {
@@ -2759,7 +2759,7 @@ async fn module_reset_defaults_applies_aliases_once_and_clears_other_selected_ov
         td::SetColumnPresentationRequest {
             profile_name: "first".into(),
             table_name: spec.name.clone(),
-            expected_row_version: module_reset_revision(&pool, first).await,
+            expected_table_revision: module_reset_revision(&pool, first).await,
             columns: columns
                 .iter()
                 .rev()
@@ -2780,7 +2780,7 @@ async fn module_reset_defaults_applies_aliases_once_and_clears_other_selected_ov
                 table_name: spec.name.clone(),
                 column_id,
                 required: false,
-                expected_row_version: module_reset_revision(&pool, first).await,
+                expected_table_revision: module_reset_revision(&pool, first).await,
             },
         )
         .await
@@ -2792,7 +2792,7 @@ async fn module_reset_defaults_applies_aliases_once_and_clears_other_selected_ov
             profile_name: "first".into(),
             table_name: spec.name.clone(),
             row_display_columns: vec!["Custom value".into()],
-            expected_row_version: module_reset_revision(&pool, first).await,
+            expected_table_revision: module_reset_revision(&pool, first).await,
         },
     )
     .await
@@ -2805,7 +2805,7 @@ async fn module_reset_defaults_applies_aliases_once_and_clears_other_selected_ov
         column_alias_ids: vec![value_id],
         column_required_ids: vec![value_id],
         reset_row_display_columns: true,
-        expected_row_version: revision,
+        expected_table_revision: revision,
     };
     let service = TableDefinitionService::new(db.clone());
     let response = service
@@ -2813,7 +2813,7 @@ async fn module_reset_defaults_applies_aliases_once_and_clears_other_selected_ov
         .await
         .unwrap()
         .into_inner();
-    assert!(response.success && response.row_version > revision);
+    assert!(response.success && response.table_revision > revision);
     assert_eq!(module_reset_snapshot(&pool, second).await, other_profile);
     let saved: Vec<(String, String, Option<bool>)> = sqlx::query_as(
         "SELECT physical_name, display_name, module_required_override
@@ -2850,13 +2850,13 @@ async fn module_reset_defaults_applies_aliases_once_and_clears_other_selected_ov
             .code(),
         Code::FailedPrecondition
     );
-    reset.expected_row_version = response.row_version;
+    reset.expected_table_revision = response.table_revision;
     let no_op = service
         .reset_module_defaults(request(admin, reset.clone()))
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(no_op.row_version, response.row_version);
+    assert_eq!(no_op.table_revision, response.table_revision);
     let pinned = server::table_definition::set_column_required(
         &db,
         td::SetColumnRequiredRequest {
@@ -2864,18 +2864,18 @@ async fn module_reset_defaults_applies_aliases_once_and_clears_other_selected_ov
             table_name: spec.name.clone(),
             column_id: value_id,
             required: true,
-            expected_row_version: no_op.row_version,
+            expected_table_revision: no_op.table_revision,
         },
     )
     .await
     .unwrap();
-    reset.expected_row_version = pinned.row_version;
+    reset.expected_table_revision = pinned.table_revision;
     let unpinned = service
         .reset_module_defaults(request(admin, reset))
         .await
         .unwrap()
         .into_inner();
-    assert!(unpinned.row_version > pinned.row_version);
+    assert!(unpinned.table_revision > pinned.table_revision);
 
     for column in &mut spec.defaults.columns {
         column.display_name = format!("Latest {}", column.physical_name);
@@ -2936,7 +2936,7 @@ async fn module_reset_defaults_rolls_back_aliases_when_required_defaults_are_inv
             table_name: spec.name.clone(),
             column_id: value_id,
             required: false,
-            expected_row_version: module_reset_revision(&pool, first).await,
+            expected_table_revision: module_reset_revision(&pool, first).await,
         },
     )
     .await
@@ -2946,7 +2946,7 @@ async fn module_reset_defaults_rolls_back_aliases_when_required_defaults_are_inv
         td::SetColumnPresentationRequest {
             profile_name: "first".into(),
             table_name: spec.name.clone(),
-            expected_row_version: module_reset_revision(&pool, first).await,
+            expected_table_revision: module_reset_revision(&pool, first).await,
             columns: columns
                 .iter()
                 .map(|(id, physical, alias)| td::ColumnPresentation {
@@ -2970,7 +2970,7 @@ async fn module_reset_defaults_rolls_back_aliases_when_required_defaults_are_inv
         table_name: spec.name.clone(),
         column_alias_ids: vec![value_id],
         column_required_ids: vec![value_id],
-        expected_row_version: module_reset_revision(&pool, first).await,
+        expected_table_revision: module_reset_revision(&pool, first).await,
         ..Default::default()
     };
     let before = module_reset_snapshot(&pool, first).await;
@@ -2991,7 +2991,7 @@ async fn module_reset_defaults_rolls_back_aliases_when_required_defaults_are_inv
         .bind(first).execute(&pool).await.unwrap();
     let before = module_reset_snapshot(&pool, first).await;
     let mut reset = reset;
-    reset.expected_row_version = module_reset_revision(&pool, first).await;
+    reset.expected_table_revision = module_reset_revision(&pool, first).await;
     assert_eq!(
         service
             .reset_module_defaults(request(admin, reset.clone()))
@@ -3010,12 +3010,12 @@ async fn module_reset_defaults_rolls_back_aliases_when_required_defaults_are_inv
             table_name: spec.name.clone(),
             column_id: value_id,
             hidden_from_forms: true,
-            expected_row_version: module_reset_revision(&pool, first).await,
+            expected_table_revision: module_reset_revision(&pool, first).await,
         },
     )
     .await
     .unwrap();
-    reset.expected_row_version = module_reset_revision(&pool, first).await;
+    reset.expected_table_revision = module_reset_revision(&pool, first).await;
     let before = module_reset_snapshot(&pool, first).await;
     assert_eq!(
         service
@@ -3032,7 +3032,7 @@ async fn module_reset_defaults_rolls_back_aliases_when_required_defaults_are_inv
             profile_name: "first".into(),
             table_name: spec.name.clone(),
             row_display_columns: Vec::new(),
-            expected_row_version: module_reset_revision(&pool, first).await,
+            expected_table_revision: module_reset_revision(&pool, first).await,
         },
     )
     .await
@@ -3045,14 +3045,14 @@ async fn module_reset_defaults_rolls_back_aliases_when_required_defaults_are_inv
             table_name: spec.name.clone(),
             column_id: other_id,
             hidden_from_forms: true,
-            expected_row_version: module_reset_revision(&pool, first).await,
+            expected_table_revision: module_reset_revision(&pool, first).await,
         },
     )
     .await
     .unwrap();
     reset.column_required_ids.clear();
     reset.reset_row_display_columns = true;
-    reset.expected_row_version = module_reset_revision(&pool, first).await;
+    reset.expected_table_revision = module_reset_revision(&pool, first).await;
     let before = module_reset_snapshot(&pool, first).await;
     assert_eq!(
         service
@@ -3079,7 +3079,7 @@ async fn module_reset_defaults_rejects_alias_conflicts_unknown_columns_and_unsup
         td::SetColumnPresentationRequest {
             profile_name: "first".into(),
             table_name: spec.name.clone(),
-            expected_row_version: module_reset_revision(&pool, first).await,
+            expected_table_revision: module_reset_revision(&pool, first).await,
             columns: columns
                 .iter()
                 .map(|(id, physical, _)| td::ColumnPresentation {
@@ -3100,7 +3100,7 @@ async fn module_reset_defaults_rejects_alias_conflicts_unknown_columns_and_unsup
         profile_name: "first".into(),
         table_name: spec.name.clone(),
         column_alias_ids: vec![value_id],
-        expected_row_version: module_reset_revision(&pool, first).await,
+        expected_table_revision: module_reset_revision(&pool, first).await,
         ..Default::default()
     };
     let before = module_reset_snapshot(&pool, first).await;
@@ -3247,31 +3247,31 @@ async fn module_configuration_preserves_aliases_while_other_defaults_follow_upda
             table_name: spec.name.clone(),
             column_id: columns[0].0,
             required: false,
-            expected_row_version: revision,
+            expected_table_revision: revision,
         },
     )
     .await
     .unwrap();
-    assert!(required.row_version > revision);
+    assert!(required.table_revision > revision);
     let display = server::table_definition::set_row_display_columns(
         &db,
         td::SetRowDisplayColumnsRequest {
             profile_name: "first".into(),
             table_name: spec.name.clone(),
             row_display_columns: vec!["value label".into()],
-            expected_row_version: required.row_version,
+            expected_table_revision: required.table_revision,
         },
     )
     .await
     .unwrap();
     assert_eq!(display.row_display_columns, ["Value label"]);
-    assert!(display.row_version > required.row_version);
+    assert!(display.table_revision > required.table_revision);
     server::table_definition::set_column_presentation(
         &db,
         td::SetColumnPresentationRequest {
             profile_name: "first".into(),
             table_name: spec.name.clone(),
-            expected_row_version: display.row_version,
+            expected_table_revision: display.table_revision,
             columns: columns
                 .iter()
                 .map(|(id, physical, alias)| td::ColumnPresentation {
@@ -3372,7 +3372,7 @@ fn managed_row(result: &str, reference: i64) -> HashMap<String, common::proto::k
     HashMap::from([
         ("computed".into(), text("Input")),
         ("Result".into(), text(result)),
-        ("Reference".into(), server::catalog::shared::cell::Cell::Link { id: reference, version: None }.to_proto()),
+        ("Reference".into(), server::catalog::shared::cell::Cell::Link { id: reference, revision: None }.to_proto()),
     ])
 }
 
@@ -3527,7 +3527,7 @@ async fn module_configuration_validation_apis_keep_requirements_and_overrides_in
             table_name: "validation_choices".into(),
             column_id,
             required: false,
-            expected_row_version: revision,
+            expected_table_revision: revision,
         },
     )
     .await
@@ -3687,7 +3687,7 @@ async fn module_configuration_requirement_changes_validate_profile_rows_and_roll
             table_name: "requirement_checks".into(),
             column_id,
             hidden_from_forms: true,
-            expected_row_version: revision,
+            expected_table_revision: revision,
         },
     )
     .await
@@ -3768,12 +3768,12 @@ async fn module_configuration_same_required_value_records_an_override_without_re
             table_name: "same_requirement".into(),
             column_id,
             required: true,
-            expected_row_version: revision,
+            expected_table_revision: revision,
         },
     )
     .await
     .unwrap();
-    assert_eq!(response.row_version, revision + 1);
+    assert_eq!(response.table_revision, revision + 1);
     assert_required_configuration(&pool, table_id, "value", true, Some(true)).await;
     let unchanged = server::table_definition::set_column_required(
         &db,
@@ -3782,12 +3782,12 @@ async fn module_configuration_same_required_value_records_an_override_without_re
             table_name: "same_requirement".into(),
             column_id,
             required: true,
-            expected_row_version: response.row_version,
+            expected_table_revision: response.table_revision,
         },
     )
     .await
     .unwrap();
-    assert_eq!(unchanged.row_version, response.row_version);
+    assert_eq!(unchanged.table_revision, response.table_revision);
 }
 
 #[sqlx::test(migrations = false)]
@@ -3808,7 +3808,7 @@ async fn module_configuration_owner_transfer_clears_retired_overrides_once(pool:
         td::SetColumnPresentationRequest {
             profile_name: "first".into(),
             table_name: exposure.name().into(),
-            expected_row_version: module_reset_revision(&pool, table_id).await,
+            expected_table_revision: module_reset_revision(&pool, table_id).await,
             columns: vec![td::ColumnPresentation {
                 column_id,
                 alias: "Custom".into(),
@@ -4208,7 +4208,7 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
         profile_name: "first".into(),
         table_name: "entries".into(),
         id: inserted[0].inserted_id,
-        snapshot_id: saved.snapshot_id,
+        version_id: saved.version_id,
     })).await.unwrap().into_inner();
     let root = &snapshot.members[0];
     assert_eq!(root.table_id, first_table);
@@ -4253,7 +4253,7 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
         td::SetColumnPresentationRequest {
             profile_name: "first".into(),
             table_name: "entries".into(),
-            expected_row_version: module_reset_revision(&pool, first_table).await,
+            expected_table_revision: module_reset_revision(&pool, first_table).await,
             columns: columns
                 .iter()
                 .map(|(id, physical, alias)| td::ColumnPresentation {
@@ -4314,7 +4314,7 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
         data: value_writes([
             ("Renamed input".into(), text("Imported")),
             ("Result".into(), text("first")),
-            ("Reference".into(), server::catalog::shared::cell::Cell::Link { id: reference, version: None }.to_proto()),
+            ("Reference".into(), server::catalog::shared::cell::Cell::Link { id: reference, revision: None }.to_proto()),
         ]),
         reference_match: common::proto::kompress::tables_data::ImportReferenceMatch::Key as i32,
         link_matches: Vec::new(),
@@ -4335,7 +4335,7 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
         data::StageTableDataImportRequest {
             import_id: invalid_id.clone(),
             table_name: "entries".into(),
-            expected_table_revision: descriptor.table_revision,
+            expected_import_revision: descriptor.import_revision,
             rows: vec![
                 imported(targets[0].inserted_id),
                 imported(targets[1].inserted_id),
@@ -4384,7 +4384,7 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
         data::StageTableDataImportRequest {
             import_id: import_id.clone(),
             table_name: "entries".into(),
-            expected_table_revision: descriptor.table_revision,
+            expected_import_revision: descriptor.import_revision,
             rows: vec![imported(targets[0].inserted_id)],
         },
     ))
@@ -4603,7 +4603,7 @@ async fn shared_catalog_profile_settings_survive_registration_and_use_scoped_dat
             table_name: "entries".into(),
             column_id: token_id,
             required: true,
-            expected_row_version: revision,
+            expected_table_revision: revision,
         },
     )
     .await
@@ -4615,7 +4615,7 @@ async fn shared_catalog_profile_settings_survive_registration_and_use_scoped_dat
             table_name: "entries".into(),
             column_id: payload_id,
             hidden_from_forms: true,
-            expected_row_version: required.row_version,
+            expected_table_revision: required.table_revision,
         },
     )
     .await
@@ -4626,7 +4626,7 @@ async fn shared_catalog_profile_settings_survive_registration_and_use_scoped_dat
             profile_name: "first".into(),
             table_name: "entries".into(),
             row_display_columns: vec!["Result".into()],
-            expected_row_version: hidden.row_version,
+            expected_table_revision: hidden.table_revision,
         },
     )
     .await
@@ -4636,7 +4636,7 @@ async fn shared_catalog_profile_settings_survive_registration_and_use_scoped_dat
         td::SetColumnPresentationRequest {
             profile_name: "first".into(),
             table_name: "entries".into(),
-            expected_row_version: display.row_version,
+            expected_table_revision: display.table_revision,
             columns: columns
                 .iter()
                 .map(|(id, physical, alias)| td::ColumnPresentation {
@@ -4748,7 +4748,7 @@ async fn shared_catalog_profile_settings_survive_registration_and_use_scoped_dat
                 table_name: "entries".into(),
                 column_id: second_token.0,
                 required: true,
-                expected_row_version: second_token.1,
+                expected_table_revision: second_token.1,
             }
         )
         .await

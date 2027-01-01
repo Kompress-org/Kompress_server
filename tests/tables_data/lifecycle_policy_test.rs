@@ -143,12 +143,12 @@ pub(super) async fn save_named(
 ) -> Result<i64, Status> {
     let actor = crate::common::data_writer(pool, profile).await;
     let service = TablesDataService { db_pool: pool.clone(), indexer_tx: mpsc::channel(1).0 };
-    let mut hook = service.get_version_hook(superadmin_request(GetTableDataRequest {
+    let mut hook = service.get_version_actions(superadmin_request(GetTableDataRequest {
         profile_name: profile.into(), table_name: table.into(), id,
     })).await?.into_inner();
     if !hook.manual {
         hook.manual = true;
-        service.set_version_hook(superadmin_request(hook)).await?;
+        service.set_version_actions(superadmin_request(hook)).await?;
     }
     let request = super::row_lifecycle_grpc_test::authenticated(actor, CreateRecordVersionRequest {
         profile_name: profile.into(), table_name: table.into(), id, expected_revision,
@@ -169,13 +169,13 @@ pub(super) async fn open_named(
 ) -> RecordVersionGraph {
     let service = TablesDataService { db_pool: pool.clone(), indexer_tx: mpsc::channel(1).0 };
     let root = resolve_visible_table(pool.pool(), profile, table).await.unwrap();
-    let snapshot_id = sqlx::query_scalar(
+    let version_id = sqlx::query_scalar(
         "SELECT v.id FROM record_versions v JOIN schemas s ON s.id = v.schema_id
          WHERE s.name = $1 AND v.table_id = $2 AND v.row_id = $3 AND v.number = $4",
     ).bind(profile).bind(root.table_definition_id).bind(id).bind(version)
         .fetch_one(pool).await.unwrap();
     service.get_record_version(superadmin_request(GetRecordVersionRequest {
-        profile_name: profile.into(), table_name: table.into(), id, snapshot_id,
+        profile_name: profile.into(), table_name: table.into(), id, version_id,
     })).await.unwrap().into_inner()
 }
 

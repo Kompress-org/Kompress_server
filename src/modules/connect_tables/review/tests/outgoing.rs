@@ -1071,7 +1071,7 @@ async fn warehouse_versions_match_from_the_order_and_its_generated_global_invoic
         db_pool: f.api.db.clone(), indexer_tx: f.api.indexer.clone(),
     };
     for (table, id) in [("Zakazka", order), ("einvoices", invoice)] {
-        record_versions::configure(&pool, rows::VersionHook {
+        record_versions::configure(&pool, rows::VersionActions {
             profile_name: YEAR.into(), table_name: table.into(), manual: true, ..Default::default()
         }, true).await.unwrap();
         let reviewed = get(&f, table, id).await;
@@ -1082,7 +1082,7 @@ async fn warehouse_versions_match_from_the_order_and_its_generated_global_invoic
             name: "Dispatched".into(), operation_id: uuid::Uuid::new_v4().to_string(),
         })).await.unwrap().into_inner();
         let graph = service.get_record_version(request(f.actor, rows::GetRecordVersionRequest {
-            profile_name: YEAR.into(), table_name: table.into(), id, snapshot_id: saved.snapshot_id,
+            profile_name: YEAR.into(), table_name: table.into(), id, version_id: saved.version_id,
         })).await.unwrap().into_inner();
         let members = graph.members.iter().map(|m| (m.table_name.as_str(), m.row_id)).collect::<BTreeSet<_>>();
         assert_eq!(members, expected, "root {table}");
@@ -1356,7 +1356,7 @@ async fn attached_text_keeps_its_closing_rule_and_reserves_the_final_state(pool:
     assert!(decisions.column_behaviors["Value"].posting_options.iter()
         .any(|choice| choice.state == "fs" && choice.reserved));
     let service = documents::grpc::DocumentDataServiceImpl { db_pool: f.api.db.clone() };
-    crate::tables_data::operations::record_versions::configure(db, rows::VersionHook {
+    crate::tables_data::operations::record_versions::configure(db, rows::VersionActions {
         profile_name: YEAR.into(), table_name: "orders".into(),
         script: r#"(when (changed-to? "State" "fs") (create-version "Complete"))"#.into(),
         ..Default::default()

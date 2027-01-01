@@ -34,7 +34,7 @@ pub async fn set_single_column_alias(
         ColumnPresentation, SetColumnPresentationRequest,
     };
 
-    let expected_row_version = sqlx::query_scalar::<_, i64>(
+    let expected_table_revision = sqlx::query_scalar::<_, i64>(
         r#"SELECT definition.row_revision
            FROM table_definitions definition
            JOIN schemas profile ON profile.id = definition.schema_id
@@ -80,7 +80,7 @@ pub async fn set_single_column_alias(
             profile_name: request.profile_name,
             table_name: request.table_name,
             columns,
-            expected_row_version,
+            expected_table_revision,
         },
     )
     .await
@@ -999,7 +999,7 @@ pub fn official_rate_options() -> common::proto::kompress::common::CurrencyConve
         source: ExchangeRateSource::Official as i32,
         specific_rate_date: None,
         custom_rate_record_id: None,
-        custom_rate_version: None,
+        custom_rate_row_revision: None,
         reason: String::new(),
         rate_source_id: None,
     })
@@ -1042,7 +1042,7 @@ pub fn integer_cell(value: i64) -> ::common::proto::kompress::common::CellValue 
 pub fn link_cell(id: i64) -> ::common::proto::kompress::common::CellValue {
     ::common::proto::kompress::common::CellValue {
         kind: Some(::common::proto::kompress::common::cell_value::Kind::Link(
-            ::common::proto::kompress::common::LinkValue { id, version: None },
+            ::common::proto::kompress::common::LinkValue { id, revision: None },
         )),
     }
 }

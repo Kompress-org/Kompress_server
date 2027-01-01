@@ -156,7 +156,7 @@ impl Case {
 
     /// No record of this table can be without this column any more.
     async fn require(&self, table: &str, name: &str) {
-        let (column_id, expected_row_version): (i64, i64) = sqlx::query_as(
+        let (column_id, expected_table_revision): (i64, i64) = sqlx::query_as(
             "SELECT col.id, own.row_revision FROM table_definition_columns col JOIN table_definitions own ON own.id = col.table_definition_id
              JOIN schemas owner ON owner.id = own.schema_id
              WHERE owner.name = $1 AND own.table_name = $2 AND col.display_name = $3",
@@ -172,7 +172,7 @@ impl Case {
             table_name: table.into(),
             column_id,
             required: true,
-            expected_row_version,
+            expected_table_revision,
         };
         crate::table_definition::set_column_required(&self.db, input)
             .await

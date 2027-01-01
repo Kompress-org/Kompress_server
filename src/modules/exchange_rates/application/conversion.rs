@@ -138,7 +138,7 @@ pub(crate) async fn convert_with_selection_on_connection(
         if selection.source != ExchangeRateSource::SavedCustom {
             return Err(choice_error("server-conversion-choice-rate"));
         }
-        let custom = super::super::rates::custom::rate_by_id(connection, profile_name, record_id, selection.custom_rate_version)
+        let custom = super::super::rates::custom::rate_by_id(connection, profile_name, record_id, selection.custom_rate_row_revision)
             .await?.ok_or_else(|| choice_error("server-conversion-choice-rate"))?;
         let pair = (custom.quote.accounting_currency(), custom.quote.foreign_currency());
         if !((pair.0 == original_currency && pair.1 == target_currency)

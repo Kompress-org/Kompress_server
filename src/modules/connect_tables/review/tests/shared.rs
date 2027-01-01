@@ -163,7 +163,7 @@ async fn generated_lines_join_contributing_orders_only_on_a_generated_invoice(po
     order("B", "append").await;
     let db = f.api.db.pool();
     for name in ["orders", "invoices"] {
-        record_versions::configure(db, rows::VersionHook {
+        record_versions::configure(db, rows::VersionActions {
             profile_name: YEAR.into(), table_name: name.into(), manual: true, ..Default::default()
         }, true).await.unwrap();
     }
@@ -177,7 +177,7 @@ async fn generated_lines_join_contributing_orders_only_on_a_generated_invoice(po
             operation_id: uuid::Uuid::new_v4().to_string(),
         }).await.unwrap();
         let graph = record_versions::open(db, "accountant", table_id, rows::GetRecordVersionRequest {
-            profile_name: YEAR.into(), table_name: name.into(), id, snapshot_id: saved.snapshot_id,
+            profile_name: YEAR.into(), table_name: name.into(), id, version_id: saved.version_id,
         }).await.unwrap();
         let members = |table: &str| graph.members.iter().filter(|m| m.table_name == table)
             .map(|m| m.row_id).collect::<BTreeSet<_>>();

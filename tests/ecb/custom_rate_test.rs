@@ -1706,7 +1706,7 @@ fn saved_custom_selection() -> ExchangeRateSelection {
         source: ExchangeRateSource::SavedCustom as i32,
         specific_rate_date: None,
         custom_rate_record_id: None,
-        custom_rate_version: None,
+        custom_rate_row_revision: None,
         reason: String::new(),
         rate_source_id: None,
     }

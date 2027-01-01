@@ -35,7 +35,7 @@ struct Header {
 impl Header {
     fn info(self) -> wire::RecordVersionInfo {
         wire::RecordVersionInfo {
-            snapshot_id: self.id,
+            version_id: self.id,
             number: self.number,
             name: self.name,
             created_at: Some(wire::record_timestamp(self.created_at.to_jiff())),
@@ -113,7 +113,7 @@ pub(crate) async fn open(
              SELECT 1 FROM record_states s JOIN record_version_members m ON m.state_id = s.id
              WHERE s.table_definition_id = $2 AND s.row_id = $3 AND m.snapshot_id = $4
          )",
-    ).bind(scope).bind(table).bind(input.id).bind(input.snapshot_id)
+    ).bind(scope).bind(table).bind(input.id).bind(input.version_id)
         .fetch_optional(&mut *tx).await.map_err(database)?.ok_or_else(super::record_fields::missing)?;
     header.authorize(&mut tx, role).await?;
     capture::reopen(&mut tx, header.id, table, input.id).await

@@ -371,7 +371,7 @@ impl TableDefinition for TableDefinitionService {
             &args.profile_name,
             &args.table_name,
             policy,
-            args.expected_row_version,
+            args.expected_table_revision,
         )
         .await;
         let (policy, table_revision) = match result {
@@ -425,7 +425,7 @@ impl TableDefinition for TableDefinitionService {
             &args.profile_name,
             &args.table_name,
             config,
-            args.expected_row_version,
+            args.expected_table_revision,
         )
         .await?;
         Ok(Response::new(SetTableQrInputConfigResponse {

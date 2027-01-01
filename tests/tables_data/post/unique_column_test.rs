@@ -82,7 +82,7 @@ async fn set_unique(
             table_name: TABLE.to_string(),
             column_id: partners.column_behaviors[UNIQUE_ALIAS].column_id,
             unique,
-            expected_row_version: partners.row_version,
+            expected_table_revision: partners.table_revision,
         },
     )
     .await
@@ -344,17 +344,17 @@ async fn unique_together_refuses_existing_collisions_atomically() {
     let details = || get_profile_details(&pool, crate::common::superadmin_request(
         GetProfileDetailsRequest { profile_name: profile_name.clone() }));
     let before = details().await.unwrap().into_inner();
-    let version = before.tables.iter().find(|table| table.name == TABLE).unwrap().row_version;
+    let version = before.tables.iter().find(|table| table.name == TABLE).unwrap().table_revision;
     let request = SetTableUniqueGroupsRequest {
         profile_name: profile_name.clone(), table_name: TABLE.into(),
-        expected_row_version: version, unique_groups: vec![seller_number()],
+        expected_table_revision: version, unique_groups: vec![seller_number()],
     };
     let error = server::table_definition::set_table_unique_groups(&pool, request).await.unwrap_err();
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
     assert!(error.message().contains("name") && error.message().contains(UNIQUE_ALIAS));
     let after = details().await.unwrap().into_inner();
     let table = after.tables.iter().find(|table| table.name == TABLE).unwrap();
-    assert_eq!(table.row_version, version);
+    assert_eq!(table.table_revision, version);
     assert!(table.unique_groups.is_empty());
 }
 
@@ -375,7 +375,7 @@ async fn unique_together_survives_a_type_change_and_skips_empty_text() {
     let table = before.tables.iter().find(|table| table.name == TABLE).unwrap();
     server::table_definition::put_table_definition(&pool, PutTableDefinitionRequest {
         profile_name: profile_name.clone(), table_name: TABLE.into(), new_table_name: TABLE.into(),
-        expected_row_version: table.row_version,
+        expected_table_revision: table.table_revision,
         remove_column_ids: vec![table.column_behaviors[UNIQUE_ALIAS].column_id],
         add_columns: vec![column(UNIQUE_ALIAS, "text", false)],
         ..Default::default()

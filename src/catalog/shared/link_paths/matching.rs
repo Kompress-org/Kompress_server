@@ -186,7 +186,7 @@ pub(crate) async fn resolve_link_display_values(
             link.link_name.clone(),
             Cell::Link {
                 id: target_row_id,
-                version: None,
+                revision: None,
             },
         );
     }
@@ -493,7 +493,7 @@ mod tests {
         assert_eq!(
             display_label(&Cell::Link {
                 id: 42,
-                version: None
+                revision: None
             }),
             None
         );

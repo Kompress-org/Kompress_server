@@ -138,7 +138,7 @@ async fn hidden_check_explains_empty_linked_dates(pool: sqlx::PgPool) {
                 f.physical("Fakturacia", "Zakazka").await,
                 Cell::Link {
                     id: order,
-                    version: None,
+                    revision: None,
                 },
             ),
             (
@@ -255,7 +255,7 @@ async fn same_row_check_lists_only_empty_local_inputs(pool: sqlx::PgPool) {
         SetColumnPresentationRequest {
             profile_name: PROFILE.into(),
             table_name: "notes".into(),
-            expected_row_version: revision,
+            expected_table_revision: revision,
             columns: columns
                 .into_iter()
                 .map(|(column_id, alias)| ColumnPresentation {

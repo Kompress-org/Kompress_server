@@ -1136,7 +1136,7 @@ pub(crate) async fn apply_customization(
                     profile_name: profile.into(),
                     table_name: customization.table.clone(),
                     column_id: ids[physical],
-                    expected_row_version: expected,
+                    expected_table_revision: expected,
                     required,
                 },
                 crate::table_validation::repo::RequiredSettingSource::User,
@@ -1166,7 +1166,7 @@ pub(crate) async fn apply_customization(
                     profile_name: profile.into(),
                     table_name: customization.table.clone(),
                     column_id: ids[physical],
-                    expected_row_version: expected,
+                    expected_table_revision: expected,
                     hidden_from_forms,
                 },
             )
@@ -1180,7 +1180,7 @@ pub(crate) async fn apply_customization(
                     profile_name: profile.into(),
                     table_name: customization.table.clone(),
                     column_id: ids[physical],
-                    expected_row_version: expected,
+                    expected_table_revision: expected,
                     aliases: column
                         .option_aliases
                         .iter()

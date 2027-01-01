@@ -310,7 +310,7 @@ async fn cannot_remove_either_side_until_the_link_goes() {
                 profile_name: f.profile.clone(),
                 table_name: table.into(),
                 new_table_name: table.into(),
-                expected_row_version: revision,
+                expected_table_revision: revision,
                 remove_column_ids: vec![id],
                 ..Default::default()
             },
@@ -391,7 +391,7 @@ async fn import_names_the_second_row_when_its_address_does_not_match() {
                 import_id: import_id.clone(),
                 table_name: "orders".into(),
                 rows,
-                expected_table_revision: revision,
+                expected_import_revision: revision,
             },
         ))
         .await

@@ -179,8 +179,8 @@ async fn offers(
                 expected_revision: row.try_get("row_revision").map_err(db)?,
                 company_id: row.try_get("company_id").map_err(db)?,
                 column_id: link.column_id,
-                accepted_version: row.try_get("accepted").map_err(db)?,
-                proposed_version: row.try_get("company_revision").map_err(db)?,
+                accepted_revision: row.try_get("accepted").map_err(db)?,
+                proposed_revision: row.try_get("company_revision").map_err(db)?,
                 company_revision: row.try_get("company_revision").map_err(db)?,
             },
             source: CompanySource::try_from(source).map_err(crate::error::data_loss)?,
@@ -247,7 +247,7 @@ pub(super) async fn list(
         let resolved = match (rows.get(&(proposal.company_id, 0)), baselines.get(&proposal.row_id)) {
             (Some(row), Some(pin)) if row.current_revision == proposal.company_revision
                 && pin.table == link.directory.table_definition_id && pin.id == proposal.company_id
-                && pin.revision == proposal.accepted_version =>
+                && pin.revision == proposal.accepted_revision =>
                     row.resolve_copy(&service.pool, profile, pin, &plan).await?,
             _ => unavailable_link(proposal.company_id),
         };
@@ -320,7 +320,7 @@ impl<'a> Writer<'a> {
     fn update(&self, offer: &Offer) -> Result<PutTableDataRequest, Status> {
         use common::proto::kompress::common::CellWrite;
         let proposal = &offer.proposal;
-        let value = common::cell_input::accepted_link_value(proposal.company_id, proposal.proposed_version)
+        let value = common::cell_input::accepted_link_value(proposal.company_id, proposal.proposed_revision)
             .map_err(Status::invalid_argument)?;
         let value = if offer.manual_link { CellWrite::manual(value) } else { value.into() };
         Ok(PutTableDataRequest {
@@ -395,7 +395,7 @@ impl<'a> Writer<'a> {
                  ON CONFLICT (column_id, row_id) DO UPDATE SET company_id = EXCLUDED.company_id,
                      accepted_version = EXCLUDED.accepted_version, proposed_version = EXCLUDED.proposed_version",
             ).bind(proposal.column_id).bind(proposal.row_id).bind(proposal.company_id)
-                .bind(proposal.accepted_version).bind(proposal.proposed_version)
+                .bind(proposal.accepted_revision).bind(proposal.proposed_revision)
                 .execute(batch.connection()).await.map_err(db)?;
             batch.commit().await?;
             return Ok(CompanyApplyOutcome::Kept);
@@ -466,7 +466,7 @@ pub(super) async fn apply(
         };
         if matches!(outcome, CompanyApplyOutcome::Applied | CompanyApplyOutcome::Kept) {
             result.company_id = proposal.company_id;
-            result.version = if approval.keep_current { proposal.accepted_version } else { proposal.proposed_version };
+            result.revision = if approval.keep_current { proposal.accepted_revision } else { proposal.proposed_revision };
         }
         result.outcome = outcome.into();
         results.push(result);
