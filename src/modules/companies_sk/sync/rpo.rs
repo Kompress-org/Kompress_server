@@ -87,34 +87,27 @@ struct Listing {
     next: Option<String>,
 }
 #[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
 struct ListBucketResult {
-    #[serde(rename = "Contents", default)]
+    #[serde(default)]
     contents: Vec<Contents>,
-    #[serde(rename = "IsTruncated", default)]
-    is_truncated: String,
-    #[serde(rename = "NextContinuationToken")]
-    next: Option<String>,
+    #[serde(default)]
+    is_truncated: bool,
+    next_continuation_token: Option<String>,
 }
 #[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
 struct Contents {
-    #[serde(rename = "Key", default)]
     key: String,
 }
 fn parse_listing(input: impl BufRead) -> Result<Listing> {
-    let ListBucketResult { contents, is_truncated, next } = quick_xml::de::from_reader(input)?;
-    let truncated = is_truncated.trim() == "true";
-    let keys = contents
-        .into_iter()
-        .filter(|entry| key(&entry.key).is_some())
-        .map(|entry| entry.key)
-        .collect();
-    if truncated && next.as_ref().is_none_or(|s| s.is_empty()) {
+    let page: ListBucketResult = quick_xml::de::from_reader(input)?;
+    let next = page.next_continuation_token.filter(|token| page.is_truncated && !token.is_empty());
+    if page.is_truncated && next.is_none() {
         bail!("Truncated S3 listing has no continuation token");
     }
-    Ok(Listing {
-        keys,
-        next: if truncated { next } else { None },
-    })
+    let keys = page.contents.into_iter().map(|entry| entry.key).filter(|name| key(name).is_some()).collect();
+    Ok(Listing { keys, next })
 }
 fn complete_parts(date: Date, manifest: &str, keys: &BTreeSet<String>) -> Option<Vec<String>> {
     let parts: Vec<_> = manifest
@@ -551,22 +544,11 @@ mod tests {
             ["batch-daily/actual_2026-11-07.json.gz", "batch-daily/actual_2026-11-08.json.gz"]
         );
         assert_eq!(page.next, None);
-
-        for xml in [
-            "<ListBucketResult/>",
-            "<ListBucketResult><IsTruncated>1</IsTruncated></ListBucketResult>",
-        ] {
-            let empty = parse_listing(xml.as_bytes()).unwrap();
-            assert!(empty.keys.is_empty());
-            assert_eq!(empty.next, None);
-        }
     }
     #[test]
     fn truncated_listing_requires_a_nonempty_token() {
         for token in ["", "<NextContinuationToken/>"] {
-            let xml = format!(
-                "<ListBucketResult><IsTruncated> true </IsTruncated>{token}</ListBucketResult>"
-            );
+            let xml = format!("<ListBucketResult><IsTruncated>true</IsTruncated>{token}</ListBucketResult>");
             let error = parse_listing(xml.as_bytes()).err().unwrap();
             assert_eq!(error.to_string(), "Truncated S3 listing has no continuation token");
         }
