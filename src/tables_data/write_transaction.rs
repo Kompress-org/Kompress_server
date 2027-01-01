@@ -92,15 +92,115 @@ where
 {
     let mut failed = 0;
     loop {
-        match attempt().await {
-            Err(status)
-                if failed + 1 < TRANSACTION_MAX_ATTEMPTS
-                    && is_retryable_transaction_failure(&status) =>
-            {
-                failed += 1;
-                wait_before_transaction_retry(failed).await;
-            }
-            result => return result,
+        let again = |result: &Result<T, Status>| {
+            failed + 1 < TRANSACTION_MAX_ATTEMPTS
+                && result.as_ref().is_err_and(is_retryable_transaction_failure)
+        };
+        // Boxed, because an attempt can be large and is handed on from here.
+        let result = crate::diagnostics::attempt(Box::pin(attempt()), again).await;
+        if !again(&result) {
+            return result;
         }
+        failed += 1;
+        wait_before_transaction_retry(failed).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diagnostics::test_log::Log;
+    use crate::error::{internal, reported};
+
+    const FAILED: &str = "request failed internally";
+    const REPEATED: &str = "attempt failed and runs again";
+
+    fn conflict() -> Status {
+        internal(reported("40001", "súbežná zmena"))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_retry_that_succeeds_reports_no_conflict() {
+        let log = Log::capture();
+        let mut attempts = 0;
+        let saved = retry(|| {
+            attempts += 1;
+            let attempt = attempts;
+            async move { if attempt < 3 { Err(conflict()) } else { Ok(attempt) } }
+        })
+        .await;
+        assert_eq!(saved.unwrap(), 3);
+        assert!(log.lines(FAILED).is_empty(), "{:?}", log.lines(FAILED));
+        let repeated = log.lines(REPEATED);
+        assert_eq!(repeated.len(), 2);
+        for line in repeated {
+            assert!(line.contains("DEBUG") && line.contains("sqlstate=\"40001\""), "{line}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_last_conflict_is_reported_once_under_the_returned_reference() {
+        let log = Log::capture();
+        let mut attempts = 0;
+        let status = retry(|| {
+            attempts += 1;
+            async { Err::<(), _>(conflict()) }
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(attempts, TRANSACTION_MAX_ATTEMPTS);
+        assert_eq!(log.lines(REPEATED).len(), TRANSACTION_MAX_ATTEMPTS - 1);
+        let failed = log.lines(FAILED);
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        let (_, reference) = status.message().split_once("(reference: ").unwrap();
+        let reference = reference.trim_end_matches(')');
+        assert!(failed[0].contains("ERROR") && failed[0].contains(reference), "{failed:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_last_attempt_reports_its_other_failures_once() {
+        let log = Log::capture();
+        let mut attempts = 0;
+        let status = retry(|| {
+            attempts += 1;
+            async { Err::<(), _>(internal("the disk is full")) }
+        })
+        .await
+        .unwrap_err();
+        assert_eq!((status.code(), attempts), (tonic::Code::Internal, 1));
+        assert_eq!(log.lines(FAILED).len(), 1);
+
+        // Optional work fails in both attempts, and the second one is kept.
+        let log = Log::capture();
+        let mut attempts = 0;
+        retry(|| {
+            attempts += 1;
+            let first = attempts == 1;
+            async move {
+                drop(internal("the preview is missing"));
+                if first { Err(conflict()) } else { Ok(()) }
+            }
+        })
+        .await
+        .unwrap();
+        let failed = log.lines(FAILED);
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert!(failed[0].contains("the preview is missing"), "{failed:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_retry_inside_another_one_leaves_its_last_conflict_to_it() {
+        let log = Log::capture();
+        let mut attempts = 0;
+        retry(|| {
+            attempts += 1;
+            let first = attempts == 1;
+            retry(move || async move { if first { Err(conflict()) } else { Ok(()) } })
+        })
+        .await
+        .unwrap();
+        assert_eq!(attempts, 2);
+        assert!(log.lines(FAILED).is_empty(), "{:?}", log.lines(FAILED));
+        assert_eq!(log.lines(REPEATED).len(), TRANSACTION_MAX_ATTEMPTS);
     }
 }

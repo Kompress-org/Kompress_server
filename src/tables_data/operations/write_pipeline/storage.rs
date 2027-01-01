@@ -873,6 +873,7 @@ mod tests {
         for (code, message) in [
             ("42P01", "request failed internally"),
             ("55P03", "request gave up waiting"),
+            // The name is still there after the conflict waited for the last attempt.
             ("40001", "request failed internally"),
         ] {
             let status = crate::tables_data::write_transaction::retry(|| async {

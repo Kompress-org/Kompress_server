@@ -690,23 +690,27 @@ async fn a_conflicting_update_shows_the_sqlstate_and_no_words_of_the_database(
         HashMap::from([("firma".to_string(), string_to_proto_value("Original"))]),
     )
     .await;
+    let mut revision = row.row_revision;
     let relation = format!(r#""{}"."{}""#, context.profile_name, context.table_name);
     server::diagnostics::init_internal_error_recorder(context.pool.pool().clone());
     // Sequence increments survive rollback, so they count the attempts.
     sqlx::query("CREATE SEQUENCE update_attempts").execute(&context.pool).await.unwrap();
 
-    for (state, words) in [
-        ("40001", "could not serialize access due to concurrent update"),
-        ("40001", "nebolo možné serializovať prístup"),
-        ("40P01", "zistené uviaznutie"),
-        ("55P03", "zámok nebol voľný včas"),
+    for (save, state, words, refused) in [
+        ("saved after two conflicts", "40001", "could not serialize access due to concurrent update", 2),
+        ("conflict in English", "40001", "could not serialize access due to concurrent update", i64::MAX),
+        ("conflict in Slovak", "40001", "nebolo možné serializovať prístup", i64::MAX),
+        ("deadlock", "40P01", "zistené uviaznutie", i64::MAX),
+        ("long wait", "55P03", "zámok nebol voľný včas", i64::MAX),
     ] {
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "ALTER SEQUENCE update_attempts RESTART;
              CREATE OR REPLACE FUNCTION public.refuse_update() RETURNS trigger LANGUAGE plpgsql AS $$
              BEGIN
-                 PERFORM nextval('public.update_attempts');
-                 RAISE EXCEPTION '{words}: %', TG_RELID::regclass USING ERRCODE = '{state}';
+                 IF nextval('public.update_attempts') <= {refused} THEN
+                     RAISE EXCEPTION '{words}: %', TG_RELID::regclass USING ERRCODE = '{state}';
+                 END IF;
+                 RETURN NEW;
              END; $$;
              CREATE OR REPLACE TRIGGER refuse_update BEFORE UPDATE ON {relation}
                  FOR EACH ROW EXECUTE FUNCTION public.refuse_update();"
@@ -718,14 +722,22 @@ async fn a_conflicting_update_shows_the_sqlstate_and_no_words_of_the_database(
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
             id: row.id,
-            data: value_writes([("firma".to_string(), string_to_proto_value("Changed"))]),
-            expected_revision: row.row_revision,
+            data: value_writes([("firma".to_string(), string_to_proto_value(save))]),
+            expected_revision: revision,
         };
-        let status = put_table_data(&context.pool, request, &context.indexer_tx).await.unwrap_err();
+        let saving = put_table_data(&context.pool, request, &context.indexer_tx);
+        // The name of the save finds everything that is stored for it.
+        let result = server::diagnostics::in_request(uuid::Uuid::new_v4(), save.to_string(), saving).await;
         let attempts: i64 = sqlx::query_scalar("SELECT last_value FROM update_attempts")
             .fetch_one(&context.pool)
             .await
             .unwrap();
+        if refused < i64::MAX {
+            revision = result.unwrap().row_revision;
+            assert!(attempts > refused);
+            continue;
+        }
+        let status = result.unwrap_err();
 
         if state == "55P03" {
             assert_eq!(status.code(), tonic::Code::DeadlineExceeded);
@@ -761,6 +773,19 @@ async fn a_conflicting_update_shows_the_sqlstate_and_no_words_of_the_database(
             assert!(!status.message().contains(hidden), "{}", status.message());
         }
     }
+
+    // They are stored in order, so the earlier attempts would be here before the last conflict.
+    // Other tests can store here too, but under real methods.
+    let stored: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT grpc_method, COUNT(*) FROM internal_errors WHERE grpc_method NOT LIKE '/%' GROUP BY grpc_method ORDER BY grpc_method",
+    )
+    .fetch_all(&context.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        stored,
+        ["conflict in English", "conflict in Slovak", "deadlock"].map(|save| (save.to_string(), 1)),
+    );
 }
 
 #[rstest]

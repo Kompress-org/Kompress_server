@@ -155,13 +155,18 @@ pub(crate) fn panic_detail(payload: &(dyn std::any::Any + Send)) -> &str {
 }
 
 /// The client sees what is `shown`. The log and the diagnostics keep the detail.
-fn recorded_status(code: Code, shown: String, detail: String, sqlstate: Option<&str>) -> Status {
+fn recorded_status(code: Code, shown: String, error: String, sqlstate: Option<&str>) -> Status {
     let error_id = Uuid::new_v4();
-    tracing::error!(%error_id, sqlstate, error = %detail, "request failed internally");
     // Clients can read the diagnostics by their reference. The SQLSTATE says all
     // about a conflict, so the words of PostgreSQL stay in the log.
-    let detail = if code == Code::Aborted { shown.clone() } else { detail };
-    crate::diagnostics::record_internal_error(error_id, detail.clone());
+    let detail = if code == Code::Aborted { shown.clone() } else { error.clone() };
+    crate::diagnostics::report(crate::diagnostics::Failure {
+        reference_id: error_id,
+        sqlstate: sqlstate.map(str::to_owned),
+        error,
+        detail: detail.clone(),
+        context: tracing::Span::current(),
+    });
     let key = match code {
         Code::Aborted => "server-error-conflict-reference",
         Code::DataLoss => "server-error-data-reference",

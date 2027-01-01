@@ -1,4 +1,6 @@
+use std::cell::RefCell;
 use std::future::Future;
+use std::pin::pin;
 use std::sync::OnceLock;
 
 use sqlx::PgPool;
@@ -21,8 +23,49 @@ struct InternalErrorRecord {
     detail: String,
 }
 
+/// A failure of the server as the log and the diagnostics keep it.
+#[derive(Debug)]
+pub(crate) struct Failure {
+    pub reference_id: Uuid,
+    pub sqlstate: Option<String>,
+    /// Everything that is known. It can have the words of PostgreSQL and stays in the log.
+    pub error: String,
+    /// What the diagnostics give to everybody who holds the reference.
+    pub detail: String,
+    /// Where it happened, for the log only.
+    pub context: tracing::Span,
+}
+
+impl Failure {
+    fn record(self) {
+        tracing::error!(
+            parent: &self.context,
+            error_id = %self.reference_id,
+            sqlstate = self.sqlstate.as_deref(),
+            error = %self.error,
+            "request failed internally"
+        );
+        record_internal_error(self.reference_id, self.detail);
+    }
+}
+
+/// The failures of one attempt. They wait for its result, because after a
+/// conflict the same work runs again and nobody gets their references.
+#[derive(Default)]
+struct Attempt(RefCell<Vec<Failure>>);
+
+impl Drop for Attempt {
+    /// This attempt was the last one, or the request ended before its result.
+    fn drop(&mut self) {
+        for failure in self.0.take() {
+            report(failure);
+        }
+    }
+}
+
 tokio::task_local! {
     static REQUEST_CONTEXT: RequestContext;
+    static ATTEMPT: Attempt;
 }
 
 static INTERNAL_ERROR_SENDER: OnceLock<mpsc::Sender<InternalErrorRecord>> = OnceLock::new();
@@ -66,7 +109,34 @@ where
         .await
 }
 
-pub fn record_internal_error(reference_id: Uuid, detail: String) {
+/// Logs and records a failure, inside an [`attempt`] only once that is the last one.
+pub(crate) fn report(failure: Failure) {
+    let mut failure = Some(failure);
+    let _ = ATTEMPT.try_with(|attempt| attempt.0.borrow_mut().extend(failure.take()));
+    if let Some(failure) = failure {
+        failure.record();
+    }
+}
+
+/// Runs work that the caller repeats when `again` says so about its result.
+/// The failures of such an attempt are for debugging only.
+pub(crate) async fn attempt<F: Future>(work: F, again: impl FnOnce(&F::Output) -> bool) -> F::Output {
+    let mut work = pin!(ATTEMPT.scope(Attempt::default(), work));
+    let result = work.as_mut().await;
+    if again(&result) && let Some(attempt) = work.as_mut().take_value() {
+        for failure in attempt.0.take() {
+            tracing::debug!(
+                parent: &failure.context,
+                sqlstate = failure.sqlstate.as_deref(),
+                error = %failure.error,
+                "attempt failed and runs again"
+            );
+        }
+    }
+    result
+}
+
+fn record_internal_error(reference_id: Uuid, detail: String) {
     let context = REQUEST_CONTEXT.try_with(Clone::clone).ok();
     let record = InternalErrorRecord {
         reference_id,
@@ -128,5 +198,25 @@ pub(crate) mod test_log {
             let text = String::from_utf8(self.text.0.lock().unwrap().clone()).unwrap();
             text.lines().filter(|line| line.contains(message)).map(str::to_owned).collect()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_log::Log;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancelled_attempt_still_reports_what_failed() {
+        let log = Log::capture();
+        let work = async {
+            drop(crate::error::internal("the disk is full"));
+            std::future::pending::<()>().await;
+        };
+        let attempt = super::attempt(work, |()| true);
+        assert!(tokio::time::timeout(std::time::Duration::from_secs(1), attempt).await.is_err());
+
+        let failed = log.lines("request failed internally");
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert!(failed[0].contains("ERROR") && failed[0].contains("the disk is full"), "{failed:?}");
     }
 }

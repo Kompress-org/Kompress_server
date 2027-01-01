@@ -892,7 +892,12 @@ async fn send_row(
     for _ in 0..3 {
         let (key, body) = match saved_request(db, id).await? {
             Some(saved) => saved,
-            None => match prepare(db, profile, connection, &map, id, row_id, actor).await {
+            None => match crate::diagnostics::attempt(
+                Box::pin(prepare(db, profile, connection, &map, id, row_id, actor)),
+                |prepared| prepared.as_ref().is_err_and(is_retryable_transaction_failure),
+            )
+            .await
+            {
                 Ok(Some(prepared)) => prepared,
                 Ok(None) => return Ok(changed),
                 // A concurrent edit won the serialization race. The item is
