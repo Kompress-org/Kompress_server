@@ -106,9 +106,10 @@ pub async fn run_server(
         start_search_indexer(&db_pool, background.clone(), indexer_rx, search_ready.clone());
     #[cfg(not(feature = "tantivy"))]
     drop(indexer_rx);
-    let session_cleanup =
-        crate::connection_management::maintenance::start_cleanup(background.clone());
-    let post_idempotency_cleanup = spawn_post_idempotency_cleanup(background.clone());
+    let mut jobs = vec![
+        crate::connection_management::maintenance::start_cleanup(background.clone()),
+        spawn_post_idempotency_cleanup(background.clone()),
+    ];
 
     let reflection_service = ReflectionBuilder::configure()
         .register_encoded_file_descriptor_set(FILE_DESCRIPTOR_SET)
@@ -180,23 +181,24 @@ pub async fn run_server(
     // token and rejects one whose session has been revoked, so authentication is
     // a property of being routed to rather than something each handler repeats.
     let auth_layer = AuthLayer::new(db_pool.clone());
-    let ecb_importer = if std::env::var_os("DISABLE_ECB_IMPORTER").is_some() {
-        None
-    } else {
-        Some(spawn_ecb_importer(background.clone())?)
-    };
-    let invoice_tracking = crate::modules::einvoicing::spawn_tracking(database.on(background.clone()), indexer_tx.clone());
-    let company_updates = companies_service.start_reconciliation(background.clone());
-    let cz_company_sync = if std::env::var_os("DISABLE_CZ_COMPANY_SYNC").is_some() {
-        None
-    } else {
-        Some(crate::modules::companies_cz::sync::spawn(background.clone(), data_pool.clone(), companies_service.wake.clone()))
-    };
-    let sk_company_sync = if std::env::var_os("DISABLE_SK_COMPANY_SYNC").is_some() {
-        None
-    } else {
-        Some(crate::modules::companies_sk::sync::spawn(background.clone(), data_pool.clone(), companies_service.wake.clone()))
-    };
+    if std::env::var_os("DISABLE_ECB_IMPORTER").is_none() {
+        jobs.push(spawn_ecb_importer(background.clone())?);
+    }
+    jobs.push(crate::modules::einvoicing::spawn_tracking(
+        database.on(background.clone()),
+        indexer_tx.clone(),
+    ));
+    jobs.push(companies_service.start_reconciliation(background.clone()));
+    if std::env::var_os("DISABLE_CZ_COMPANY_SYNC").is_none() {
+        jobs.push(crate::modules::companies_cz::sync::spawn(
+            background.clone(), data_pool.clone(), companies_service.wake.clone(),
+        ));
+    }
+    if std::env::var_os("DISABLE_SK_COMPANY_SYNC").is_none() {
+        jobs.push(crate::modules::companies_sk::sync::spawn(
+            background.clone(), data_pool.clone(), companies_service.wake.clone(),
+        ));
+    }
 
     let server = Server::builder()
         .add_service(auth_layer.wrap(common::proto::kompress::ui_assistance::ui_assistance_server::UiAssistanceServer::new(
@@ -294,10 +296,7 @@ pub async fn run_server(
     let stop = || {
         shutdown.cancel();
         database.record_changes.stop();
-        for job in [&session_cleanup, &post_idempotency_cleanup, &invoice_tracking, &company_updates] {
-            job.abort();
-        }
-        for job in [&ecb_importer, &cz_company_sync, &sk_company_sync].into_iter().flatten() {
+        for job in &jobs {
             job.abort();
         }
     };
@@ -314,39 +313,50 @@ pub async fn run_server(
             // The port is free from now on, so another server may already do this work.
             stop();
         });
+    serve_and_drain(
+        serving,
+        &shutdown,
+        &stop,
+        indexer_tx,
+        #[cfg(feature = "tantivy")]
+        &mut indexer_worker,
+    )
+    .await?;
+    Ok(())
+}
+
+async fn serve_and_drain<E>(
+    serving: impl Future<Output = Result<(), E>>,
+    shutdown: &CancellationToken,
+    stop: impl FnOnce(),
+    indexer_tx: mpsc::Sender<IndexCommand>,
+    #[cfg(feature = "tantivy")] indexer_worker: &mut tokio::task::JoinHandle<()>,
+) -> Result<(), E> {
+    // Keep a server error even if the indexer runs out of time.
+    let mut server_result = Ok(());
+    let drain = async {
+        server_result = serving.await;
+        stop();
+        drop(indexer_tx);
+        #[cfg(feature = "tantivy")]
+        if let Err(error) = (&mut *indexer_worker).await {
+            tracing::error!(%error, "Search indexer task failed during shutdown");
+        }
+    };
     let time_is_up = async {
         shutdown.cancelled().await;
         sleep(SHUTDOWN_LIMIT).await;
     };
-    tokio::pin!(time_is_up);
-    let served = tokio::select! {
-        result = serving => Some(result),
-        () = &mut time_is_up => None,
-    };
-
-    stop();
-    drop(indexer_tx);
-    let Some(server_result) = served else {
-        tracing::warn!("Some calls are still open; stopping without them");
-        // They can also send to the indexer, so it would not end by itself.
-        #[cfg(feature = "tantivy")]
-        indexer_worker.abort();
-        return Ok(());
-    };
-    #[cfg(feature = "tantivy")]
     tokio::select! {
-        result = &mut indexer_worker => if let Err(error) = result {
-            tracing::error!(%error, "Search indexer task failed during shutdown");
-        },
-        () = &mut time_is_up => {
+        () = drain => {}
+        () = time_is_up => {
+            tracing::warn!(limit_seconds = SHUTDOWN_LIMIT.as_secs(), "Server shutdown timed out, aborting remaining work");
             // What it has not written stays marked in the database for the next start.
-            tracing::warn!("Search indexer was still busy at the end of the shutdown");
+            #[cfg(feature = "tantivy")]
             indexer_worker.abort();
         }
     }
-    server_result?;
-
-    Ok(())
+    server_result
 }
 
 #[cfg(feature = "tantivy")]
@@ -430,5 +440,59 @@ async fn shutdown_signal() {
     #[cfg(not(unix))]
     if let Err(error) = tokio::signal::ctrl_c().await {
         tracing::error!(%error, "failed to install shutdown signal handler");
+    }
+}
+
+#[cfg(all(test, feature = "tantivy"))]
+mod tests {
+    use super::*;
+    use std::future::pending;
+    use tokio::time::{Instant, timeout};
+
+    #[tokio::test(start_paused = true)]
+    async fn server_completion_closes_the_channel_and_waits_for_the_indexer() {
+        let shutdown = CancellationToken::new();
+        let (tx, mut rx) = mpsc::channel(1);
+        let mut worker = tokio::spawn(async move {
+            assert!(rx.recv().await.is_none());
+            sleep(Duration::from_secs(1)).await;
+        });
+        let start = Instant::now();
+        let serving = async { Ok::<_, ()>(()) };
+        serve_and_drain(serving, &shutdown, || shutdown.cancel(), tx, &mut worker).await.unwrap();
+        assert!(shutdown.is_cancelled());
+        assert!(worker.is_finished());
+        assert_eq!(start.elapsed().as_secs(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_aborts_the_indexer_if_calls_stay_open() {
+        let shutdown = CancellationToken::new();
+        let (tx, _rx) = mpsc::channel(1);
+        let mut worker = tokio::spawn(pending::<()>());
+        shutdown.cancel();
+        let serving = pending::<Result<(), ()>>();
+        let result = serve_and_drain(serving, &shutdown, || {}, tx, &mut worker).await;
+        assert_eq!(result, Ok(()));
+        let error = timeout(Duration::from_secs(1), worker).await.unwrap().unwrap_err();
+        assert!(error.is_cancelled());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn indexer_shares_the_deadline_and_preserves_the_server_error() {
+        let shutdown = CancellationToken::new();
+        let (tx, _rx) = mpsc::channel(1);
+        let mut worker = tokio::spawn(pending::<()>());
+        let start = Instant::now();
+        shutdown.cancel();
+        let serving = async {
+            sleep(Duration::from_secs(20)).await;
+            Err("server error")
+        };
+        let result = serve_and_drain(serving, &shutdown, || {}, tx, &mut worker).await;
+        assert_eq!(result, Err("server error"));
+        assert_eq!(start.elapsed().as_secs(), SHUTDOWN_LIMIT.as_secs());
+        let error = timeout(Duration::from_secs(1), worker).await.unwrap().unwrap_err();
+        assert!(error.is_cancelled());
     }
 }
