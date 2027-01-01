@@ -278,7 +278,7 @@ fn parse_period(value: &str) -> Result<PgInterval, Status> {
 /// Stored instants can be ambiguous in the user's zone. Replay them in UTC.
 pub(crate) fn stored_instant_input(value: &str) -> Result<String, Status> {
     let instant: Timestamp = value.parse().map_err(crate::error::data_loss)?;
-    Ok(instant.to_zoned(TimeZone::UTC).datetime().to_string())
+    Ok(instant.to_zoned_datetime(TimeZone::UTC).datetime().to_string())
 }
 
 pub fn parse_for_sqlx(
@@ -304,7 +304,7 @@ pub fn parse_for_sqlx(
                 "Instant",
             )?;
             let zoned = timezone
-                .to_ambiguous_zoned(local)
+                .to_ambiguous_zoned_datetime(local)
                 .unambiguous()
                 .map_err(|error| {
                     crate::i18n::status_args(
@@ -363,7 +363,7 @@ pub fn format_timestamp_for_user(
     user_timezone: &str,
 ) -> Result<String, Status> {
     let timezone = validate_timezone(user_timezone)?;
-    Ok(timestamp.to_zoned(timezone).to_string())
+    Ok(timestamp.to_zoned_datetime(timezone).to_string())
 }
 
 pub fn format_interval_for_kind(
@@ -584,6 +584,61 @@ mod tests {
         assert_eq!(stored.months, 0);
         assert_eq!(stored.days, 0);
         assert_eq!(stored.microseconds, 9_001_123_456);
+    }
+
+    #[test]
+    fn negative_fractional_durations_keep_their_sign() {
+        for (input, microseconds, text) in [
+            ("-PT0.5S", -500_000, "-PT0.5S"),
+            ("-PT0.000001S", -1, "-PT0.000001S"),
+            ("-PT1.5S", -1_500_000, "-PT1.5S"),
+            ("-0.5s", -500_000, "-PT0.5S"),
+            ("-0.5h", -1_800_000_000, "-PT30M"),
+        ] {
+            let stored =
+                interval(parse_for_sqlx(input, field_type(FieldType::Duration(P6)), "UTC").unwrap());
+            assert_eq!(
+                (stored.months, stored.days, stored.microseconds),
+                (0, 0, microseconds),
+                "{input}"
+            );
+            // What jiff-sqlx decodes from that interval.
+            let decoded = jiff::Span::new().microseconds(microseconds).into();
+            assert_eq!(
+                format_interval_for_kind(decoded, TemporalKind::Duration).unwrap(),
+                text,
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn negative_periods_keep_one_sign_for_every_unit() {
+        let stored = interval(
+            parse_for_sqlx("-P1Y2M3W4D", field_type(FieldType::Period), "UTC").unwrap(),
+        );
+
+        assert_eq!((stored.months, stored.days, stored.microseconds), (-14, -25, 0));
+    }
+
+    /// An interval of mixed signs has no Jiff span. Reading it fails instead of
+    /// showing another length of time.
+    #[sqlx::test(migrations = false)]
+    async fn stored_intervals_are_read_with_their_sign_or_not_at_all(pool: sqlx::PgPool) {
+        let row = sqlx::query(
+            "SELECT INTERVAL '-00:00:00.5' AS elapsed, INTERVAL '-14 months -25 days' AS calendar,
+                    INTERVAL '1 month -1 day' AS mixed",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let read = |column, field| {
+            super::read_temporal_text(&row, column, field_type(field), super::InstantText::Canonical)
+        };
+
+        assert_eq!(read("elapsed", FieldType::Duration(P6)).unwrap(), "-PT0.5S");
+        assert_eq!(read("calendar", FieldType::Period).unwrap(), "-P14M25D");
+        assert_eq!(read("mixed", FieldType::Period).unwrap_err().code(), tonic::Code::Internal);
     }
 
     #[test]

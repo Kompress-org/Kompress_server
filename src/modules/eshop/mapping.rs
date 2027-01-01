@@ -213,7 +213,7 @@ impl Mapping {
                     // Instant columns take a zone-free time read in the write's
                     // time zone, which is UTC for shop data.
                     Conversion::Direct if field.kind == model::FieldKind::Timestamp => Cell::Temporal(value.parse::<jiff::Timestamp>()
-                        .map_err(|_| crate::i18n::status(tonic::Code::DataLoss, "server-b5dd8c7e6522"))?.to_zoned(jiff::tz::TimeZone::UTC).datetime().to_string()),
+                        .map_err(|_| crate::i18n::status(tonic::Code::DataLoss, "server-b5dd8c7e6522"))?.to_zoned_datetime(jiff::tz::TimeZone::UTC).datetime().to_string()),
                     // Other shop values are text, read as the column's type.
                     Conversion::Direct => Cell::parse(value, &column.field_type, column.currency.as_deref(), &column.display_name)?,
                     Conversion::Cents => Cell::Money(from_cents(value, self.currency)?),

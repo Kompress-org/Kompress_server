@@ -78,11 +78,11 @@ async fn forward_requests(connections: &PgPool, requested: &Notify) -> Result<()
 fn latest_verifiable_date_at(now: Timestamp) -> Result<Date, ExchangeRateError> {
     let time_zone = TimeZone::get(BRATISLAVA_TIME_ZONE)
         .map_err(|error| ExchangeRateError::Scheduling(error.to_string()))?;
-    let zoned_now = now.to_zoned(time_zone.clone());
+    let zoned_now = now.to_zoned_datetime(time_zone.clone());
     let local_date = zoned_now.date();
     let cutoff = local_date
         .at(IMPORT_HOUR, 0, 0, 0)
-        .to_zoned(time_zone)
+        .to_zoned_datetime(time_zone)
         .map_err(|error| ExchangeRateError::Scheduling(error.to_string()))?;
     let verifiable = if zoned_now >= cutoff {
         local_date
@@ -97,11 +97,11 @@ fn latest_verifiable_date_at(now: Timestamp) -> Result<Date, ExchangeRateError> 
 fn duration_until_next_import(now: Timestamp) -> Result<Duration, ExchangeRateError> {
     let time_zone = TimeZone::get(BRATISLAVA_TIME_ZONE)
         .map_err(|error| ExchangeRateError::Scheduling(error.to_string()))?;
-    let zoned_now = now.to_zoned(time_zone.clone());
+    let zoned_now = now.to_zoned_datetime(time_zone.clone());
     let local_date = zoned_now.date();
     let today_cutoff = local_date
         .at(IMPORT_HOUR, 0, 0, 0)
-        .to_zoned(time_zone.clone())
+        .to_zoned_datetime(time_zone.clone())
         .map_err(|error| ExchangeRateError::Scheduling(error.to_string()))?;
     let next = if zoned_now < today_cutoff {
         today_cutoff
@@ -110,7 +110,7 @@ fn duration_until_next_import(now: Timestamp) -> Result<Duration, ExchangeRateEr
             .tomorrow()
             .map_err(|error| ExchangeRateError::Scheduling(error.to_string()))?
             .at(IMPORT_HOUR, 0, 0, 0)
-            .to_zoned(time_zone)
+            .to_zoned_datetime(time_zone)
             .map_err(|error| ExchangeRateError::Scheduling(error.to_string()))?
     };
     Ok(next.timestamp().duration_since(now).unsigned_abs())
@@ -214,5 +214,20 @@ mod tests {
             date(2026, 7, 17)
         );
         assert_eq!(latest_verifiable_date_at(after).unwrap(), date(2026, 7, 18));
+    }
+
+    /// Clocks go forward in the night to 29 March 2026 and back in the night to
+    /// 25 October 2026. The import stays at 17:00 in Bratislava.
+    #[test]
+    fn the_next_import_keeps_its_hour_over_a_clock_change() {
+        for (now, next) in [
+            ("2026-03-28T15:59:59Z", "2026-03-28T16:00:00Z"),
+            ("2026-03-28T16:00:00Z", "2026-03-29T15:00:00Z"),
+            ("2026-10-24T15:00:00Z", "2026-10-25T16:00:00Z"),
+        ] {
+            let now: Timestamp = now.parse().unwrap();
+            let wait = duration_until_next_import(now).unwrap();
+            assert_eq!((now + wait).to_string(), next);
+        }
     }
 }

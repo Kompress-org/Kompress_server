@@ -171,7 +171,7 @@ impl World for DocumentWorld {
             date.parse::<jiff::civil::Date>().ok()?
         } else {
             let offset = jiff::SignedDuration::try_from_secs_f64(offset.map_or(0.0, |offset| offset.seconds())).ok()?;
-            self.now.checked_add(offset).ok()?.to_zoned(jiff::tz::TimeZone::UTC).date()
+            self.now.checked_add(offset).ok()?.to_zoned_datetime(jiff::tz::TimeZone::UTC).date()
         };
         Datetime::from_ymd(date.year().into(), date.month() as u8, date.day() as u8)
     }
@@ -208,7 +208,7 @@ fn compile(job: Job) -> Result<DocumentPdf, String> {
     let world = DocumentWorld::new(job);
     let doc = typst::compile::<PagedDocument>(&world).output.map_err(diagnostic)?;
     let pages = u32::try_from(doc.pages().len()).map_err(|_| "Too many document pages")?;
-    let utc = world.now.to_zoned(jiff::tz::TimeZone::UTC);
+    let utc = world.now.to_zoned_datetime(jiff::tz::TimeZone::UTC);
     let timestamp = Datetime::from_ymd_hms(
         utc.year().into(), utc.month() as u8, utc.day() as u8,
         utc.hour() as u8, utc.minute() as u8, utc.second() as u8,
