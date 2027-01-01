@@ -61,8 +61,8 @@ struct LinkRow {
     display_name: String,
 }
 
-fn lookup_failed(context: &'static str, error: sqlx::Error) -> AnalyticsError {
-    AnalyticsError::Catalog(anyhow::Error::new(error).context(context))
+fn lookup_failed(context: &'static str, error: impl Into<anyhow::Error>) -> AnalyticsError {
+    AnalyticsError::Catalog(error.into().context(context))
 }
 
 /// Loads the runtime table definitions used to register a profile with
