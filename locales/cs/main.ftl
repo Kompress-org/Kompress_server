@@ -1505,6 +1505,7 @@ server-template-6bd94d961520 = Neplatná hodnota { $v0 } pro sloupec „{ $v1 }�
 server-template-f53459dfb0a4 = Neplatné číslo platební karty pro „{ $v0 }“
 server-template-a0fc787d1b75 = Sloupec platební karty „{ $v0 }“ vyžaduje text
 server-template-af4ec43563df = Uživatelské jméno může mít nejvýše { $v0 } znaků
+server-template-3d80733d3d2f = Heslo je příliš dlouhé. Může mít nejvýše { $v0 } bajtů. Běžná písmena a číslice zabírají po 1 bajtu, písmena s diakritikou a emoji více.
 server-template-0c44194e3368 = Neplatná e-mailová adresa pro „{ $v0 }“
 server-template-d7246f4f14eb = Sloupec e-mailové adresy „{ $v0 }“ vyžaduje text
 server-template-a2e3d548a199 = Sloupec GTIN „{ $v0 }“ vyžaduje text

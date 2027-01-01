@@ -1505,6 +1505,7 @@ server-template-6bd94d961520 = Érvénytelen { $v0 } érték a(z) „{ $v1 }” 
 server-template-f53459dfb0a4 = Érvénytelen bankkártyaszám ehhez: „{ $v0 }”
 server-template-a0fc787d1b75 = A(z) „{ $v0 }” bankkártyaoszlop szöveget vár
 server-template-af4ec43563df = A felhasználónév legfeljebb { $v0 } karakter lehet
+server-template-3d80733d3d2f = A jelszó túl hosszú. Legfeljebb { $v0 } bájt lehet. Az egyszerű betűk és számjegyek 1 bájtot foglalnak, az ékezetes betűk és az emojik többet.
 server-template-0c44194e3368 = Érvénytelen e-mail-cím ehhez: „{ $v0 }”
 server-template-d7246f4f14eb = A(z) „{ $v0 }” e-mail-oszlop szöveget vár
 server-template-a2e3d548a199 = A(z) „{ $v0 }” GTIN-oszlop szöveget vár
