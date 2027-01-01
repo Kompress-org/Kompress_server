@@ -510,7 +510,7 @@ fn physical_tables(tables: &[DeletionTable]) -> Vec<String> {
 /// first mapping or table goes, so that no removal changes the name of the next
 /// table. The profile stays, also when these were its last tables.
 async fn lock_generated(tx: &mut Transaction<'_, Postgres>, tables: &mut [DeletionTable]) -> Result<(), Status> {
-    use crate::table_definition::operations::table_deletion_plan;
+    use crate::table_definition::operations::table_deletion_plan::{self, ProfileRemoval};
 
     let ids = tables.iter().map(|t| t.table_definition_id).collect::<Vec<_>>();
     sqlx::query("SELECT id FROM table_definition_columns WHERE table_definition_id = ANY($1) ORDER BY id FOR UPDATE")
@@ -522,10 +522,10 @@ async fn lock_generated(tx: &mut Transaction<'_, Postgres>, tables: &mut [Deleti
             .execute(&mut **tx).await.map_err(crate::error::database)?;
     }
     for table in tables.iter() {
-        table_deletion_plan::lock(tx, table.table_definition_id, false).await?;
+        table_deletion_plan::lock(tx, table.table_definition_id, ProfileRemoval::Kept).await?;
     }
     for table in tables {
-        table.review_token = table_deletion_plan::review_token(tx, &resolved(table), false).await?.into();
+        table.review_token = table_deletion_plan::review_token(tx, &resolved(table), ProfileRemoval::Kept).await?.into();
     }
     Ok(())
 }
@@ -559,7 +559,7 @@ async fn remove_generated(tx: &mut Transaction<'_, Postgres>, tables: &[Deletion
         if history || occupied(tx, relation).await? {
             return Err(blocked("server-document-delete-data", target));
         }
-        let plan = table_deletion_plan::build(tx, &resolved(table), false).await?;
+        let plan = table_deletion_plan::build(tx, &resolved(table), table_deletion_plan::ProfileRemoval::Kept).await?;
         for blocker in plan.blockers {
             if matches!(blocker.kind(), Blocker::IncomingLink | Blocker::CarriedTable)
                 && tables.iter().any(|member| member.schema_id == table.schema_id

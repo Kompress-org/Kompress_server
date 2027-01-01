@@ -712,6 +712,75 @@ async fn a_profile_deletion_waits_for_a_table_being_created_and_then_refuses() {
 
 #[tokio::test]
 #[parallel(db)]
+async fn a_neighbour_that_disappears_during_the_deletion_does_not_take_the_profile() {
+    let pool = setup_isolated_db().await;
+    for reviewed_alone in [true, false] {
+        let profile = format!("delete_neighbour_{}", Uuid::new_v4().simple());
+        create_deletion_fixture(&pool, &profile).await;
+        let alone = deletion_plan_for(&pool, &profile, "goods", true).await;
+        create_notes(&pool, &profile).await;
+        let accompanied = deletion_plan_for(&pool, &profile, "goods", true).await;
+        assert_eq!((alone.deletes_profile, accompanied.deletes_profile), (true, false));
+        // The deletion stops at the table itself, when it has already decided
+        // whether it needs the profile.
+        let mut reader = pool.begin().await.unwrap();
+        let reading: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut *reader).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(r#"LOCK TABLE "{profile}"."goods" IN ACCESS SHARE MODE"#)))
+            .execute(&mut *reader).await.unwrap();
+        let deletion = tokio::spawn({
+            let (pool, request) = (pool.clone(), confirm(if reviewed_alone { &alone } else { &accompanied }, &profile));
+            async move { delete_table(&pool, request, true).await }
+        });
+        wait_until_blocked_by(&pool, reading).await;
+        sqlx::query(sqlx::AssertSqlSafe(format!(r#"DROP TABLE "{profile}"."notes""#))).execute(&pool).await.unwrap();
+        sqlx::query("DELETE FROM table_definitions d USING schemas s WHERE s.id = d.schema_id AND s.name = $1 AND d.table_name = 'notes'")
+            .bind(&profile).execute(&pool).await.unwrap();
+        reader.commit().await.unwrap();
+        let result = deletion.await.unwrap();
+        assert!(profile_exists(&pool, &profile).await);
+        if reviewed_alone {
+            // Nobody locked the profile, so the review that showed it is out of date.
+            assert_eq!(result.unwrap_err().code(), Code::FailedPrecondition);
+            assert!(deletion_plan_for(&pool, &profile, "goods", true).await.deletes_profile);
+        } else {
+            result.expect("only the reviewed table goes");
+        }
+    }
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn the_last_global_table_leaves_the_shared_area() {
+    let pool = setup_isolated_db().await;
+    let profile = format!("delete_global_{}", Uuid::new_v4().simple());
+    create_notes(&pool, &profile).await;
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(),
+        table_name: "goods".to_string(),
+        columns: vec![ColumnDefinition { name: "Text".into(), field_type: "text".into(), ..Default::default() }],
+        global: true,
+        ..Default::default()
+    }).await.unwrap();
+    let global_tables: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM table_definitions d JOIN schemas s ON s.id = d.schema_id WHERE s.name = 'global'")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(global_tables, 1);
+    for reached_through in [profile.as_str(), "global"] {
+        let plan = deletion_plan_for(&pool, reached_through, "goods", true).await;
+        assert!(!plan.deletes_profile, "{reached_through}");
+        // The role changes nothing where no profile can go.
+        assert_eq!(plan, deletion_plan_for(&pool, reached_through, "goods", false).await);
+    }
+    let plan = deletion_plan_for(&pool, &profile, "goods", true).await;
+    delete_table(&pool, confirm(&plan, &profile), true).await.unwrap();
+    assert!(profile_exists(&pool, "global").await);
+    assert!(profile_exists(&pool, &profile).await);
+    let area: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'global')")
+        .fetch_one(&pool).await.unwrap();
+    assert!(area);
+}
+
+#[tokio::test]
+#[parallel(db)]
 async fn the_plan_follows_the_role_that_asks_for_it() {
     use common::proto::kompress::table_definition::table_definition_server::TableDefinition;
     use common::proto::kompress::table_definition::GetTableDeletionPlanRequest;

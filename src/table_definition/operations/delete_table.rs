@@ -83,7 +83,8 @@ pub async fn delete_table(
         }
     };
 
-    super::table_deletion_plan::lock(&mut transaction, table_def_id, allow_profile_deletion).await?;
+    let removal = super::table_deletion_plan::ProfileRemoval::of(&resolved, allow_profile_deletion);
+    let removal = super::table_deletion_plan::lock(&mut transaction, table_def_id, removal).await?;
 
     let lock_table_sql = format!(
         r#"LOCK TABLE "{}"."{}" IN ACCESS EXCLUSIVE MODE"#,
@@ -95,7 +96,7 @@ pub async fn delete_table(
         .map_err(|error| crate::error::internal(format!("Failed to lock table: {error}")))?;
 
     let plan =
-        super::table_deletion_plan::build(&mut transaction, &resolved, allow_profile_deletion).await?;
+        super::table_deletion_plan::build(&mut transaction, &resolved, removal).await?;
     let current = plan.review_token.parse::<ReviewToken>().map_err(crate::error::internal)?;
     if !reviewed.is_current(&current) {
         return Err(stale());
@@ -126,8 +127,8 @@ pub async fn delete_table(
         .await
         .map_err(|e| crate::error::internal(format!("Definition deletion failed: {}", e)))?;
 
-    // The profile goes only when the reviewed plan said so. Its row is locked
-    // since then, so the schema is still empty.
+    // The profile goes only when the reviewed plan said so. The plan says it only
+    // for a profile whose row is locked, so the schema is still empty.
     if plan.deletes_profile {
         let drop_schema_sql = format!(r#"DROP SCHEMA IF EXISTS "{}" CASCADE"#, schema_name);
         sqlx::query(sqlx::AssertSqlSafe(drop_schema_sql))

@@ -8,6 +8,28 @@ use common::proto::kompress::table_definition::{
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
+/// What happens to the profile when the table is the last one in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProfileRemoval {
+    Kept,
+    WithLastTable,
+}
+
+impl ProfileRemoval {
+    /// A profile goes only when the person may delete profiles and the table
+    /// lives in a profile of its own. The area of the global tables belongs to
+    /// every profile, so its last table never takes it.
+    pub(crate) fn of(table: &ResolvedTable, allow_profile_deletion: bool) -> Self {
+        use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
+        use super::post_table_definition::is_reserved_schema;
+
+        let shared = table.is_global
+            || table.schema_name.eq_ignore_ascii_case(GLOBAL_SCHEMA_NAME)
+            || is_reserved_schema(&table.schema_name);
+        if allow_profile_deletion && !shared { Self::WithLastTable } else { Self::Kept }
+    }
+}
+
 pub async fn get_table_deletion_plan(
     db: &DatabaseContext,
     request: GetTableDeletionPlanRequest,
@@ -28,7 +50,7 @@ pub async fn get_table_deletion_plan(
     let resolved =
         crate::catalog::shared::table_resolution::resolve_visible_table(&mut *tx, &profile, &table)
             .await?;
-    let plan = build(&mut tx, &resolved, allow_profile_deletion).await?;
+    let plan = build(&mut tx, &resolved, ProfileRemoval::of(&resolved, allow_profile_deletion)).await?;
     tx.rollback().await.map_err(crate::error::internal)?;
     Ok(plan)
 }
@@ -37,11 +59,15 @@ pub async fn get_table_deletion_plan(
 /// transaction ends. Editors lock the definition before they touch its scripts
 /// or rules, and the same order here waits for them instead of deadlocking.
 /// When the profile can go as well, no table joins it in the meantime.
+///
+/// Returns what the rest of the deletion may do with the profile. While the
+/// profile has another table, it is not locked and it stays, also when that
+/// table disappears before the plan is built again.
 pub(crate) async fn lock(
     tx: &mut Transaction<'_, Postgres>,
     id: i64,
-    allow_profile_deletion: bool,
-) -> Result<(), Status> {
+    removal: ProfileRemoval,
+) -> Result<ProfileRemoval, Status> {
     sqlx::query("SELECT id FROM table_definitions WHERE id = $1 AND deleted = FALSE FOR UPDATE")
         .bind(id)
         .fetch_optional(&mut **tx)
@@ -55,15 +81,16 @@ pub(crate) async fn lock(
     ] {
         sqlx::query(owned).bind(id).execute(&mut **tx).await.map_err(crate::error::internal)?;
     }
-    if allow_profile_deletion {
-        // A table that is being created holds its profile.
-        sqlx::query(
-            "SELECT s.id FROM schemas s JOIN table_definitions d ON d.schema_id = s.id
-             WHERE d.id = $1 AND NOT EXISTS (SELECT 1 FROM table_definitions other WHERE other.schema_id = s.id AND other.id <> d.id)
-             FOR UPDATE OF s",
-        ).bind(id).execute(&mut **tx).await.map_err(crate::error::internal)?;
+    if removal == ProfileRemoval::Kept {
+        return Ok(removal);
     }
-    Ok(())
+    // A table that is being created holds its profile.
+    let held = sqlx::query(
+        "SELECT s.id FROM schemas s JOIN table_definitions d ON d.schema_id = s.id
+         WHERE d.id = $1 AND NOT EXISTS (SELECT 1 FROM table_definitions other WHERE other.schema_id = s.id AND other.id <> d.id)
+         FOR UPDATE OF s",
+    ).bind(id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+    Ok(if held.is_some() { ProfileRemoval::WithLastTable } else { ProfileRemoval::Kept })
 }
 
 /// What belongs to the table alone and is deleted with it.
@@ -92,7 +119,7 @@ impl Owned {
     async fn load(
         tx: &mut Transaction<'_, Postgres>,
         id: i64,
-        allow_profile_deletion: bool,
+        removal: ProfileRemoval,
     ) -> Result<Self, Status> {
         let parts = sqlx::query_as::<_, OwnedPart>(
             r#"SELECT kind, id, column_id, "column", description, content FROM (
@@ -122,7 +149,7 @@ impl Owned {
         .fetch_all(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
-        let deletes_profile = allow_profile_deletion && sqlx::query_scalar::<_, bool>(
+        let deletes_profile = removal == ProfileRemoval::WithLastTable && sqlx::query_scalar::<_, bool>(
             "SELECT NOT EXISTS (SELECT 1 FROM table_definitions other WHERE other.schema_id = d.schema_id AND other.id <> d.id)
              FROM table_definitions d WHERE id = $1",
         )
@@ -173,18 +200,18 @@ impl Owned {
 pub(crate) async fn review_token(
     tx: &mut Transaction<'_, Postgres>,
     table: &ResolvedTable,
-    allow_profile_deletion: bool,
+    removal: ProfileRemoval,
 ) -> Result<ReviewToken, Status> {
-    Owned::load(tx, table.table_definition_id, allow_profile_deletion).await?.review_token(tx, table).await
+    Owned::load(tx, table.table_definition_id, removal).await?.review_token(tx, table).await
 }
 
 pub(crate) async fn build(
     tx: &mut Transaction<'_, Postgres>,
     table: &ResolvedTable,
-    allow_profile_deletion: bool,
+    removal: ProfileRemoval,
 ) -> Result<TableDeletionPlan, Status> {
     let id = table.table_definition_id;
-    let owned = Owned::load(tx, id, allow_profile_deletion).await?;
+    let owned = Owned::load(tx, id, removal).await?;
     let mut plan = TableDeletionPlan {
         table_id: id,
         review_token: owned.review_token(tx, table).await?.into(),
@@ -373,4 +400,24 @@ pub(crate) fn blocker_message(item: &TableDeletionBlocker) -> Result<String, Sta
             ("column", item.column.clone()),
         ],
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn table(schema_name: &str, is_global: bool) -> ResolvedTable {
+        ResolvedTable {
+            schema_id: 1, schema_name: schema_name.into(), table_definition_id: 2, table_name: "goods".into(), is_global,
+        }
+    }
+
+    #[test]
+    fn only_a_profile_of_its_own_can_go_with_its_last_table() {
+        assert_eq!(ProfileRemoval::of(&table("firma", false), true), ProfileRemoval::WithLastTable);
+        assert_eq!(ProfileRemoval::of(&table("firma", false), false), ProfileRemoval::Kept);
+        for shared in [table("global", true), table("global", false), table("firma", true), table("public", false), table("pg_temp", false)] {
+            assert_eq!(ProfileRemoval::of(&shared, true), ProfileRemoval::Kept, "{}", shared.schema_name);
+        }
+    }
 }
