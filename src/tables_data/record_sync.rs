@@ -20,6 +20,9 @@ use crate::db::DatabaseContext;
 use crate::error::internal;
 
 const CHANNEL: &str = "kompress_record_change";
+/// The search indexer names the profile whose index caught up and the table, or
+/// sends nothing when searches are ready after a start.
+pub(crate) const SEARCH_CHANNEL: &str = "kompress_search_index";
 const CAPACITY: usize = 512;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -27,6 +30,7 @@ enum Notice {
     Resync,
     Records { table: i64, scope: ChangeScope },
     Menu { actor: Uuid, profile: i64, table: i64 },
+    Indexed { profile: i64, table: i64 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +40,9 @@ enum ChangeScope {
 }
 
 fn parse(channel: &str, payload: &str) -> Option<Notice> {
+    if channel == SEARCH_CHANNEL && payload.is_empty() {
+        return Some(Notice::Resync);
+    }
     let (first, rest) = payload.split_once(':')?;
     let positive = |s: &str| s.parse::<i64>().ok().filter(|n| *n > 0);
     match channel {
@@ -51,6 +58,7 @@ fn parse(channel: &str, payload: &str) -> Option<Notice> {
                 table: positive(table)?,
             })
         }
+        SEARCH_CHANNEL => Some(Notice::Indexed { profile: positive(first)?, table: positive(rest)? }),
         _ => None,
     }
 }
@@ -72,6 +80,7 @@ impl RecordChanges {
         let mut listener = PgListener::connect_with(&pool).await.map_err(internal)?;
         listener.listen(CHANNEL).await.map_err(internal)?;
         listener.listen(data_menu::CHANNEL).await.map_err(internal)?;
+        listener.listen(SEARCH_CHANNEL).await.map_err(internal)?;
         let (sender, receiver) = broadcast::channel(CAPACITY);
         *current = Some(sender.downgrade());
         let closed = db.close_event();
@@ -107,6 +116,7 @@ impl RecordChanges {
 struct Pending {
     records: Option<ChangeScope>,
     menu: bool,
+    indexed: bool,
 }
 
 impl Pending {
@@ -145,6 +155,12 @@ fn collect(
                     pending.entry(table).or_default().menu = true;
                 }
             }
+            // Every profile has its own index, also of the shared tables.
+            Notice::Indexed { profile: caught_up, table } => {
+                if caught_up == profile {
+                    pending.entry(table).or_default().indexed = true;
+                }
+            }
         }
     }
     Some(pending)
@@ -153,6 +169,7 @@ fn collect(
 // A row can change what another record displays or whether it is editable
 // without writing that record. Only follow readable edges, once per table.
 // A child count is a display dependency, not a change to the parent's values.
+// The parent can also be searched by its children, so it follows their index too.
 fn expand(
     pending: &mut BTreeMap<i64, Pending>,
     readable: &HashSet<i64>,
@@ -160,15 +177,14 @@ fn expand(
 ) {
     pending.retain(|id, _| readable.contains(id));
     let mut queue = pending.iter().filter_map(|(&id, p)| p.records.map(|_| id)).collect::<VecDeque<_>>();
-    if queue.is_empty() { return }
     let mut outgoing = BTreeMap::<i64, Vec<i64>>::new();
     let mut counts = Vec::new();
     for &(source, target, follows) in links {
         if !readable.contains(&source) || !readable.contains(&target) { continue }
         if follows {
             outgoing.entry(source).or_default().push(target);
-        } else if pending.get(&source).is_some_and(|p| p.records.is_some()) {
-            counts.push(target);
+        } else if let Some(child) = pending.get(&source) {
+            counts.push((target, child.records.is_some(), child.indexed));
         }
     }
     while let Some(source) = queue.pop_front() {
@@ -180,8 +196,10 @@ fn expand(
             change.add(ChangeScope::Table);
         }
     }
-    for target in counts {
-        pending.entry(target).or_default().add(ChangeScope::Table);
+    for (target, records, indexed) in counts {
+        let change = pending.entry(target).or_default();
+        if records { change.add(ChangeScope::Table) }
+        change.indexed |= indexed;
     }
 }
 
@@ -231,8 +249,7 @@ async fn batch(
              FROM direct child
              JOIN table_definition_links link ON link.source_table_id = child.id
              JOIN table_definition_columns count_col ON count_col.child_link_column_id = link.column_id
-             WHERE child.id = ANY($3)
-               AND (count_col.scope_schema_id IS NULL OR count_col.scope_schema_id = $2)
+             WHERE count_col.scope_schema_id IS NULL OR count_col.scope_schema_id = $2
          )
          SELECT t.id, t.table_name, e.via, e.follows
          FROM events e JOIN active_table_definitions t ON t.id = e.id
@@ -271,6 +288,13 @@ async fn batch(
                 kind: kind.into(),
                 table_name: table_name.clone(),
                 row_id,
+            });
+        }
+        if change.indexed {
+            visible.push(RecordChange {
+                kind: RecordChangeKind::SearchIndex.into(),
+                table_name: table_name.clone(),
+                row_id: None,
             });
         }
         if change.menu {
@@ -342,6 +366,12 @@ mod tests {
             Some(Notice::Menu { actor, profile: 3, table: 7 })
         );
         assert_eq!(parse(data_menu::CHANNEL, "2:1"), None);
+        assert_eq!(parse(SEARCH_CHANNEL, "3:7"), Some(Notice::Indexed { profile: 3, table: 7 }));
+        assert_eq!(parse(SEARCH_CHANNEL, ""), Some(Notice::Resync));
+        for payload in ["7", "0:7", "3:0", "3:7:1"] {
+            assert_eq!(parse(SEARCH_CHANNEL, payload), None);
+        }
+        assert_eq!(parse(CHANNEL, ""), None);
     }
 
     #[test]
@@ -355,6 +385,19 @@ mod tests {
         let pending = collect(actor, 4, &mut changes, mine).unwrap();
         assert_eq!(pending.len(), 1);
         assert!(pending[&1].menu);
+    }
+
+    #[test]
+    fn a_shared_table_is_searched_again_only_when_the_index_of_the_active_profile_caught_up() {
+        let (sender, mut changes) = broadcast::channel(4);
+        let other = Notice::Indexed { profile: 7, table: 1 };
+        assert!(collect(Uuid::nil(), 4, &mut changes, other).unwrap().is_empty());
+        sender.send(other).unwrap();
+        sender.send(Notice::Indexed { profile: 4, table: 1 }).unwrap();
+        let pending = collect(Uuid::nil(), 4, &mut changes, other).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert!(pending[&1].indexed);
+        assert_eq!(pending[&1].records, None);
     }
 
     #[test]
@@ -408,5 +451,18 @@ mod tests {
         assert_eq!(pending.keys().copied().collect::<Vec<_>>(), [1, 2, 4, 5]);
         assert_eq!(pending[&2].records, Some(ChangeScope::Table));
         assert_eq!(pending[&5].records, Some(ChangeScope::Table));
+        assert!(pending.values().all(|change| !change.indexed));
+    }
+
+    #[test]
+    fn an_index_that_caught_up_reaches_the_counting_parent_and_reloads_no_record() {
+        let mut pending = BTreeMap::<i64, Pending>::new();
+        pending.entry(1).or_default().indexed = true;
+        pending.entry(6).or_default().indexed = true;
+        // Dependents that read this table live are indexed, and announced, on their own.
+        let links = [(1, 2, false), (1, 3, true), (1, 4, false), (6, 2, false)];
+        expand(&mut pending, &HashSet::from([1, 2, 3]), &links);
+        assert_eq!(pending.keys().copied().collect::<Vec<_>>(), [1, 2]);
+        assert!(pending.values().all(|change| change.indexed && change.records.is_none()));
     }
 }

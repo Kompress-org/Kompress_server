@@ -58,6 +58,13 @@ impl SearcherService {
         self.indexes.replace_profile_index(profile_name, replace)
     }
 
+    /// Every search from now on sees the latest commit. A cached reader notices a
+    /// commit only by polling, and a reload it already started may end later and
+    /// bring the previous documents back. So the next search opens a new reader.
+    pub(super) fn reopen_profile_index(&self, profile_name: &str) -> anyhow::Result<()> {
+        self.indexes.replace_profile_index(profile_name, || Ok(()))
+    }
+
     /// The rows matching `request`, in result order.
     pub async fn find(&self, request: SearchRequest) -> Result<Vec<FoundRow>, Status> {
         self.find_in_tables(request, None).await

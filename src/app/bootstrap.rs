@@ -345,6 +345,9 @@ fn start_search_indexer(
                 break;
             }
             search_ready.store(true, Ordering::Release);
+            if let Err(error) = crate::search::fulltext::indexer::announce_search_ready(&background).await {
+                tracing::warn!(%error, "Failed to announce that searches are ready");
+            }
             indexer_task(
                 background,
                 indexer_rx,
