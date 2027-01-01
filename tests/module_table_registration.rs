@@ -4335,6 +4335,7 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
         data::StageTableDataImportRequest {
             import_id: invalid_id.clone(),
             table_name: "entries".into(),
+            table_id: descriptor.table_id,
             expected_import_revision: descriptor.import_revision,
             rows: vec![
                 imported(targets[0].inserted_id),
@@ -4384,6 +4385,7 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
         data::StageTableDataImportRequest {
             import_id: import_id.clone(),
             table_name: "entries".into(),
+            table_id: descriptor.table_id,
             expected_import_revision: descriptor.import_revision,
             rows: vec![imported(targets[0].inserted_id)],
         },

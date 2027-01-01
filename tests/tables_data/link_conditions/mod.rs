@@ -366,14 +366,7 @@ async fn import_names_the_second_row_when_its_address_does_not_match() {
         .unwrap()
         .into_inner()
         .import_id;
-    let revision = sqlx::query_scalar(
-        "SELECT t.import_revision FROM table_definitions t JOIN schemas s ON s.id = t.schema_id
-         WHERE s.name = $1 AND t.table_name = 'orders'",
-    )
-    .bind(&f.profile)
-    .fetch_one(&f.pool)
-    .await
-    .unwrap();
+    let contract = crate::common::import_contract(&f.pool, &f.profile, "orders").await;
     let rows = [a, b]
         .into_iter()
         .map(|buyer| TableDataImportRow {
@@ -391,7 +384,8 @@ async fn import_names_the_second_row_when_its_address_does_not_match() {
                 import_id: import_id.clone(),
                 table_name: "orders".into(),
                 rows,
-                expected_import_revision: revision,
+                table_id: contract.table_id.get(),
+                expected_import_revision: contract.revision.get(),
             },
         ))
         .await

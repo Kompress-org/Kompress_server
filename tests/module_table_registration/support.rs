@@ -266,6 +266,7 @@ impl Fixture {
                 data::StageTableDataImportRequest {
                     import_id: import_id.into(),
                     table_name: table.into(),
+                    table_id: descriptor.table_id,
                     expected_import_revision: descriptor.import_revision,
                     rows,
                 },

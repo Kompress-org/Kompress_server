@@ -29,12 +29,7 @@ async fn staging_rows_linked_by_a_column(options: PgPoolOptions, connection: PgC
     let fixture = fixture(options, connection).await;
     let pool = fixture.pool.pool();
     let id = import::begin(pool, Uuid::nil(), PROFILE).await.unwrap();
-    let revision =
-        sqlx::query_scalar("SELECT import_revision FROM table_definitions WHERE id = $1")
-            .bind(fixture.ids("sale").await.1)
-            .fetch_one(pool)
-            .await
-            .unwrap();
+    let contract = fixture.import_contract("sale").await;
     let row = TableDataImportRow {
         link_matches: vec![ImportLinkMatch {
             link_column: "customer".into(),
@@ -42,7 +37,7 @@ async fn staging_rows_linked_by_a_column(options: PgPoolOptions, connection: PgC
         }],
         ..import_row([("customer", text("K1"))])
     };
-    import::stage(pool, id, Uuid::nil(), "sale", revision, vec![row])
+    import::stage(pool, id, Uuid::nil(), "sale", contract, vec![row])
         .await
         .unwrap();
 }

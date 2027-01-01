@@ -1,4 +1,5 @@
 use super::ImportStatus;
+use common::domain::ImportContractRef;
 use common::proto::kompress::tables_data::TableDataImportRow;
 use sqlx::{PgPool, Postgres, QueryBuilder};
 use tonic::Status;
@@ -60,12 +61,15 @@ pub(crate) async fn profile_for_actor(
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-8336a818d8a7"))
 }
 
+/// Stages rows for the table and import revision they were prepared for. The
+/// first chunk fixes both for the whole import, and every later chunk and the
+/// commit have to find them unchanged.
 pub(crate) async fn stage(
     pool: &PgPool,
     import_id: Uuid,
     actor_id: Uuid,
     table_name: &str,
-    expected_import_revision: i64,
+    contract: ImportContractRef,
     rows: Vec<TableDataImportRow>,
 ) -> Result<(i64, i64), Status> {
     if rows.is_empty() {
@@ -79,12 +83,6 @@ pub(crate) async fn stage(
             tonic::Code::InvalidArgument,
             "server-template-aea18327d507",
             &[("v0", format!("{}", MAX_STAGE_ROWS))],
-        ));
-    }
-    if expected_import_revision <= 0 {
-        return Err(crate::i18n::status(
-            tonic::Code::InvalidArgument,
-            "server-ea12b4dd2f14",
         ));
     }
 
@@ -122,6 +120,10 @@ pub(crate) async fn stage(
         table_name,
     )
     .await?;
+    // The name finds the table, the id says whether it is the prepared one.
+    if resolved.table_definition_id != contract.table_id.get() {
+        return Err(table_replaced(&resolved.table_name));
+    }
     let current_revision = sqlx::query_scalar!(
         "SELECT import_revision FROM table_definitions WHERE id = $1 AND deleted = FALSE FOR SHARE",
         resolved.table_definition_id,
@@ -132,10 +134,10 @@ pub(crate) async fn stage(
         crate::error::internal(format!("Failed to lock import table definition: {error}"))
     })?
     .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-d9f084f222b7"))?;
-    if expected_import_revision != current_revision {
+    if contract.revision.get() != current_revision {
         return Err(revision_changed(
             &resolved.table_name,
-            expected_import_revision,
+            contract.revision.get(),
             current_revision,
         ));
     }
@@ -155,8 +157,10 @@ pub(crate) async fn stage(
     if let Some(staged_definition) = staged_definition {
         let (table_definition_id, import_revision) =
             (staged_definition.table_definition_id, staged_definition.import_revision);
-        if table_definition_id != resolved.table_definition_id || import_revision != current_revision
-        {
+        if table_definition_id != contract.table_id.get() {
+            return Err(table_replaced(&resolved.table_name));
+        }
+        if import_revision != contract.revision.get() {
             return Err(revision_changed(
                 &resolved.table_name,
                 import_revision,
@@ -170,8 +174,8 @@ pub(crate) async fn stage(
                VALUES ($1, $2, $3, $4)"#,
             import_id,
             &resolved.table_name,
-            resolved.table_definition_id,
-            current_revision,
+            contract.table_id.get(),
+            contract.revision.get(),
         )
         .execute(&mut *transaction)
         .await
@@ -332,6 +336,16 @@ pub(crate) async fn staged_tables_for_actor(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load staged tables: {error}")))?;
     Ok((profile_name, tables, None))
+}
+
+/// Another table has taken the name the rows were prepared for. Its revision
+/// can be the same number, so only the table is named.
+pub(crate) fn table_replaced(table_name: &str) -> Status {
+    crate::i18n::status_args(
+        tonic::Code::FailedPrecondition,
+        "server-template-e1c8b2142798",
+        &[("v0", table_name.to_string())],
+    )
 }
 
 pub(crate) fn revision_changed(

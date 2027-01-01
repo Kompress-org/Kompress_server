@@ -181,18 +181,22 @@ impl Fixture {
         id
     }
 
+    async fn import_contract(&self, table: &str) -> common::domain::ImportContractRef {
+        let id = self.ids(table).await.1;
+        let revision: i64 = sqlx::query_scalar("SELECT import_revision FROM table_definitions WHERE id = $1")
+            .bind(id).fetch_one(self.pool.pool()).await.unwrap();
+        common::domain::ImportContractRef {
+            table_id: id.try_into().unwrap(), revision: revision.try_into().unwrap(),
+        }
+    }
+
     async fn import(&self, batches: Vec<(&str, Vec<TableDataImportRow>)>) -> Result<i64, Status> {
         let pool = self.pool.pool();
         let actor = Uuid::nil();
         let id = import::begin(pool, actor, PROFILE).await?;
         let mut tables = Vec::new();
         for (table, rows) in batches {
-            let revision = sqlx::query_scalar("SELECT import_revision FROM table_definitions WHERE id = $1")
-                .bind(self.ids(table).await.1)
-                .fetch_one(pool)
-                .await
-                .unwrap();
-            import::stage(pool, id, actor, table, revision, rows).await?;
+            import::stage(pool, id, actor, table, self.import_contract(table).await, rows).await?;
             tables.push(table.to_owned());
         }
         let result = import::commit(pool, id, actor, &tables, &Default::default(), &self.indexer, "UTC", None).await?;

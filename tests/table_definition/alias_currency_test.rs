@@ -476,6 +476,7 @@ impl MoneyFixture {
                 self.request(StageTableDataImportRequest {
                     import_id: import_id.into(),
                     table_name: TABLE.into(),
+                    table_id: descriptor.table_id,
                     expected_import_revision: descriptor.import_revision,
                     rows: rows
                         .into_iter()

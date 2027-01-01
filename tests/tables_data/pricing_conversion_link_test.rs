@@ -722,17 +722,13 @@ async fn imported_bindings_also_provision_the_companion_after_commit() {
         .unwrap()
         .into_inner()
         .import_id;
-    let revision: i64 =
-        sqlx::query_scalar("SELECT import_revision FROM table_definitions WHERE id = $1")
-            .bind(f.table("price_links").await)
-            .fetch_one(&f.db)
-            .await
-            .unwrap();
+    let contract = crate::common::import_contract(&f.db, &f.profile, "price_links").await;
     f.service
         .stage_table_data_import(f.auth(StageTableDataImportRequest {
             import_id: import_id.clone(),
             table_name: "price_links".into(),
-            expected_import_revision: revision,
+            table_id: contract.table_id.get(),
+            expected_import_revision: contract.revision.get(),
             rows: vec![TableDataImportRow {
                 data: f.row("price_links", f.binding_data().await).data,
                 link_matches: vec![],

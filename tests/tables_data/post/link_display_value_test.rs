@@ -65,24 +65,6 @@ fn text(value: &str) -> Value {
     }
 }
 
-async fn import_contract_revision(
-    pool: &DatabaseContext,
-    profile_name: &str,
-    table_name: &str,
-) -> i64 {
-    sqlx::query_scalar::<_, i64>(
-        r#"SELECT definition.import_revision
-           FROM table_definitions definition
-           JOIN schemas profile ON profile.id = definition.schema_id
-           WHERE profile.name = $1 AND definition.table_name = $2"#,
-    )
-    .bind(profile_name)
-    .bind(table_name)
-    .fetch_one(pool)
-    .await
-    .expect("import contract revision must exist")
-}
-
 async fn bump_table_definition_revision(
     pool: &DatabaseContext,
     profile_name: &str,
@@ -418,6 +400,7 @@ async fn staged_import_keeps_an_equal_script_override_but_not_an_equal_copy() {
     })).await.unwrap().into_inner().import_id;
     let stage = |rows| import_request(actor, StageTableDataImportRequest {
         import_id: import_id.clone(), table_name: "lines".into(), rows,
+        table_id: descriptor.table_id,
         expected_import_revision: descriptor.import_revision,
     });
     let row = |fields: Vec<(&str, common::proto::kompress::common::CellWrite)>| {
@@ -786,8 +769,8 @@ async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
         row
     };
 
-    let expected_import_revision =
-        import_contract_revision(&context.pool, &context.profile_name, CHILD_TABLE).await;
+    let contract =
+        crate::common::import_contract(&context.pool, &context.profile_name, CHILD_TABLE).await;
     let import_id = service
         .begin_table_data_import(import_request(
             actor_id,
@@ -806,7 +789,8 @@ async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
                 import_id: import_id.clone(),
                 table_name: CHILD_TABLE.to_string(),
                 rows: vec![row("valid", "aaa"), row("invalid", "missing")],
-                expected_import_revision,
+                table_id: contract.table_id.get(),
+                expected_import_revision: contract.revision.get(),
             },
         ))
         .await
@@ -891,7 +875,8 @@ async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
                     row("second", "aaa"),
                     display_row("numeric display", "12345"),
                 ],
-                expected_import_revision,
+                table_id: contract.table_id.get(),
+                expected_import_revision: contract.revision.get(),
             },
         ))
         .await
@@ -979,8 +964,8 @@ async fn staged_import_matches_a_link_by_a_target_column() {
         db_pool: context.pool.clone(),
         indexer_tx,
     };
-    let expected_import_revision =
-        import_contract_revision(&context.pool, &context.profile_name, CHILD_TABLE).await;
+    let contract =
+        crate::common::import_contract(&context.pool, &context.profile_name, CHILD_TABLE).await;
     for (target_column, link) in [("name", "aaa"), ("name", "missing"), ("no_such_column", "aaa")] {
         let import_id = service
             .begin_table_data_import(import_request(
@@ -1010,7 +995,8 @@ async fn staged_import_matches_a_link_by_a_target_column() {
                         }],
                         reference_match: common::proto::kompress::tables_data::ImportReferenceMatch::Key as i32,
                     }],
-                    expected_import_revision,
+                    table_id: contract.table_id.get(),
+                    expected_import_revision: contract.revision.get(),
                 },
             ))
             .await;
@@ -1075,8 +1061,8 @@ async fn import_refuses_a_changed_table_definition_at_stage_and_commit() {
         link_matches: Vec::new(),
     };
 
-    let stale_revision =
-        import_contract_revision(&context.pool, &context.profile_name, CHILD_TABLE).await;
+    let stale_contract =
+        crate::common::import_contract(&context.pool, &context.profile_name, CHILD_TABLE).await;
     bump_table_definition_revision(&context.pool, &context.profile_name, CHILD_TABLE).await;
     let import_id = service
         .begin_table_data_import(import_request(
@@ -1096,6 +1082,7 @@ async fn import_refuses_a_changed_table_definition_at_stage_and_commit() {
                 import_id: import_id.clone(),
                 table_name: CHILD_TABLE.to_string(),
                 rows: vec![row()],
+                table_id: stale_contract.table_id.get(),
                 expected_import_revision: 0,
             },
         ))
@@ -1109,7 +1096,8 @@ async fn import_refuses_a_changed_table_definition_at_stage_and_commit() {
                 import_id: import_id.clone(),
                 table_name: CHILD_TABLE.to_string(),
                 rows: vec![row()],
-                expected_import_revision: stale_revision,
+                table_id: stale_contract.table_id.get(),
+                expected_import_revision: stale_contract.revision.get(),
             },
         ))
         .await
@@ -1123,8 +1111,8 @@ async fn import_refuses_a_changed_table_definition_at_stage_and_commit() {
         .await
         .expect("stale import must remain abortable");
 
-    let current_revision =
-        import_contract_revision(&context.pool, &context.profile_name, CHILD_TABLE).await;
+    let current_contract =
+        crate::common::import_contract(&context.pool, &context.profile_name, CHILD_TABLE).await;
     let import_id = service
         .begin_table_data_import(import_request(
             actor_id,
@@ -1143,7 +1131,8 @@ async fn import_refuses_a_changed_table_definition_at_stage_and_commit() {
                 import_id: import_id.clone(),
                 table_name: CHILD_TABLE.to_string(),
                 rows: vec![row()],
-                expected_import_revision: current_revision,
+                table_id: current_contract.table_id.get(),
+                expected_import_revision: current_contract.revision.get(),
             },
         ))
         .await
@@ -1258,6 +1247,8 @@ async fn the_import_revision_advances_without_the_table_revision() {
                         as i32,
                     link_matches: Vec::new(),
                 }],
+                table_id: crate::common::import_contract(&context.pool, &context.profile_name, CHILD_TABLE)
+                    .await.table_id.get(),
                 expected_import_revision: prepared_import_revision,
             },
         ))
@@ -1301,6 +1292,7 @@ async fn ownership_is_required_in_the_import_descriptor_and_at_commit() {
     })).await.unwrap().into_inner().import_id;
     service.stage_table_data_import(import_request(actor, StageTableDataImportRequest {
         import_id: import_id.clone(), table_name: CHILD_TABLE.into(),
+        table_id: descriptor.table_id,
         expected_import_revision: descriptor.import_revision,
         rows: vec![TableDataImportRow {
             data: value_writes([("label".into(), text("orphan"))]),
@@ -1390,6 +1382,7 @@ async fn staged_import_accepts_unspecified_optional_links_in_both_matching_modes
                 import_id: import_id.clone(),
                 table_name: CHILD_TABLE.into(),
                 rows,
+                table_id: descriptor.table_id,
                 expected_import_revision: descriptor.import_revision,
             },
         ))
@@ -1460,7 +1453,8 @@ async fn staged_import_checks_a_copied_link_by_its_display_value() {
         .await
         .expect("test superadmin must exist");
     let service = TablesDataService { db_pool: pool.clone(), indexer_tx };
-    let expected_import_revision = import_contract_revision(&pool, &profile_name, "lines").await;
+    let contract =
+        crate::common::import_contract(&pool, &profile_name, "lines").await;
     for (customer, accepted) in [
         ("Firma ABC s.r.o.", true),
         (company_id.to_string().as_str(), true),
@@ -1490,7 +1484,8 @@ async fn staged_import_checks_a_copied_link_by_its_display_value() {
                     }],
                     reference_match: common::proto::kompress::tables_data::ImportReferenceMatch::Key as i32,
                 }],
-                expected_import_revision,
+                table_id: contract.table_id.get(),
+                expected_import_revision: contract.revision.get(),
             }))
             .await
             .expect("row must stage");
@@ -1611,9 +1606,10 @@ async fn lookup_and_copied_chain_labels_agree_across_reads_and_import_matching()
     let import_id = service.begin_table_data_import(import_request(actor, BeginTableDataImportRequest {
         profile_name: profile.clone(),
     })).await.unwrap().into_inner().import_id;
+    let contract = crate::common::import_contract(&pool, &profile, "chain_refs").await;
     service.stage_table_data_import(import_request(actor, StageTableDataImportRequest {
         import_id: import_id.clone(), table_name: "chain_refs".into(),
-        expected_import_revision: import_contract_revision(&pool, &profile, "chain_refs").await,
+        table_id: contract.table_id.get(), expected_import_revision: contract.revision.get(),
         rows: vec![TableDataImportRow {
             data: value_writes([("chain".into(), text(&label))]),
             link_matches: vec![ImportLinkMatch { link_column: "chain".into(), by: Some(By::DisplayValue(Default::default())) }],
@@ -1669,9 +1665,10 @@ async fn money_and_temporal_labels_match_the_same_canonical_values_as_reads() {
         let import_id = service.begin_table_data_import(import_request(actor, BeginTableDataImportRequest {
             profile_name: context.profile_name.clone(),
         })).await.unwrap().into_inner().import_id;
+        let contract = crate::common::import_contract(&context.pool, &context.profile_name, CHILD_TABLE).await;
         service.stage_table_data_import(import_request(actor, StageTableDataImportRequest {
             import_id: import_id.clone(), table_name: CHILD_TABLE.into(),
-            expected_import_revision: import_contract_revision(&context.pool, &context.profile_name, CHILD_TABLE).await,
+            table_id: contract.table_id.get(), expected_import_revision: contract.revision.get(),
             rows: vec![TableDataImportRow {
                 data: value_writes([("label".into(), text("one column")), (LINK_ALIAS.into(), text(value))]),
                 link_matches: vec![ImportLinkMatch { link_column: LINK_ALIAS.into(), by: Some(By::TargetColumn(column.into())) }],

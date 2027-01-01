@@ -1047,6 +1047,19 @@ pub fn link_cell(id: i64) -> ::common::proto::kompress::common::CellValue {
     }
 }
 
+/// What a client reads from the import descriptor before it prepares rows.
+pub async fn import_contract(
+    pool: &DatabaseContext, profile: &str, table: &str,
+) -> ::common::domain::ImportContractRef {
+    let (table_id, revision): (i64, i64) = sqlx::query_as(
+        "SELECT t.id, t.import_revision FROM table_definitions t JOIN schemas s ON s.id = t.schema_id
+         WHERE s.name = $1 AND t.table_name = $2",
+    ).bind(profile).bind(table).fetch_one(pool).await.expect("import contract must exist");
+    ::common::domain::ImportContractRef {
+        table_id: table_id.try_into().unwrap(), revision: revision.try_into().unwrap(),
+    }
+}
+
 /// The deletion of a table exactly as its plan shows it now.
 pub async fn reviewed_deletion(
     pool: &DatabaseContext, profile: &str, table: &str,

@@ -520,8 +520,11 @@ async fn erp_saves_do_not_read_inventory_storage(pool: PgPool) {
         .unwrap()
         .success
     );
-    let revision: i64 = sqlx::query_scalar("SELECT import_revision FROM active_table_definitions WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND table_name = 'items'")
+    let (table_id, revision): (i64, i64) = sqlx::query_as("SELECT id, import_revision FROM active_table_definitions WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND table_name = 'items'")
         .bind(actor.profile_name).fetch_one(&pool).await.unwrap();
+    let contract = common::domain::ImportContractRef {
+        table_id: table_id.try_into().unwrap(), revision: revision.try_into().unwrap(),
+    };
     let import = crate::tables_data::import::begin(&pool, actor.actor_id, actor.profile_name)
         .await
         .unwrap();
@@ -530,7 +533,7 @@ async fn erp_saves_do_not_read_inventory_storage(pool: PgPool) {
         import,
         actor.actor_id,
         "items",
-        revision,
+        contract,
         vec![data::TableDataImportRow {
             data: common::cell_input::value_writes([("Label".into(), text("Imported without inventory"))]),
             ..Default::default()

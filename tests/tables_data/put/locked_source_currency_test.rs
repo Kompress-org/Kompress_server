@@ -606,11 +606,12 @@ async fn an_atomic_import_reads_currency_from_its_earlier_source_insert() {
             ("price", Kind::Money(Money { amount: "10.50".into(), currency: "CZK".into() })),
         ])),
     ] {
-        let revision = definitions.iter().find(|entry| entry.0 == table).unwrap().2;
+        let (_, table_id, revision) = definitions.iter().find(|entry| entry.0 == table).unwrap();
         service.stage_table_data_import(request(actor, StageTableDataImportRequest {
             import_id: import_id.clone(),
             table_name: table.to_string(),
-            expected_import_revision: revision,
+            table_id: *table_id,
+            expected_import_revision: *revision,
             rows: vec![TableDataImportRow {
                 data,
                 reference_match: ImportReferenceMatch::Key as i32,

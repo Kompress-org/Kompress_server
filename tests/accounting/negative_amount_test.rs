@@ -73,24 +73,6 @@ fn import_request<T>(actor_id: Uuid, message: T) -> Request<T> {
     request
 }
 
-async fn import_contract_revision(
-    pool: &DatabaseContext,
-    profile_name: &str,
-    table_name: &str,
-) -> i64 {
-    sqlx::query_scalar(
-        r#"SELECT definition.import_revision
-           FROM table_definitions definition
-           JOIN schemas profile ON profile.id = definition.schema_id
-           WHERE profile.name = $1 AND definition.table_name = $2"#,
-    )
-    .bind(profile_name)
-    .bind(table_name)
-    .fetch_one(pool)
-    .await
-    .expect("import contract revision must exist")
-}
-
 /// The account catalogue is a dynamic table, so defining one provisions the
 /// profile's books and the accounts themselves are rows in it.
 async fn setup_accounting_db(accounts: &[&str]) -> (DatabaseContext, String) {
@@ -312,8 +294,8 @@ async fn imported_deleted_duplicates_restore_safely_and_keep_navigation_exact() 
         r#""{}"."chart_of_accounts""#,
         profile_name.replace('"', "\"\"")
     );
-    let expected_import_revision =
-        import_contract_revision(&pool, &profile_name, "chart_of_accounts").await;
+    let contract =
+        crate::common::import_contract(&pool, &profile_name, "chart_of_accounts").await;
     let import_id = service
         .begin_table_data_import(import_request(
             actor_id,
@@ -332,7 +314,8 @@ async fn imported_deleted_duplicates_restore_safely_and_keep_navigation_exact() 
                 import_id: import_id.clone(),
                 table_name: "chart_of_accounts".into(),
                 rows: vec![deleted_account(), deleted_account()],
-                expected_import_revision,
+                table_id: contract.table_id.get(),
+                expected_import_revision: contract.revision.get(),
             },
         ))
         .await
@@ -932,8 +915,8 @@ async fn a_failed_import_rolls_back_source_rows_journals_and_ledger_lines() {
         db_pool: pool.clone(),
         indexer_tx: indexer_tx.clone(),
     };
-    let expected_import_revision =
-        import_contract_revision(&pool, &profile_name, "atomic_journal_rows").await;
+    let contract =
+        crate::common::import_contract(&pool, &profile_name, "atomic_journal_rows").await;
     let import_id = service
         .begin_table_data_import(import_request(
             actor_id,
@@ -952,7 +935,8 @@ async fn a_failed_import_rolls_back_source_rows_journals_and_ledger_lines() {
                 import_id: import_id.clone(),
                 table_name: "atomic_journal_rows".to_string(),
                 rows: vec![row("ATOMIC01", "10.00", "0"), row("ATOMIC02", "0", "0")],
-                expected_import_revision,
+                table_id: contract.table_id.get(),
+                expected_import_revision: contract.revision.get(),
             },
         ))
         .await
@@ -1084,7 +1068,7 @@ async fn account_import_modes_validate_ids_and_preserve_numeric_paths() {
         service: &TablesDataService,
         actor: Uuid,
         profile: &str,
-        revision: i64,
+        contract: common::domain::ImportContractRef,
         row: TableDataImportRow,
     ) -> Result<(), tonic::Status> {
         let id = service
@@ -1105,7 +1089,8 @@ async fn account_import_modes_validate_ids_and_preserve_numeric_paths() {
                         import_id: id.clone(),
                         table_name: "account_imports".into(),
                         rows: vec![row],
-                        expected_import_revision: revision,
+                        table_id: contract.table_id.get(),
+                        expected_import_revision: contract.revision.get(),
                     },
                 ))
                 .await?;
@@ -1257,7 +1242,7 @@ async fn account_import_modes_validate_ids_and_preserve_numeric_paths() {
             &service,
             actor,
             &profile,
-            descriptor.import_revision,
+            common::domain::ImportContractRef::try_from(&descriptor).unwrap(),
             row(&format!("MODE{index}"), value, mode),
         )
         .await
@@ -1285,7 +1270,7 @@ async fn account_import_modes_validate_ids_and_preserve_numeric_paths() {
             &service,
             actor,
             &profile,
-            descriptor.import_revision,
+            common::domain::ImportContractRef::try_from(&descriptor).unwrap(),
             row("REJECTED", &id.to_string(), ImportReferenceMatch::Id),
         )
         .await
@@ -1299,7 +1284,7 @@ async fn account_import_modes_validate_ids_and_preserve_numeric_paths() {
             &service,
             actor,
             &profile,
-            descriptor.import_revision,
+            common::domain::ImportContractRef::try_from(&descriptor).unwrap(),
             invalid
         )
         .await

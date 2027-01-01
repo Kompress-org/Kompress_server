@@ -117,9 +117,10 @@ async fn commit_attempt(
         .await
         .map_err(|error| crate::error::internal(format!("Failed to lock import table definition: {error}")))?
         .ok_or_else(|| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-e1c8b2142798", &[("v0", format!("{}", table_name))]))?;
-        if resolved.table_definition_id != expected_table_id
-            || current_revision != expected_revision
-        {
+        if resolved.table_definition_id != expected_table_id {
+            return Err(super::staging::table_replaced(&table_name));
+        }
+        if current_revision != expected_revision {
             return Err(super::staging::revision_changed(
                 &table_name,
                 expected_revision,

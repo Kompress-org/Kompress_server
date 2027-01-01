@@ -496,12 +496,14 @@ impl TablesData for TablesDataService {
         )
         .await?;
         let request = request.into_inner();
+        let contract = common::domain::ImportContractRef::try_from(&request)
+            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-ea12b4dd2f14"))?;
         let (staged_rows, total_staged_rows) = crate::tables_data::import::stage(
             &self.db_pool,
             import_id,
             actor_id,
             &request.table_name,
-            request.expected_import_revision,
+            contract,
             request.rows,
         )
         .await?;
