@@ -948,24 +948,20 @@ impl TablesData for TablesDataService {
             .await.map(Response::new)
     }
 
-    async fn get_version_actions(
+    async fn get_record_version_policy(
         &self,
-        request: Request<GetTableDataRequest>,
-    ) -> Result<Response<wire::VersionActions>, Status> {
+        request: Request<wire::GetRecordVersionPolicyRequest>,
+    ) -> Result<Response<wire::RecordVersionPolicy>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::SCRIPT).await?;
-        let input = request.into_inner();
-        record_versions::configure(&self.db_pool, wire::VersionActions {
-            profile_name: input.profile_name, table_name: input.table_name, ..Default::default()
-        }, false).await.map(Response::new)
+        record_versions::policy(&self.db_pool, request.into_inner()).await.map(Response::new)
     }
 
-    async fn set_version_actions(
+    async fn set_record_version_policy(
         &self,
-        request: Request<wire::VersionActions>,
-    ) -> Result<Response<wire::VersionActions>, Status> {
+        request: Request<wire::SetRecordVersionPolicyRequest>,
+    ) -> Result<Response<wire::RecordVersionPolicy>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::SCRIPT).await?;
-        record_versions::configure(&self.db_pool, request.into_inner(), true)
-            .await.map(Response::new)
+        record_versions::set_policy(&self.db_pool, request.into_inner()).await.map(Response::new)
     }
 
     async fn preview_copied_fields(

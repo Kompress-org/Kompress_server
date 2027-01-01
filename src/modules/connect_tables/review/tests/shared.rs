@@ -163,9 +163,9 @@ async fn generated_lines_join_contributing_orders_only_on_a_generated_invoice(po
     order("B", "append").await;
     let db = f.api.db.pool();
     for name in ["orders", "invoices"] {
-        record_versions::configure(db, rows::VersionActions {
+        record_versions::set_policy(db, rows::SetRecordVersionPolicyRequest {
             profile_name: YEAR.into(), table_name: name.into(), manual: true, ..Default::default()
-        }, true).await.unwrap();
+        }).await.unwrap();
     }
     for (name, id) in [("orders", first), ("orders", second), ("invoices", header), ("orders", separate)] {
         let table_id = table(&f, name).await.0;

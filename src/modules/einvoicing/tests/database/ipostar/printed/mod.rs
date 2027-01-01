@@ -1468,10 +1468,10 @@ async fn pending_and_uncertain_deliveries_cannot_be_issued_manually(pool: sqlx::
 }
 
 async fn version_rule(case: &Case, year: &str, table: &str, script: &str) {
-    use common::proto::kompress::tables_data::VersionActions;
-    crate::tables_data::operations::record_versions::configure(&case.db, VersionActions {
+    use common::proto::kompress::tables_data::SetRecordVersionPolicyRequest;
+    crate::tables_data::operations::record_versions::set_policy(&case.db, SetRecordVersionPolicyRequest {
         profile_name: year.into(), table_name: table.into(), script: script.into(), ..Default::default()
-    }, true).await.unwrap();
+    }).await.unwrap();
 }
 
 async fn saved_order(case: &Case, order: Order, state: &str) {

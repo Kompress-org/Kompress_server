@@ -1271,15 +1271,14 @@ async fn an_invoice_made_from_an_order_includes_both_trees_but_not_another_firm_
     if rbac::init_rbac(db.pool()).await.is_err() {
         rbac::reload(db.pool()).await.unwrap();
     }
-    record_versions::configure(
+    record_versions::set_policy(
         db.pool(),
-        wire::VersionActions {
+        wire::SetRecordVersionPolicyRequest {
             profile_name: PROFILE.into(),
             table_name: "orders".into(),
             manual: true,
             ..Default::default()
         },
-        true,
     )
     .await
     .unwrap();

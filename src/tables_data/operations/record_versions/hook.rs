@@ -314,36 +314,47 @@ fn fired(script: &str, bindings: &Bindings, changes: &Changes) -> Result<BTreeSe
     Ok(names)
 }
 
-pub(crate) async fn configure(
+/// When the records of a table get a named version in this profile. A table
+/// without a policy has revision zero.
+pub(crate) async fn policy(
     db: &PgPool,
-    mut input: wire::VersionActions,
-    write: bool,
-) -> Result<wire::VersionActions, Status> {
+    input: wire::GetRecordVersionPolicyRequest,
+) -> Result<wire::RecordVersionPolicy, Status> {
+    let mut tx = db.begin().await.map_err(database)?;
+    let scope = require_data_scope(&mut *tx, &input.profile_name).await?;
+    let target = resolve_visible_table(&mut *tx, &input.profile_name, &input.table_name).await?;
+    let (revision, script, manual, buttons): (i64, String, bool, Vec<String>) = sqlx::query_as(
+        "SELECT revision, script, manual, buttons FROM record_version_hooks WHERE table_id = $1 AND schema_id = $2",
+    ).bind(target.table_definition_id).bind(scope).fetch_optional(&mut *tx).await.map_err(database)?.unwrap_or_default();
+    Ok(wire::RecordVersionPolicy {
+        profile_name: input.profile_name, table_name: input.table_name, script, revision, manual, buttons,
+    })
+}
+
+pub(crate) async fn set_policy(
+    db: &PgPool,
+    mut input: wire::SetRecordVersionPolicyRequest,
+) -> Result<wire::RecordVersionPolicy, Status> {
     let mut tx = db.begin().await.map_err(database)?;
     let scope = require_data_scope(&mut *tx, &input.profile_name).await?;
     let target = resolve_visible_table(&mut *tx, &input.profile_name, &input.table_name).await?;
     let table = target.table_definition_id;
-    if write {
-        sqlx::query("SELECT id FROM active_table_definitions WHERE id = $1 FOR UPDATE")
-            .bind(table)
-            .execute(&mut *tx)
-            .await
-            .map_err(database)?;
-        input.revision = store_hook(&mut tx, scope, table, &mut input).await?;
-        tx.commit().await.map_err(database)?;
-    } else {
-        (input.revision, input.script, input.manual, input.buttons) = sqlx::query_as(
-            "SELECT revision, script, manual, buttons FROM record_version_hooks WHERE table_id = $1 AND schema_id = $2",
-        ).bind(table).bind(scope).fetch_optional(&mut *tx).await.map_err(database)?.unwrap_or_default();
-    }
-    Ok(input)
+    sqlx::query("SELECT id FROM active_table_definitions WHERE id = $1 FOR UPDATE")
+        .bind(table)
+        .execute(&mut *tx)
+        .await
+        .map_err(database)?;
+    let revision = store_hook(&mut tx, scope, table, &mut input).await?;
+    tx.commit().await.map_err(database)?;
+    let wire::SetRecordVersionPolicyRequest { profile_name, table_name, script, manual, buttons, .. } = input;
+    Ok(wire::RecordVersionPolicy { profile_name, table_name, script, revision, manual, buttons })
 }
 
 pub(crate) async fn store_hook(
     tx: &mut Transaction<'_, Postgres>,
     scope: i64,
     table: i64,
-    input: &mut wire::VersionActions,
+    input: &mut wire::SetRecordVersionPolicyRequest,
 ) -> Result<i64, Status> {
     if input.buttons.len() > 32 {
         return Err(invalid());
@@ -369,7 +380,7 @@ pub(crate) async fn store_hook(
              script = EXCLUDED.script, bindings = EXCLUDED.bindings, manual = EXCLUDED.manual, buttons = EXCLUDED.buttons
          WHERE record_version_hooks.revision = $7 RETURNING revision",
     ).bind(table).bind(&input.script).bind(Json(bindings)).bind(scope).bind(input.manual)
-        .bind(&input.buttons).bind(input.revision).fetch_optional(&mut **tx).await.map_err(database)?
+        .bind(&input.buttons).bind(input.expected_revision).fetch_optional(&mut **tx).await.map_err(database)?
         .ok_or_else(stale)
 }
 

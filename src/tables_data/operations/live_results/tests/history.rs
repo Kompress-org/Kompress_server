@@ -12,10 +12,10 @@ impl Fixture {
     }
 
     async fn save(&self, actor: Uuid, table: &str, id: i64) -> i64 {
-        use common::proto::kompress::tables_data::{CreateRecordVersionRequest, VersionActions};
-        record_versions::configure(&self.pool, VersionActions {
+        use common::proto::kompress::tables_data::{CreateRecordVersionRequest, SetRecordVersionPolicyRequest};
+        record_versions::set_policy(&self.pool, SetRecordVersionPolicyRequest {
             profile_name: PROFILE.into(), table_name: table.into(), manual: true, ..Default::default()
-        }, true).await.unwrap();
+        }).await.unwrap();
         record_versions::manual(&self.pool, actor, "accountant", CreateRecordVersionRequest {
             profile_name: PROFILE.into(), table_name: table.into(), id,
             name: "Reviewed".into(), operation_id: Uuid::new_v4().to_string(),
@@ -304,11 +304,11 @@ async fn copied_total_stays_on_its_edge_until_review(pool: sqlx::PgPool) {
     );
     let actor = editor(&f).await;
     let saved = f.save(actor, "receipt", id).await;
-    record_versions::configure(&f.pool, common::proto::kompress::tables_data::VersionActions {
-        profile_name: PROFILE.into(), table_name: "receipt".into(), revision: 1, manual: true,
+    record_versions::set_policy(&f.pool, common::proto::kompress::tables_data::SetRecordVersionPolicyRequest {
+        profile_name: PROFILE.into(), table_name: "receipt".into(), expected_revision: 1, manual: true,
         script: r#"(when (changed? "due") (create-version "Due changed"))"#.into(),
         ..Default::default()
-    }, true).await.unwrap();
+    }).await.unwrap();
     review(&f, actor, id, order).await;
     assert_eq!(f.history("receipt", id).await, 1);
     assert_eq!(f.read("receipt", id, "copied").await, "24");
@@ -460,10 +460,10 @@ async fn named_versions_retry_once_and_reopen_without_live_reads(pool: sqlx::PgP
         operation_id: Uuid::new_v4().to_string(), name: "Offer".into(),
     };
     assert!(record_versions::manual(&f.pool, actor, "accountant", request.clone()).await.is_err());
-    record_versions::configure(&f.pool, common::proto::kompress::tables_data::VersionActions {
+    record_versions::set_policy(&f.pool, common::proto::kompress::tables_data::SetRecordVersionPolicyRequest {
         profile_name: PROFILE.into(), table_name: "orders".into(),
         manual: true, ..Default::default()
-    }, true).await.unwrap();
+    }).await.unwrap();
     request.version_review_token = get_table_data(&f.pool, GetTableDataRequest {
         profile_name: PROFILE.into(), table_name: "orders".into(), id: order,
     }).await.unwrap().version_review_token;
@@ -506,7 +506,7 @@ async fn named_versions_retry_once_and_reopen_without_live_reads(pool: sqlx::PgP
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn version_events_capture_only_settled_transitions_and_rollback_with_the_write(pool: sqlx::PgPool) {
-    use common::proto::kompress::tables_data::VersionActions;
+    use common::proto::kompress::tables_data::{GetRecordVersionPolicyRequest, SetRecordVersionPolicyRequest};
     let f = Fixture::new(pool).await;
     f.define("requests", vec![column("status", "text"), column("note", "text")]).await;
     let id = f.insert("requests", vec![("status", text("draft"))]).await;
@@ -515,13 +515,18 @@ async fn version_events_capture_only_settled_transitions_and_rollback_with_the_w
     let read = GetTableDataRequest { profile_name: PROFILE.into(), table_name: "requests".into(), id };
     let initial = record_versions::list(&f.pool, "accountant", table, read.clone()).await.unwrap();
     assert!(!initial.manual && initial.buttons.is_empty() && initial.versions.is_empty());
-    let hook = VersionActions {
-        profile_name: PROFILE.into(), table_name: "requests".into(), revision: 0,
+    let hook = SetRecordVersionPolicyRequest {
+        profile_name: PROFILE.into(), table_name: "requests".into(), expected_revision: 0,
         buttons: vec!["Quotation".into()], manual: false,
         script: r#"(when (changed-to? "status" "ok") (create-version "Approved"))"#.into(),
     };
-    let mut configured = record_versions::configure(&f.pool, hook.clone(), true).await.unwrap();
-    assert!(record_versions::configure(&f.pool, hook, true).await.is_err());
+    let configured = record_versions::set_policy(&f.pool, hook.clone()).await.unwrap();
+    assert_eq!(configured.revision, 1);
+    assert_eq!(record_versions::policy(&f.pool, GetRecordVersionPolicyRequest {
+        profile_name: PROFILE.into(), table_name: "requests".into(),
+    }).await.unwrap(), configured);
+    // Zero sets a policy only where there is none yet.
+    assert!(record_versions::set_policy(&f.pool, hook).await.is_err());
     let db = f.pool.pool();
     let source = table_source::load(db, table).await.unwrap();
     let column: String = sqlx::query_scalar(
@@ -555,9 +560,10 @@ async fn version_events_capture_only_settled_transitions_and_rollback_with_the_w
     assert_eq!(f.revision("requests", id).await, revision);
     assert_eq!(f.read("requests", id, "status").await, "draft");
     assert_eq!(f.history("requests", id).await, 1);
-    configured.script.clear();
-    configured.buttons.clear();
-    record_versions::configure(db, configured, true).await.unwrap();
+    record_versions::set_policy(db, SetRecordVersionPolicyRequest {
+        profile_name: PROFILE.into(), table_name: "requests".into(), expected_revision: configured.revision,
+        ..Default::default()
+    }).await.unwrap();
     f.update("requests", id, vec![("status", text("ok"))]).await;
     let list = record_versions::list(db, "accountant", table, read).await.unwrap();
     assert!(list.buttons.is_empty());
@@ -568,16 +574,16 @@ async fn version_events_capture_only_settled_transitions_and_rollback_with_the_w
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn version_event_on_a_steel_total_keeps_the_final_line_and_formula(pool: sqlx::PgPool) {
-    use common::proto::kompress::tables_data::VersionActions;
+    use common::proto::kompress::tables_data::SetRecordVersionPolicyRequest;
     let f = Fixture::new(pool).await;
     let [product, order, line] = f.order(true).await;
     editor(&f).await;
     let table = f.ids("orders").await.1;
-    record_versions::configure(&f.pool, VersionActions {
-        profile_name: PROFILE.into(), table_name: "orders".into(), revision: 0,
+    record_versions::set_policy(&f.pool, SetRecordVersionPolicyRequest {
+        profile_name: PROFILE.into(), table_name: "orders".into(), expected_revision: 0,
         buttons: Vec::new(), manual: false,
         script: r#"(when (changed-to? "total" 24) (create-version "Quoted price"))"#.into(),
-    }, true).await.unwrap();
+    }).await.unwrap();
 
     // A product edit changes the line, which in turn recalculates the order.
     f.update("product", product, vec![("price", int(12))]).await;
@@ -601,14 +607,14 @@ async fn version_event_on_a_steel_total_keeps_the_final_line_and_formula(pool: s
 
 #[sqlx::test(migrations = false)]
 async fn version_events_read_typed_booleans_and_money_and_reject_virtual_inputs(pool: sqlx::PgPool) {
-    use common::proto::kompress::tables_data::VersionActions;
+    use common::proto::kompress::tables_data::SetRecordVersionPolicyRequest;
     let f = Fixture::new(pool).await;
     f.define("product", vec![money("price")]).await;
     f.define("quote", vec![
         column("product", "link(product)"), linked_value("live", "product", "price"),
         money("amount"), column("approved", "boolean"),
     ]).await;
-    let hook = |source: &str| VersionActions {
+    let hook = |source: &str| SetRecordVersionPolicyRequest {
         profile_name: PROFILE.into(), table_name: "quote".into(), script: source.into(),
         ..Default::default()
     };
@@ -619,7 +625,7 @@ async fn version_events_read_typed_booleans_and_money_and_reject_virtual_inputs(
         r#"(when (changed-to? "amount" (money-new "USD" 15)) (create-version "Wrong currency"))"#,
         r#"(when (decimal-gt (steel_get_column "amount") 15) (create-version "Wrong unit"))"#,
     ] {
-        let error = record_versions::configure(&f.pool, hook(invalid), true).await.unwrap_err();
+        let error = record_versions::set_policy(&f.pool, hook(invalid)).await.unwrap_err();
         assert_eq!(error.code(), Code::InvalidArgument, "{invalid}");
     }
     let script = r#"
@@ -633,7 +639,7 @@ async fn version_events_read_typed_booleans_and_money_and_reject_virtual_inputs(
     let quote = f.insert("quote", vec![
         ("product", link(product)), ("amount", eur("10.00")), ("approved", cell(Kind::Boolean(false))),
     ]).await;
-    record_versions::configure(&f.pool, hook(script), true).await.unwrap();
+    record_versions::set_policy(&f.pool, hook(script)).await.unwrap();
     f.update("quote", quote, vec![("amount", eur("15.00"))]).await;
     assert_eq!(f.history("quote", quote).await, 0);
     f.update("quote", quote, vec![("approved", cell(Kind::Boolean(true)))]).await;
@@ -650,7 +656,7 @@ async fn version_events_read_typed_booleans_and_money_and_reject_virtual_inputs(
 
 #[sqlx::test(migrations = false)]
 async fn global_version_events_only_use_the_initiating_workspace(pool: sqlx::PgPool) {
-    use common::proto::kompress::tables_data::VersionActions;
+    use common::proto::kompress::tables_data::SetRecordVersionPolicyRequest;
     let f = Fixture::new(pool).await;
     for profile in [PROFILE, "another_year", "global"] {
         post_table_definition(&f.pool, PostTableDefinitionRequest {
@@ -660,11 +666,11 @@ async fn global_version_events_only_use_the_initiating_workspace(pool: sqlx::PgP
         }).await.unwrap();
     }
     for profile in [PROFILE, "another_year"] {
-        record_versions::configure(&f.pool, VersionActions {
+        record_versions::set_policy(&f.pool, SetRecordVersionPolicyRequest {
             profile_name: profile.into(), table_name: "shared_orders".into(),
             script: format!(r#"(when (changed-to? "status" "ok") (create-version "{profile}"))"#),
             ..Default::default()
-        }, true).await.unwrap();
+        }).await.unwrap();
     }
     let id = f.insert("shared_orders", vec![("status", text("ok"))]).await;
     let records = sqlx::query_as::<_, (String, String)>(
@@ -675,15 +681,15 @@ async fn global_version_events_only_use_the_initiating_workspace(pool: sqlx::PgP
 
 #[sqlx::test(migrations = false)]
 async fn imports_and_formula_recalculation_do_not_fire_version_events(pool: sqlx::PgPool) {
-    use common::proto::kompress::tables_data::VersionActions;
+    use common::proto::kompress::tables_data::SetRecordVersionPolicyRequest;
     let f = Fixture::new(pool).await;
     f.define("quote", vec![column("base", "int"), column("amount", "int")]).await;
-    record_versions::configure(&f.pool, VersionActions {
+    record_versions::set_policy(&f.pool, SetRecordVersionPolicyRequest {
         profile_name: PROFILE.into(), table_name: "quote".into(),
         script: r#"(when (changed? "base") (create-version "Imported"))
                    (when (changed? "amount") (create-version "Recalculated"))"#.into(),
         ..Default::default()
-    }, true).await.unwrap();
+    }).await.unwrap();
     f.import(vec![("quote", vec![import_row([("base", int(10))])])]).await.unwrap();
     f.formula("quote", "amount", r#"(decimal-mul (steel_get_column "base") 2)"#).await;
     assert_eq!(f.read("quote", 1, "amount").await, "20");
@@ -693,7 +699,7 @@ async fn imports_and_formula_recalculation_do_not_fire_version_events(pool: sqlx
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn stale_nested_lookup_is_rejected_and_retries_do_not_replace_the_event_baseline(pool: sqlx::PgPool) {
-    use common::proto::kompress::tables_data::{CreateRecordVersionRequest, VersionActions};
+    use common::proto::kompress::tables_data::{CreateRecordVersionRequest, SetRecordVersionPolicyRequest};
     let f = Fixture::new(pool).await;
     f.define("products", vec![money("price")]).await;
     f.define("offers", vec![column("product", "link(products)")]).await;
@@ -708,11 +714,11 @@ async fn stale_nested_lookup_is_rejected_and_retries_do_not_replace_the_event_ba
     let unrelated = f.insert("orders", vec![("live", link(offer))]).await;
     let actor = editor(&f).await;
     let table = f.ids("orders").await.1;
-    record_versions::configure(&f.pool, VersionActions {
+    record_versions::set_policy(&f.pool, SetRecordVersionPolicyRequest {
         profile_name: PROFILE.into(), table_name: "orders".into(), manual: true,
         script: r#"(when (changed-to? "status" "k") (create-version "Order confirmed"))"#.into(),
         ..Default::default()
-    }, true).await.unwrap();
+    }).await.unwrap();
     let read = |id| get_table_data(&f.pool, GetTableDataRequest {
         profile_name: PROFILE.into(), table_name: "orders".into(), id,
     });
@@ -778,7 +784,7 @@ async fn stale_nested_lookup_is_rejected_and_retries_do_not_replace_the_event_ba
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn shared_customer_history_reuses_content_and_opens_from_each_order(pool: sqlx::PgPool) {
-    use common::proto::kompress::tables_data::{CreateRecordVersionRequest, VersionActions};
+    use common::proto::kompress::tables_data::{CreateRecordVersionRequest, SetRecordVersionPolicyRequest};
     let f = Fixture::new(pool).await;
     f.define("customers", vec![column("name", "text")]).await;
     f.define("orders", vec![column("buyer", "link(customers)"), copied("recipient", "link(customers)")]).await;
@@ -788,9 +794,9 @@ async fn shared_customer_history_reuses_content_and_opens_from_each_order(pool: 
     let second = insert().await;
     let actor = editor(&f).await;
     let table = f.ids("customers").await.1;
-    record_versions::configure(&f.pool, VersionActions {
+    record_versions::set_policy(&f.pool, SetRecordVersionPolicyRequest {
         profile_name: PROFILE.into(), table_name: "orders".into(), manual: true, ..Default::default()
-    }, true).await.unwrap();
+    }).await.unwrap();
     let save = async |id| {
         let reviewed = get_table_data(&f.pool, GetTableDataRequest {
             profile_name: PROFILE.into(), table_name: "orders".into(), id,

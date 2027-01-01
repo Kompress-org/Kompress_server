@@ -2,7 +2,7 @@
 pub(crate) mod capture;
 pub(crate) mod hook;
 
-pub(crate) use hook::{configure, finish, store_hook};
+pub(crate) use hook::{finish, policy, set_policy, store_hook};
 
 use crate::auth::rbac;
 use crate::catalog::shared::{

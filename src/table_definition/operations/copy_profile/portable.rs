@@ -3080,7 +3080,7 @@ async fn apply_blueprint(
             }
             continue;
         }
-        let mut input = common::proto::kompress::tables_data::VersionActions {
+        let mut input = common::proto::kompress::tables_data::SetRecordVersionPolicyRequest {
             manual: rule.manual, buttons: rule.buttons.clone(), script: rule.script.clone(),
             ..Default::default()
         };

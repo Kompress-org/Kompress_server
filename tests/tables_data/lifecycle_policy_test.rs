@@ -4,8 +4,8 @@ use common::proto::kompress::table_definition::{
     LinkMode, PostTableDefinitionRequest,
 };
 use common::proto::kompress::tables_data::{
-    CreateRecordVersionRequest, DeleteTableDataRequest, GetTableDataRequest, GetRecordVersionRequest,
-    RecordVersionGraph, VersionMember, tables_data_server::TablesData,
+    CreateRecordVersionRequest, DeleteTableDataRequest, GetTableDataRequest, GetRecordVersionPolicyRequest,
+    GetRecordVersionRequest, RecordVersionGraph, SetRecordVersionPolicyRequest, VersionMember, tables_data_server::TablesData,
     PostTableDataRequest, PutTableDataRequest, ResolvedTableLinkStatus,
 };
 use server::catalog::shared::table_resolution::{ResolvedTable, resolve_visible_table};
@@ -143,12 +143,14 @@ pub(super) async fn save_named(
 ) -> Result<i64, Status> {
     let actor = crate::common::data_writer(pool, profile).await;
     let service = TablesDataService { db_pool: pool.clone(), indexer_tx: mpsc::channel(1).0 };
-    let mut hook = service.get_version_actions(superadmin_request(GetTableDataRequest {
-        profile_name: profile.into(), table_name: table.into(), id,
+    let policy = service.get_record_version_policy(superadmin_request(GetRecordVersionPolicyRequest {
+        profile_name: profile.into(), table_name: table.into(),
     })).await?.into_inner();
-    if !hook.manual {
-        hook.manual = true;
-        service.set_version_actions(superadmin_request(hook)).await?;
+    if !policy.manual {
+        service.set_record_version_policy(superadmin_request(SetRecordVersionPolicyRequest {
+            profile_name: policy.profile_name, table_name: policy.table_name, script: policy.script,
+            expected_revision: policy.revision, manual: true, buttons: policy.buttons,
+        })).await?;
     }
     let request = super::row_lifecycle_grpc_test::authenticated(actor, CreateRecordVersionRequest {
         profile_name: profile.into(), table_name: table.into(), id, expected_revision,

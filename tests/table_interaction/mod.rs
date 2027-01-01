@@ -236,7 +236,9 @@ async fn get_set_interactions_enforce_rbac_versioning_and_validation() {
 #[tokio::test]
 #[parallel(db)]
 async fn profile_copy_and_blueprint_rebind_version_actions_without_copying_history() {
-    use common::proto::kompress::tables_data::{GetTableDataRequest, VersionActions, tables_data_server::TablesData};
+    use common::proto::kompress::tables_data::{
+        GetRecordVersionPolicyRequest, SetRecordVersionPolicyRequest, tables_data_server::TablesData,
+    };
     use server::tables_data::grpc::TablesDataService;
     let pool = setup().await;
     let rows = TablesDataService { db_pool: pool.clone(), indexer_tx: tokio::sync::mpsc::channel(8).0 };
@@ -252,15 +254,16 @@ async fn profile_copy_and_blueprint_rebind_version_actions_without_copying_histo
         ..Default::default()
     }).await.unwrap();
     let shared_rule = r#"(when (changed-to? "Stage" "ok") (create-version "Shared"))"#;
-    rows.set_version_actions(superadmin_request(VersionActions {
+    rows.set_record_version_policy(superadmin_request(SetRecordVersionPolicyRequest {
         profile_name: source.clone(), table_name: shared.clone(), script: shared_rule.into(),
         ..Default::default()
     })).await.unwrap();
     let script = r#"(when (and (changed-to? "Status" "ok") (equal? (steel_get_column "State") "Status")) (create-version "Status"))"#;
-    let original = rows.set_version_actions(superadmin_request(VersionActions {
+    let original = SetRecordVersionPolicyRequest {
         profile_name: source.clone(), table_name: "orders".into(),
-        manual: true, buttons: vec!["Quote".into()], script: script.into(), revision: 0,
-    })).await.unwrap().into_inner();
+        manual: true, buttons: vec!["Quote".into()], script: script.into(), expected_revision: 0,
+    };
+    let saved = rows.set_record_version_policy(superadmin_request(original.clone())).await.unwrap().into_inner();
     let ids = sqlx::query_scalar::<_, i64>(
         "SELECT id FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY ordinal",
     ).bind(table).fetch_all(&pool).await.unwrap();
@@ -272,12 +275,16 @@ async fn profile_copy_and_blueprint_rebind_version_actions_without_copying_histo
         ],
     }).await.unwrap();
     let script = r#"(when (and (changed-to? "State" "ok") (equal? (steel_get_column "Status") "Status")) (create-version "Status"))"#;
-    let renamed = rows.get_version_actions(superadmin_request(GetTableDataRequest {
-        profile_name: source.clone(), table_name: "orders".into(), id: 0,
+    let renamed = rows.get_record_version_policy(superadmin_request(GetRecordVersionPolicyRequest {
+        profile_name: source.clone(), table_name: "orders".into(),
     })).await.unwrap().into_inner();
     assert_eq!(renamed.script, script);
-    assert!(rows.set_version_actions(superadmin_request(original)).await.is_err());
-    rows.set_version_actions(superadmin_request(renamed)).await.unwrap();
+    assert!(rows.set_record_version_policy(superadmin_request(SetRecordVersionPolicyRequest {
+        expected_revision: saved.revision, ..original.clone()
+    })).await.is_err());
+    rows.set_record_version_policy(superadmin_request(SetRecordVersionPolicyRequest {
+        script: renamed.script, expected_revision: renamed.revision, ..original
+    })).await.unwrap();
     sqlx::query(
         "INSERT INTO record_versions (schema_id, table_id, row_id, number, name, actor, actor_name, source_revision, member_tables, root_table_name)
          SELECT schema_id, id, 1, 1, 'Quote', $2, 'admin', 1, ARRAY[id], table_name FROM table_definitions WHERE id = $1",
@@ -308,13 +315,13 @@ async fn profile_copy_and_blueprint_rebind_version_actions_without_copying_histo
     }, superadmin_id(&pool).await).await.unwrap();
 
     for profile in [copied, imported] {
-        let read = GetTableDataRequest { profile_name: profile.clone(), table_name: "orders".into(), id: 1 };
-        let config = rows.get_version_actions(superadmin_request(read)).await.unwrap().into_inner();
+        let read = GetRecordVersionPolicyRequest { profile_name: profile.clone(), table_name: "orders".into() };
+        let config = rows.get_record_version_policy(superadmin_request(read)).await.unwrap().into_inner();
         assert!(config.manual);
         assert_eq!(config.buttons, ["Quote"]);
         assert_eq!(config.script, script);
-        let global = rows.get_version_actions(superadmin_request(GetTableDataRequest {
-            profile_name: profile.clone(), table_name: shared.clone(), id: 0,
+        let global = rows.get_record_version_policy(superadmin_request(GetRecordVersionPolicyRequest {
+            profile_name: profile.clone(), table_name: shared.clone(),
         })).await.unwrap().into_inner();
         assert_eq!(global.script, shared_rule);
         let rebound = sqlx::query_scalar::<_, bool>(

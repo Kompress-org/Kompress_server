@@ -187,7 +187,7 @@ fn text(value: &str) -> common::proto::kompress::common::CellValue {
 }
 
 async fn enable_versions(rows: &TablesDataService, admin: Uuid, profile: &str, table: &str) {
-    rows.set_version_actions(request(admin, data::VersionActions {
+    rows.set_record_version_policy(request(admin, data::SetRecordVersionPolicyRequest {
         profile_name: profile.into(),
         table_name: table.into(),
         manual: true,

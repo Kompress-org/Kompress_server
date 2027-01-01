@@ -1071,9 +1071,9 @@ async fn warehouse_versions_match_from_the_order_and_its_generated_global_invoic
         db_pool: f.api.db.clone(), indexer_tx: f.api.indexer.clone(),
     };
     for (table, id) in [("Zakazka", order), ("einvoices", invoice)] {
-        record_versions::configure(&pool, rows::VersionActions {
+        record_versions::set_policy(&pool, rows::SetRecordVersionPolicyRequest {
             profile_name: YEAR.into(), table_name: table.into(), manual: true, ..Default::default()
-        }, true).await.unwrap();
+        }).await.unwrap();
         let reviewed = get(&f, table, id).await;
         let saved = service.create_record_version(request(f.actor, rows::CreateRecordVersionRequest {
             profile_name: YEAR.into(), table_name: table.into(), id,
@@ -1356,11 +1356,11 @@ async fn attached_text_keeps_its_closing_rule_and_reserves_the_final_state(pool:
     assert!(decisions.column_behaviors["Value"].posting_options.iter()
         .any(|choice| choice.state == "fs" && choice.reserved));
     let service = documents::grpc::DocumentDataServiceImpl { db_pool: f.api.db.clone() };
-    crate::tables_data::operations::record_versions::configure(db, rows::VersionActions {
+    crate::tables_data::operations::record_versions::set_policy(db, rows::SetRecordVersionPolicyRequest {
         profile_name: YEAR.into(), table_name: "orders".into(),
         script: r#"(when (changed-to? "State" "fs") (create-version "Complete"))"#.into(),
         ..Default::default()
-    }, true).await.unwrap();
+    }).await.unwrap();
     let versions = async |id: i64| {
         sqlx::query_scalar::<_, i64>(
             "SELECT count(*) FROM record_versions WHERE name = 'Complete' AND row_id = $1",
