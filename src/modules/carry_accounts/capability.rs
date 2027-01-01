@@ -3,6 +3,7 @@ use crate::capabilities::contracts::{
     TableGroup,
 };
 use crate::catalog::module_tables::exposure::ExposedTable;
+use crate::catalog::module_tables::reservation::{PrivateTable, Reservation};
 use common::proto::kompress::table_definition::ModuleRole;
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
@@ -14,12 +15,8 @@ pub(crate) enum CarryAccountsCapability {
 }
 const REQUESTED_DATA: &[crate::capabilities::contracts::DataExportId] =
     &[crate::modules::accounting::data_exports::PERIOD_BALANCES.id()];
-const TABLES: &[&str] = &[
-    "carry_account_settings",
-    "carry_account_rules",
-    "carry_account_closing_rules",
-    "carry_account_runs",
-    "carry_account_rows",
+const PRIVATE_TABLES: &[PrivateTable] = &[
+    PrivateTable { relation: "carry_account_rows", reservation: Reservation::Reserved },
 ];
 const EDITABLE: &[&str] = &["carry_account_settings", "carry_account_rules", "carry_account_closing_rules"];
 const POLICIES: &[SystemTablePolicy] = &[
@@ -79,8 +76,8 @@ impl Capability for CarryAccountsCapability {
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
         Some(sqlx::migrate!("./migrations/modules/carry_accounts"))
     }
-    fn reserved_tables(&self) -> &'static [&'static str] {
-        TABLES
+    fn private_tables(&self) -> &'static [PrivateTable] {
+        PRIVATE_TABLES
     }
     fn row_write_tables(&self) -> &'static [&'static str] {
         EDITABLE

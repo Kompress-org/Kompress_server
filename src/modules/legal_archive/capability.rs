@@ -56,10 +56,6 @@ impl Capability for LegalArchiveCapability {
         ]
     }
 
-    fn reserved_tables(&self) -> &'static [&'static str] {
-        &[super::TABLE]
-    }
-
     /// Archived records outlive everything else in the profile.
     async fn delete_profile(
         &self,

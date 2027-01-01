@@ -84,9 +84,7 @@ pub(crate) async fn register_global_exposed(
     .await
     .map_err(crate::error::internal)?;
     let spec = exposure.resolve(&mut **tx, profile, &control).await?;
-    if spec.storage.catalog_managed()
-        || (exposure.profile_scoped() && !exposure.registers_in_global_scope())
-    {
+    if spec.storage.catalog_managed() || exposure.listing() != super::exposure::Listing::Global {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-cb1797c9568f",

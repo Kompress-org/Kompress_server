@@ -59,6 +59,39 @@ schema and filters by `schema_id`; `.scope_by_profile("owner_id")` changes that
 ownership column. `in_schema("physical_schema", "relation")` selects a fixed
 schema, and `.named("public_name")` changes the catalog name without changing storage.
 
+### Names
+
+A module declares each table once. `capabilities::runtime::table_catalog` reads
+all declarations and answers every question about a name: who owns it, where the
+table is stored, which catalogs list it and who keeps it for the module. There is
+no separate list of reserved names.
+
+- The catalog name starts with the namespace of the module, which is its id:
+  `pricing_offers`. Accounting in single entry uses `se_` and documents use `doc_`.
+  When the stored table is called differently, add `.named("pricing_offers")`.
+- The names in `table_catalog/legacy_names.rs` are older than this rule. They are
+  saved in table definitions, permissions, links, scripts, blueprints and record
+  history, so they stay. Do not add to that list.
+- A name and a stored table belong to one declaration. Only modules that share
+  their storage repeat it, and then word for word.
+- Both names leave room for the index names made from them, see
+  `shared/object_naming.rs`.
+
+A wrong declaration stops every module operation. The log says what is wrong.
+
+`.reservation(...)` says who keeps a user's table from taking the name.
+`Reserved` is the default and is checked wherever a user names a table.
+`ByModule` leaves it to the module, which refuses the name with its own message
+when a table is created or renamed. `Free` is for names nobody kept before, so a
+user's table can already have them. Storage that no catalog lists is declared in
+`Capability::private_tables()` when its name must be kept.
+
+A table is listed by the profiles that use its module. `.in_global_scope()` lists
+it in the global catalog too when the module is on there, and `.global_only()`
+only there.
+
+### Selections
+
 Use an explicit selection for storage that also contains private payloads:
 
 ```rust
@@ -359,8 +392,10 @@ rules, which are not represented by these module override fields.
 `Capability::global_tables()` declares library metadata registered once at startup
 in the `global` catalog, independently of profile module selection. Use
 `ExposedTable::global("library_table").columns(["name"])` for unscoped storage
-in the control schema. Providers sharing a migration identity share the same
-library declarations and registration owner. These declarations must be read-only;
+in the control schema, and `.global_only()` for storage whose rows belong to the
+global area. `Capability::tables()` cannot contain such a table. Providers sharing
+a migration identity share the same library declarations and registration owner.
+These declarations must be read-only;
 ordinary `data:global/<table>` grants control reads. Profile activation continues
 to register `Capability::tables()` separately.
 

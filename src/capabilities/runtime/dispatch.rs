@@ -1,5 +1,5 @@
 use common::field_type::FieldType;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use tonic::Status;
@@ -581,17 +581,8 @@ impl Module {
     ) -> Result<(), Status> {
         let tables = self.tables();
         let selected = super::selection::for_profile_on(&mut **tx, context.profile_name).await?;
-        let mut names = HashSet::new();
         for table in &tables {
-            if !names.insert(common::alias::canonical_table_name(table.name())) {
-                return Err(crate::i18n::status(
-                    tonic::Code::InvalidArgument,
-                    "server-0484e4b3cd28",
-                ));
-            }
-        }
-        for table in &tables {
-            if context.global && table.profile_scoped() && !table.registers_in_global_scope() {
+            if context.global && !table.registers_in_global_scope() {
                 continue;
             }
             if table
@@ -619,6 +610,16 @@ impl Module {
             .await?;
         }
         Ok(())
+    }
+
+    /// What the name of each table of the module starts with. Two modules already
+    /// had a short prefix of their own for all their tables.
+    pub(crate) fn table_namespace(&self) -> &'static str {
+        match self {
+            Self::SingleEntryAccounting(_) => "se",
+            Self::Documents(_) => "doc",
+            _ => self.migration_id(),
+        }
     }
 
     pub(crate) fn migration_id(&self) -> &'static str {
@@ -1249,27 +1250,27 @@ impl Module {
         }
     }
 
-    pub(crate) fn reserved_tables(&self) -> &'static [&'static str] {
+    pub(crate) fn private_tables(&self) -> &'static [crate::catalog::module_tables::reservation::PrivateTable] {
         match self {
-            Self::Accounting(module) => Capability::reserved_tables(module),
-            Self::ExchangeRates(module) => Capability::reserved_tables(module),
-            Self::Documents(module) => Capability::reserved_tables(module),
-            Self::FinancialReports(module) => Capability::reserved_tables(module),
-            Self::PostingTemplates(module) => Capability::reserved_tables(module),
-            Self::CarryManual(module) => Capability::reserved_tables(module),
-            Self::CarryAccounts(module) => Capability::reserved_tables(module),
-            Self::LegalArchive(module) => Capability::reserved_tables(module),
-            Self::ConnectTables(module) => Capability::reserved_tables(module),
-            Self::Xml(module) => Capability::reserved_tables(module),
-            Self::Einvoicing(module) => Capability::reserved_tables(module),
-            Self::Eshop(module) => Capability::reserved_tables(module),
-            Self::BankReconciliation(module) => Capability::reserved_tables(module),
-            Self::SingleEntryAccounting(module) => Capability::reserved_tables(module),
-            Self::Sales(module) => Capability::reserved_tables(module),
-            Self::Companies(module) => Capability::reserved_tables(module),
-            Self::CompanyDirectory(module) => Capability::reserved_tables(module),
-            Self::InventoryValuation(module) => Capability::reserved_tables(module),
-            Self::Pricing(module) => Capability::reserved_tables(module),
+            Self::Accounting(module) => Capability::private_tables(module),
+            Self::ExchangeRates(module) => Capability::private_tables(module),
+            Self::Documents(module) => Capability::private_tables(module),
+            Self::FinancialReports(module) => Capability::private_tables(module),
+            Self::PostingTemplates(module) => Capability::private_tables(module),
+            Self::CarryManual(module) => Capability::private_tables(module),
+            Self::CarryAccounts(module) => Capability::private_tables(module),
+            Self::LegalArchive(module) => Capability::private_tables(module),
+            Self::ConnectTables(module) => Capability::private_tables(module),
+            Self::Xml(module) => Capability::private_tables(module),
+            Self::Einvoicing(module) => Capability::private_tables(module),
+            Self::Eshop(module) => Capability::private_tables(module),
+            Self::BankReconciliation(module) => Capability::private_tables(module),
+            Self::SingleEntryAccounting(module) => Capability::private_tables(module),
+            Self::Sales(module) => Capability::private_tables(module),
+            Self::Companies(module) => Capability::private_tables(module),
+            Self::CompanyDirectory(module) => Capability::private_tables(module),
+            Self::InventoryValuation(module) => Capability::private_tables(module),
+            Self::Pricing(module) => Capability::private_tables(module),
         }
     }
 

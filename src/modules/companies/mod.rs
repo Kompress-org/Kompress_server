@@ -86,11 +86,4 @@ impl Capability for CompaniesCapability {
                 .display_columns(["name", "registration_number", "country_code", "address"]),
         ]
     }
-
-    fn reserved_tables(&self) -> &'static [&'static str] {
-        match self.0 {
-            RegistryProvider::Gleif => &["registry"],
-            RegistryProvider::Cz | RegistryProvider::Sk => &[],
-        }
-    }
 }

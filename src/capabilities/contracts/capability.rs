@@ -224,7 +224,8 @@ pub(crate) trait Capability {
         Ok(Vec::new())
     }
 
-    fn reserved_tables(&self) -> &'static [&'static str] {
+    /// Storage that is in no catalog, but whose name users must not take.
+    fn private_tables(&self) -> &'static [crate::catalog::module_tables::reservation::PrivateTable] {
         &[]
     }
 

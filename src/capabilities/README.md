@@ -37,6 +37,7 @@ types and default type aliases used by platform callers. Row inputs remain
 | `registry.rs` | Registry membership, selection validation, and named operations |
 | `selection.rs` | Resolve effective enabled modules for profiles, schemas, and tables |
 | `configuration.rs` | Read/write configuration, activate/deactivate modules, copy/delete selection, and schedule reindexing |
+| `table_catalog/` | Every declared table with its owner, catalog name, storage, listing and reservation, and the checks between modules |
 | `definitions.rs` | Coordinate definition hooks, column metadata, and table/column policies |
 | `rows.rs` | Coordinate row input, write preparation, and transactional row hooks |
 | `profiles.rs` | Coordinate bootstrap, profile copy, and profile deletion |

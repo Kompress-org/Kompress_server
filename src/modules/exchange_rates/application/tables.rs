@@ -1,4 +1,5 @@
 use crate::catalog::module_tables::exposure::ExposedTable;
+use crate::catalog::module_tables::reservation::Reservation;
 
 use super::storage::{CONVERSIONS, METADATA};
 
@@ -45,6 +46,7 @@ pub(super) fn declarations() -> Vec<ExposedTable> {
 pub(super) fn global_declarations() -> Vec<ExposedTable> {
     vec![
         ExposedTable::global("official_rates")
+            .reservation(Reservation::Free)
             .columns([
                 "source_id",
                 "rate_date",
@@ -61,6 +63,7 @@ pub(super) fn global_declarations() -> Vec<ExposedTable> {
             .created_at("fetched_at")
             .display_columns(["rate_date", "accounting_currency", "foreign_currency"]),
         ExposedTable::global("rate_imports")
+            .reservation(Reservation::Free)
             .columns([
                 "source_id",
                 "requested_from",
@@ -82,6 +85,7 @@ pub(super) fn global_declarations() -> Vec<ExposedTable> {
 
 pub(super) fn custom_rates() -> ExposedTable {
     ExposedTable::shared(super::CUSTOM_EXCHANGE_RATES_TABLE_NAME)
+        .reservation(Reservation::ByModule)
         .columns([
             "rate_date",
             "accounting_currency",

@@ -14,6 +14,7 @@ mod registry;
 mod rows;
 pub(crate) mod selection;
 mod state;
+pub(crate) mod table_catalog;
 
 use super::contracts::*;
 

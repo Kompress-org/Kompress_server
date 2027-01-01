@@ -43,9 +43,6 @@ impl Capability for CarryManualCapability {
     fn tables(&self) -> Vec<crate::catalog::module_tables::exposure::ExposedTable> {
         tables::declarations()
     }
-    fn reserved_tables(&self) -> &'static [&'static str] {
-        tables::ALL
-    }
     fn row_write_tables(&self) -> &'static [&'static str] {
         &rules::TABLES
     }

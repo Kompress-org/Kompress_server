@@ -2,16 +2,30 @@ use common::field_type::FieldType;
 use sqlx::PgConnection;
 use tonic::Status;
 
+use super::reservation::Reservation;
 use super::table_spec::{
     ColumnDefaults, ColumnSpec, ColumnType, DeletionPolicy, RevisionPolicy, NavigationPolicy,
     RowScope, StorageSpec, TableDefaults, TableSpec,
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum StorageSchema {
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum StorageSchema {
     Profile,
     Control,
     Named(String),
+}
+
+/// Which catalogs list a table. It says nothing about where the table is stored
+/// or whose rows it holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Listing {
+    /// The profiles that use the module.
+    Profiles,
+    /// The same, and the global catalog when the module is on there. The rows
+    /// seen there belong to the global area.
+    ProfilesAndGlobal,
+    /// Only the global catalog. It is registered once, whoever uses the module.
+    Global,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,7 +62,8 @@ pub struct ExposedTable {
     display_columns: Vec<String>,
     hidden_from_forms: Vec<String>,
     row_scope: RowScope,
-    in_global_scope: bool,
+    listing: Listing,
+    reservation: Reservation,
     row_writes: super::table_spec::RowWritePolicy,
     links: Vec<super::table_spec::LinkSpec>,
     projections: Vec<(super::table_spec::ProjectionSpec, ColumnType)>,
@@ -76,7 +91,8 @@ impl ExposedTable {
             display_columns: Vec::new(),
             hidden_from_forms: Vec::new(),
             row_scope: RowScope::All,
-            in_global_scope: false,
+            listing: Listing::Profiles,
+            reservation: Reservation::Reserved,
             row_writes: super::table_spec::RowWritePolicy::Module,
             links: Vec::new(),
             projections: Vec::new(),
@@ -113,7 +129,7 @@ impl ExposedTable {
     pub fn global(name: impl Into<String>) -> Self {
         let mut table = Self::profile(name);
         table.schema = StorageSchema::Control;
-        table
+        table.global_only()
     }
 
     pub fn in_schema(schema: impl Into<String>, relation: impl Into<String>) -> Self {
@@ -122,19 +138,39 @@ impl ExposedTable {
         table
     }
 
-    pub(crate) fn profile_scoped(&self) -> bool {
-        matches!(&self.row_scope, RowScope::Profile { .. })
-    }
-
     /// Also registers this profile-scoped table when the module is enabled
     /// for the global scope, whose rows then belong to the global schema.
     pub fn in_global_scope(mut self) -> Self {
-        self.in_global_scope = true;
+        self.listing = Listing::ProfilesAndGlobal;
         self
     }
 
+    /// Registers the table once in the global catalog and with no profile.
+    pub fn global_only(mut self) -> Self {
+        self.listing = Listing::Global;
+        self
+    }
+
+    pub(crate) fn listing(&self) -> Listing {
+        self.listing
+    }
+
     pub(crate) fn registers_in_global_scope(&self) -> bool {
-        self.in_global_scope
+        self.listing == Listing::ProfilesAndGlobal
+    }
+
+    /// Who keeps the name, when it is not the server.
+    pub(crate) fn reservation(mut self, reservation: Reservation) -> Self {
+        self.reservation = reservation;
+        self
+    }
+
+    pub(crate) fn declared_reservation(&self) -> Reservation {
+        self.reservation
+    }
+
+    pub(crate) fn stored_as(&self) -> (StorageSchema, &str) {
+        (self.schema.clone(), &self.relation)
     }
 
     pub fn name(&self) -> &str {

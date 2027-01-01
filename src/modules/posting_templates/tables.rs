@@ -7,7 +7,6 @@ pub(super) const LINES: &str = "post_lines";
 pub(super) const VALUES: &str = "post_values";
 pub(super) const APPLICATIONS: &str = "post_runs";
 pub(super) const EDITABLE: &[&str] = &[TEMPLATES, INPUTS, LINES, VALUES];
-pub(super) const ALL: &[&str] = &[TEMPLATES, INPUTS, LINES, VALUES, APPLICATIONS];
 
 pub(super) fn declarations() -> Vec<ExposedTable> {
     vec![

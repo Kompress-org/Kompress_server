@@ -11,6 +11,23 @@ pub(crate) enum TableOwner {
     Module(Module),
 }
 
+impl TableOwner {
+    pub(crate) fn id(&self) -> &'static str {
+        match self {
+            Self::Core => "core",
+            Self::Module(module) => module.id(),
+        }
+    }
+
+    /// Modules with the same storage have one storage id.
+    pub(crate) fn storage_id(&self) -> &'static str {
+        match self {
+            Self::Core => "core",
+            Self::Module(module) => module.migration_id(),
+        }
+    }
+}
+
 impl TryFrom<&str> for TableOwner {
     type Error = Status;
 
@@ -286,6 +303,7 @@ impl CapabilityRegistry {
     /// cross-domain workflows should use named operations, not hidden hook order.
     pub(crate) fn validate(&self) -> Result<(), Status> {
         self.validate_profile_blueprint_owners()?;
+        super::table_catalog::installed().validate()?;
         let mut ids = HashSet::new();
         let mut types = HashSet::new();
         let mut system_tables = std::collections::HashMap::new();

@@ -1,5 +1,6 @@
 use crate::catalog::module_tables::exposure::ExposedTable;
 use crate::capabilities::contracts::{SystemAccess, SystemTablePolicy, TableGroup};
+use crate::catalog::module_tables::reservation::{PrivateTable, Reservation};
 
 /// Every document format keeps its tables in the same storage.
 pub(crate) const TABLE_GROUP: TableGroup = TableGroup::new(
@@ -18,9 +19,21 @@ pub(crate) const SYSTEM_TABLES: &[SystemTablePolicy] = &[SystemTablePolicy {
     delete_error: Some("server-a5ce4b4d1bd4"),
 }];
 
+const fn private(relation: &'static str) -> PrivateTable {
+    PrivateTable { relation, reservation: Reservation::ByModule }
+}
+
+pub(crate) const PRIVATE_TABLES: &[PrivateTable] = &[
+    private("doc_template_heads"),
+    private("doc_template_releases"),
+    private("doc_draft_cycles"),
+    private("doc_issue_rules"),
+];
+
 pub(crate) fn declarations() -> Vec<ExposedTable> {
     vec![
         ExposedTable::shared("active_templates")
+            .reservation(Reservation::ByModule)
             .columns([
                 "template_id",
                 "applied_template_version_id",
@@ -30,7 +43,7 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
             ])
             .display_by("template_name"),
         ExposedTable::shared(RUNS).columns(["issue_number", "created_by", "updated_at", "finalized_at"]),
-        ExposedTable::shared(SNAPSHOTS).columns([
+        ExposedTable::shared(SNAPSHOTS).reservation(Reservation::ByModule).columns([
             "document_run_id",
             "template_version_id",
             "data_sha256",
@@ -38,7 +51,7 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
             "version_number",
             "created_by",
         ]),
-        ExposedTable::shared("doc_bindings").columns([
+        ExposedTable::shared("doc_bindings").reservation(Reservation::ByModule).columns([
             "template_version_id",
             "field_path",
             "ordinal",
@@ -83,10 +96,10 @@ pub(crate) async fn require_issued_link(
 
 pub(crate) fn global_declarations() -> Vec<ExposedTable> {
     vec![
-        ExposedTable::shared("doc_templates").in_global_scope()
+        ExposedTable::shared("doc_templates").global_only().reservation(Reservation::ByModule)
             .columns(["template_name", "format", "input_table_name", "created_by"])
             .display_by("template_name"),
-        ExposedTable::shared("doc_versions").in_global_scope()
+        ExposedTable::shared("doc_versions").global_only().reservation(Reservation::ByModule)
             .columns([
                 "template_id",
                 "version_number",

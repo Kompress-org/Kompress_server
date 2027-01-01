@@ -4,14 +4,6 @@ use crate::catalog::module_tables::exposure::ExposedTable;
 pub(super) const BINDINGS: &str = "bank_links";
 pub(super) const SOURCES: &str = "bank_sources";
 pub(super) const EDITABLE: &[&str] = &[BINDINGS, SOURCES];
-pub(super) const ALL: &[&str] = &[
-    BINDINGS,
-    SOURCES,
-    "bank_imports",
-    "bank_statements",
-    "bank_matches",
-    "bank_runs",
-];
 
 pub(super) fn declarations() -> Vec<ExposedTable> {
     let bindings = ExposedTable::shared(BINDINGS)

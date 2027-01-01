@@ -214,9 +214,6 @@ impl Capability for EshopCapability {
     fn tables(&self) -> Vec<ExposedTable> {
         tables::declarations()
     }
-    fn reserved_tables(&self) -> &'static [&'static str] {
-        tables::ALL
-    }
     fn row_write_tables(&self) -> &'static [&'static str] {
         tables::EDITABLE
     }

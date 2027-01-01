@@ -363,7 +363,9 @@ impl Capability for ExchangeRatesCapability {
 }
 
 fn reserved(table_name: &str) -> bool {
+    use crate::capabilities::runtime::table_catalog;
+    use crate::catalog::module_tables::reservation::Reservation;
+
     let canonical = common::alias::canonical_table_name(table_name);
-    canonical == super::CUSTOM_EXCHANGE_RATES_TABLE_NAME
-        || canonical == super::currency_sources::TABLE
+    table_catalog::installed().reservation(ExchangeRatesCapability.id(), &canonical) == Reservation::ByModule
 }

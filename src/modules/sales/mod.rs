@@ -46,9 +46,6 @@ impl Capability for SalesCapability {
             &[("sk", "Predaj"), ("cs", "Prodej"), ("hu", "Értékesítés")],
         )
     }
-    fn reserved_tables(&self) -> &'static [&'static str] {
-        tables::ALL
-    }
     fn row_write_tables(&self) -> &'static [&'static str] {
         tables::ALL
     }

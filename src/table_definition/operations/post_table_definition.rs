@@ -5,7 +5,7 @@ use crate::db::DatabaseContext;
 use crate::catalog::shared::object_naming::{MAX_IDENTIFIER_LENGTH, MAX_TABLE_NAME_LENGTH};
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::column_types::money::normalize_currency_code;
-use crate::ledgers::numeric::{QUANTITY_LEDGER_TABLE_NAME, provision_quantity_ledger_system_table};
+use crate::ledgers::numeric::provision_quantity_ledger_system_table;
 use crate::table_definition::managed_table::{
     ManagedColumnDefinition, ManagedTableDefinition, ManagedTableKind, create_managed_table,
 };
@@ -282,8 +282,7 @@ pub(crate) fn validate_table_identifier(
 
     let canonical = common::alias::canonical_table_name(table_name);
     if kind == TableIdentifierKind::UserTable
-        && (canonical == QUANTITY_LEDGER_TABLE_NAME
-            || crate::capabilities::registry().reserved_table(&canonical))
+        && crate::capabilities::registry().reserved_table(&canonical)
     {
         return Err(crate::i18n::status_args(
             tonic::Code::InvalidArgument,

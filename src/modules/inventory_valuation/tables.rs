@@ -16,22 +16,6 @@ pub(super) const RESULTS: &str = "stock_results";
 pub(super) const RESULT_BINDINGS: &str = "result_outputs";
 pub(super) const RESULT_USES: &str = "result_uses";
 pub(super) const EDITABLE: &[&str] = &[SETTINGS, BINDINGS, RESULT_BINDINGS];
-pub(super) const ALL: &[&str] = &[
-    SETTINGS,
-    BINDINGS,
-    POLICIES,
-    BINDING_REVISIONS,
-    POOLS,
-    OPERATIONS,
-    EVENTS,
-    MOVEMENT_REVISIONS,
-    COST_ACCEPTANCES,
-    CALCULATIONS,
-    QUANTITY_TARGETS,
-    RESULTS,
-    RESULT_BINDINGS,
-    RESULT_USES,
-];
 
 pub(super) const BINDING_COLUMNS: &[&str] = &[
     "header_link_column_id",

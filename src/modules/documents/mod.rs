@@ -38,6 +38,9 @@ impl Capability for DocumentsCapability {
     fn global_tables(&self) -> Vec<crate::catalog::module_tables::exposure::ExposedTable> {
         crate::documents::tables::global_declarations()
     }
+    fn private_tables(&self) -> &'static [crate::catalog::module_tables::reservation::PrivateTable] {
+        crate::documents::tables::PRIVATE_TABLES
+    }
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
         Some(sqlx::migrate!("./migrations/modules/documents"))
     }

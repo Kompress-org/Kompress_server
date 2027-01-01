@@ -1,12 +1,6 @@
 use crate::catalog::module_tables::exposure::ExposedTable;
 use common::field_type::AccountingField;
 
-pub(super) const ALL: &[&str] = &[
-    "carryovers",
-    "carryover_lines",
-    "carryover_conditions",
-    "carryover_allocations",
-];
 pub(super) fn declarations() -> Vec<ExposedTable> {
     vec![
         ExposedTable::shared(super::TRANSFERS)

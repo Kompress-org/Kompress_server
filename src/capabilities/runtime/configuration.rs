@@ -7,6 +7,7 @@ use tonic::Status;
 
 use super::{ModuleContext, registry};
 use crate::tables_data::write_transaction;
+use crate::catalog::module_tables::reservation::Reservation;
 use crate::catalog::repo::{profile_modules, profiles};
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::db::DatabaseContext;
@@ -170,11 +171,12 @@ async fn validate_deactivation(
     for column in columns {
         let table = column.table_name;
         let field_type = column.field_type;
-        let owns_table = module
+        let reserved = super::table_catalog::installed().reservation(module.id(), &table) == Reservation::Reserved;
+        let may_stay = module
             .system_tables()
             .iter()
-            .any(|policy| policy.name == table && policy.blocks_deactivation)
-            || module.reserved_tables().contains(&table.as_str())
+            .any(|policy| policy.name == table && !policy.blocks_deactivation);
+        let owns_table = (reserved && !may_stay)
             || module.profile_blueprint().is_some_and(|blueprint| {
                 blueprint
                     .provisioned_local_tables()

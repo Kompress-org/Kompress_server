@@ -59,10 +59,6 @@ impl Capability for PricingCapability {
         super::blueprint::copy(tx, phase, context).await
     }
 
-    fn reserved_tables(&self) -> &'static [&'static str] {
-        tables::ALL
-    }
-
     fn row_write_tables(&self) -> &'static [&'static str] {
         tables::EDITABLE
     }

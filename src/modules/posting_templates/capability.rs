@@ -46,10 +46,6 @@ impl Capability for PostingTemplatesCapability {
         tables::declarations()
     }
 
-    fn reserved_tables(&self) -> &'static [&'static str] {
-        tables::ALL
-    }
-
     fn row_write_tables(&self) -> &'static [&'static str] {
         tables::EDITABLE
     }

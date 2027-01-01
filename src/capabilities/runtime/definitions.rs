@@ -184,12 +184,12 @@ impl CapabilityRegistry {
     }
 
     pub(crate) fn reserved_table(&self, canonical_name: &str) -> bool {
-        self.entries.iter().any(|entry| {
-            entry.reserved_tables().contains(&canonical_name)
-                || entry
-                    .system_tables()
-                    .iter()
-                    .any(|policy| policy.name == canonical_name)
+        use crate::catalog::module_tables::reservation::Reservation;
+
+        super::table_catalog::installed().tables().iter().any(|table| {
+            table.name() == canonical_name
+                && table.reservation() == Reservation::Reserved
+                && self.permits_table_owner(table.owner)
         })
     }
 

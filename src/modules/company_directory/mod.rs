@@ -92,10 +92,6 @@ impl Capability for CompanyDirectoryCapability {
         &[DIRECTORY_TABLE]
     }
 
-    fn reserved_tables(&self) -> &'static [&'static str] {
-        &[DIRECTORY_TABLE]
-    }
-
     async fn unchangeable_rows(
         &self,
         connection: &mut sqlx::PgConnection,

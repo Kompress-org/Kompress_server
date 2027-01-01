@@ -357,10 +357,6 @@ impl Capability for AccountingCapability {
         super::table_definition::column_policy(column, state)
     }
 
-    fn reserved_tables(&self) -> &'static [&'static str] {
-        super::tables::CATALOG_TABLES
-    }
-
     fn row_write_tables(&self) -> &'static [&'static str] {
         &[
             super::transfer_policy::TABLE,

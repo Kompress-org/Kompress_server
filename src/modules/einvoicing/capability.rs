@@ -129,10 +129,6 @@ impl Capability for EinvoicingCapability {
         ]
     }
 
-    fn reserved_tables(&self) -> &'static [&'static str] {
-        &[super::RECEIVED_TABLE]
-    }
-
     async fn issued_tables(
         &self,
         connection: &mut sqlx::PgConnection,

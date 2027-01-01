@@ -16,6 +16,7 @@ pub use model::{
     QuantityLedgerEntry,
 };
 pub use provisioning::provision_quantity_ledger_system_table;
+pub(crate) use provisioning::quantity_ledger_declaration;
 pub use relations::QUANTITY_LEDGER_TABLE_NAME;
 pub(crate) use relations::resolve_quantity_ledger_relation_in_transaction;
 

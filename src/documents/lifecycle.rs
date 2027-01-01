@@ -19,10 +19,11 @@ pub(crate) const PROFILE_TABLES: &[&str] = &[
 ];
 
 pub(crate) fn validate_table_name(name: &str) -> Result<(), Status> {
-    if PROFILE_TABLES.contains(&common::alias::canonical_table_name(name).as_str())
-        || ["doc_templates", "doc_versions", "doc_template_heads", "doc_template_releases", "doc_draft_cycles", "doc_issue_rules"]
-            .contains(&common::alias::canonical_table_name(name).as_str())
-    {
+    use crate::capabilities::runtime::table_catalog;
+    use crate::catalog::module_tables::reservation::Reservation;
+
+    let canonical = common::alias::canonical_table_name(name);
+    if table_catalog::installed().reservation(super::ID, &canonical) != Reservation::Free {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-dcef11d4bb50",
