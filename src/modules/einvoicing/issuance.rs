@@ -36,7 +36,7 @@ impl<'a> Issue<'a> {
         let document = request.document.as_ref()
             .filter(|document| document.record_id == self.invoice.record_id && !preview.review_sha256.is_empty()
                 && request.review_sha256 == preview.review_sha256)
-            .ok_or_else(|| crate::i18n::status(Code::Aborted, "server-document-review-again"))?;
+            .ok_or_else(outgoing::stale)?;
         let refuse = |key| crate::i18n::status(Code::FailedPrecondition, key);
         if !preview.can_issue {
             return Err(refuse("server-review-required"));

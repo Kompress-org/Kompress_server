@@ -48,6 +48,38 @@ fn missing_files_and_validation_errors_require_independent_confirmation() {
     }
 }
 
+#[tokio::test]
+async fn a_changed_invoice_goes_back_to_the_person_after_one_comparison() {
+    use crate::error::fake_database::database_error;
+
+    let (preview, mut request) = reviewed();
+    request.review_sha256 = sha256_hex(b"stale");
+    let confirm = || {
+        Issue { invoice: &Default::default(), preview: &preview, request: &request, snapshot: &Value::Null }
+            .confirm().map(drop).unwrap_err()
+    };
+    let refusals: [&dyn Fn() -> Status; 2] = [&outgoing::stale, &confirm];
+    for refuse in refusals {
+        // A real conflict before the comparison still runs again.
+        for conflicts in [0, 1] {
+            let attempts = std::cell::Cell::new(0);
+            let error = write_transaction::retry(|| {
+                attempts.set(attempts.get() + 1);
+                let failure = if attempts.get() <= conflicts {
+                    crate::error::database(database_error("40001", "could not serialize access"))
+                } else {
+                    refuse()
+                };
+                async move { Err::<(), _>(failure) }
+            }).await.unwrap_err();
+            assert_eq!(attempts.get(), conflicts + 1);
+            assert_eq!(error.code(), Code::Aborted);
+            assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-document-review-again");
+            assert_eq!(error.message(), "Source data changed. Review the refreshed draft before issuing.");
+        }
+    }
+}
+
 #[test]
 fn confirming_a_missing_xml_does_not_drop_the_reviewed_pdf() {
     let (mut preview, mut request) = reviewed();

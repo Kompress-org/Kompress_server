@@ -38,8 +38,9 @@ pub(super) fn unavailable(error: &Status) -> bool {
     matches!(error.code(), Code::InvalidArgument | Code::FailedPrecondition | Code::NotFound | Code::ResourceExhausted)
 }
 
-fn stale() -> Status {
-    crate::i18n::status(Code::Aborted, "server-document-review-again")
+/// Only the person can review again, so the comparison is not repeated.
+pub(super) fn stale() -> Status {
+    crate::modules::stale_change(crate::i18n::status(Code::Aborted, "server-document-review-again"))
 }
 
 pub(super) async fn authorize_snapshot(
