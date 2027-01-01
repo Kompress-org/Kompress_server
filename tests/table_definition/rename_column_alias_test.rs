@@ -4,7 +4,7 @@ use crate::common::{
 };
 use common::cell_input::value_writes;
 use common::proto::kompress::table_definition::{
-    AddTableColumnsRequest, ColumnDefinition, ColumnPresentation, DeleteTableRequest,
+    AddTableColumnsRequest, ColumnDefinition, ColumnPresentation,
     PostTableDefinitionRequest, SetColumnPresentationRequest,
 };
 use common::proto::kompress::table_structure::GetTableStructureRequest;
@@ -451,17 +451,7 @@ async fn set_single_column_alias_records_history_and_keeps_it_after_table_delete
 
     delete_table(
         &pool,
-        DeleteTableRequest {
-            expected_table_revision: server::table_definition::get_table_deletion_plan(
-                &pool,
-                common::proto::kompress::table_definition::GetTableDeletionPlanRequest {
-                    profile_name: profile_name.clone(),
-                    table_name: "orders".to_string(),
-                },
-            ).await.expect("deletion plan should load").table_revision,
-            profile_name,
-            table_name: "orders".to_string(),
-        },
+        crate::common::reviewed_deletion(&pool, &profile_name, "orders").await,
         true,
     )
     .await

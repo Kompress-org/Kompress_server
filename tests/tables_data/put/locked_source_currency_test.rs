@@ -5,7 +5,7 @@ use crate::common::{setup_isolated_db, unique_profile_name};
 use common::proto::kompress::common::cell_value::Kind;
 use common::proto::kompress::common::{CellValue as Value, CellWrite, CurrencyFill, LinkValue, Money};
 use common::proto::kompress::table_definition::{
-    ColumnDefinition, DeleteTableRequest, PostTableDefinitionRequest,
+    ColumnDefinition, PostTableDefinitionRequest,
     PutTableDefinitionRequest, RowCurrencyDefinition,
 };
 use common::proto::kompress::tables_data::{
@@ -226,17 +226,7 @@ async fn what_a_currency_depends_on_cannot_be_removed() {
 
     let refused = delete_table(
         &pool,
-        DeleteTableRequest {
-            expected_table_revision: server::table_definition::get_table_deletion_plan(
-                &pool,
-                common::proto::kompress::table_definition::GetTableDeletionPlanRequest {
-                    profile_name: profile_name.clone(),
-                    table_name: "customers".to_string(),
-                },
-            ).await.expect("deletion plan should load").table_revision,
-            profile_name: profile_name.clone(),
-            table_name: "customers".to_string(),
-        },
+        crate::common::reviewed_deletion(&pool, &profile_name, "customers").await,
         false,
     )
     .await

@@ -1047,6 +1047,20 @@ pub fn link_cell(id: i64) -> ::common::proto::kompress::common::CellValue {
     }
 }
 
+/// The deletion of a table exactly as its plan shows it now.
+pub async fn reviewed_deletion(
+    pool: &DatabaseContext, profile: &str, table: &str,
+) -> ::common::proto::kompress::table_definition::DeleteTableRequest {
+    use ::common::domain::{Reviewed, TableId};
+    let plan = server::table_definition::get_table_deletion_plan(
+        pool,
+        ::common::proto::kompress::table_definition::GetTableDeletionPlanRequest {
+            profile_name: profile.to_string(), table_name: table.to_string(),
+        },
+    ).await.expect("deletion plan should load");
+    Reviewed::<TableId>::try_from(&plan).unwrap().delete_request(profile.to_string(), table.to_string())
+}
+
 /// Takes over the values of `id` as they were reviewed at `reviewed_revision`.
 pub fn accept_link(id: i64, reviewed_revision: i64) -> ::common::proto::kompress::common::CellWrite {
     use ::common::proto::kompress::common::{AcceptLink, CellWrite, cell_write::Operation};

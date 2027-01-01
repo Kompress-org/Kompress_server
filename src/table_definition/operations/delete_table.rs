@@ -5,6 +5,7 @@ use crate::table_definition::managed_table::ManagedTableKind;
 use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_profile_scope, validate_table_identifier,
 };
+use common::domain::{ReviewToken, Reviewed, TableId};
 use common::proto::kompress::table_definition::{DeleteTableRequest, DeleteTableResponse};
 use tonic::Status;
 
@@ -13,9 +14,9 @@ pub async fn delete_table(
     request: DeleteTableRequest,
     allow_profile_deletion: bool,
 ) -> Result<DeleteTableResponse, Status> {
-    if request.expected_table_revision <= 0 {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-table-deletion-revision-required"));
-    }
+    let reviewed = Reviewed::<TableId>::try_from(&request).map_err(|_| {
+        crate::i18n::status(tonic::Code::InvalidArgument, "server-table-deletion-review-required")
+    })?;
     let profile_name = validate_profile_scope(&request.profile_name)?;
     if is_reserved_schema(&profile_name) {
         return Err(crate::i18n::status(
@@ -41,6 +42,12 @@ pub async fn delete_table(
     let schema_id = resolved.schema_id;
     let schema_name = resolved.schema_name.clone();
     let table_name = resolved.table_name.clone();
+    let stale = || crate::i18n::status_args(tonic::Code::FailedPrecondition,
+        "server-table-deletion-stale", &[("table", table_name.clone())]);
+    // The name can lead to another table by now, made after the review.
+    if resolved.table_definition_id != reviewed.subject.get() {
+        return Err(stale());
+    }
 
     // Get table definition and validate existence
     let table_def = sqlx::query!(
@@ -76,16 +83,7 @@ pub async fn delete_table(
         }
     };
 
-    let locked = sqlx::query!("SELECT id FROM table_definitions WHERE id = $1 AND deleted = FALSE FOR UPDATE", table_def_id)
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(crate::error::internal)?;
-    if locked.is_none() {
-        return Err(crate::i18n::status(
-            tonic::Code::NotFound,
-            "server-845b95976944",
-        ));
-    }
+    super::table_deletion_plan::lock(&mut transaction, table_def_id).await?;
 
     let lock_table_sql = format!(
         r#"LOCK TABLE "{}"."{}" IN ACCESS EXCLUSIVE MODE"#,
@@ -97,9 +95,9 @@ pub async fn delete_table(
         .map_err(|error| crate::error::internal(format!("Failed to lock table: {error}")))?;
 
     let plan = super::table_deletion_plan::build(&mut transaction, &resolved).await?;
-    if plan.table_revision != request.expected_table_revision {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition,
-            "server-table-deletion-stale", &[("table", table_name.clone())]));
+    let current = plan.review_token.parse::<ReviewToken>().map_err(crate::error::internal)?;
+    if !reviewed.is_current(&current) {
+        return Err(stale());
     }
     if !plan.blockers.is_empty() {
         let reasons = plan.blockers.iter().map(super::table_deletion_plan::blocker_message)

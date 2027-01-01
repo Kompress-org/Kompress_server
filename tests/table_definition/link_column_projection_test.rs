@@ -1745,7 +1745,7 @@ async fn temporal_linked_values_stay_typed_under_database_display_settings(
 #[rstest]
 #[tokio::test]
 async fn linked_values_create_no_database_views_or_functions(#[future] pool: DatabaseContext) {
-    use common::proto::kompress::table_definition::{DeleteTableRequest, GetTableDeletionPlanRequest, PutTableDefinitionRequest};
+    use common::proto::kompress::table_definition::PutTableDefinitionRequest;
     let pool = pool.await;
     let profile = test_profile_name(&pool).await;
     for (table, columns) in [
@@ -1772,12 +1772,8 @@ async fn linked_values_create_no_database_views_or_functions(#[future] pool: Dat
         assert_no_link_objects(&pool, &profile).await;
     }
     for table in ["renamed_owners", "renamed_targets"] {
-        let plan = server::table_definition::get_table_deletion_plan(&pool, GetTableDeletionPlanRequest {
-            profile_name: profile.clone(), table_name: table.into(),
-        }).await.unwrap();
-        server::table_definition::delete_table(&pool, DeleteTableRequest {
-            profile_name: profile.clone(), table_name: table.into(), expected_table_revision: plan.table_revision,
-        }, false).await.unwrap();
+        let reviewed = crate::common::reviewed_deletion(&pool, &profile, table).await;
+        server::table_definition::delete_table(&pool, reviewed, false).await.unwrap();
         assert_no_link_objects(&pool, &profile).await;
     }
 }

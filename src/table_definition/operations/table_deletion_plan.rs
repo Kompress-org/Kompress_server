@@ -1,5 +1,6 @@
 use crate::catalog::shared::table_resolution::ResolvedTable;
 use crate::db::DatabaseContext;
+use common::domain::{ReviewDigest, ReviewToken};
 use common::proto::kompress::table_definition::{
     GetTableDeletionPlanRequest, TableDeletionBlocker, TableDeletionBlockerKind as BlockerKind,
     TableDeletionPlan, TableDeletionRemoval, TableDeletionRemovalKind as RemovalKind,
@@ -31,40 +32,132 @@ pub async fn get_table_deletion_plan(
     Ok(plan)
 }
 
+/// Keeps the table and everything that goes with it as it is until the
+/// transaction ends. Editors lock the definition before they touch its scripts
+/// or rules, and the same order here waits for them instead of deadlocking.
+pub(crate) async fn lock(tx: &mut Transaction<'_, Postgres>, id: i64) -> Result<(), Status> {
+    sqlx::query("SELECT id FROM table_definitions WHERE id = $1 AND deleted = FALSE FOR UPDATE")
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-845b95976944"))?;
+    for owned in [
+        "SELECT id FROM table_scripts WHERE table_definitions_id = $1 ORDER BY id FOR UPDATE",
+        "SELECT id FROM table_validation_rules WHERE table_def_id = $1 ORDER BY id FOR UPDATE",
+        "SELECT schema_id FROM record_version_hooks WHERE table_id = $1 ORDER BY schema_id FOR UPDATE",
+    ] {
+        sqlx::query(owned).bind(id).execute(&mut **tx).await.map_err(crate::error::internal)?;
+    }
+    Ok(())
+}
+
+/// What belongs to the table alone and is deleted with it.
+struct Owned {
+    parts: Vec<OwnedPart>,
+    /// The version policy of each profile that uses the table. The plan has no
+    /// line for it, but it holds a script, so a change to it is reviewed too.
+    version_policies: Vec<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct OwnedPart {
+    kind: i32,
+    id: i64,
+    column_id: Option<i64>,
+    column: String,
+    description: String,
+    /// The whole script or rule. Its description can stay while it changes.
+    content: String,
+}
+
+impl Owned {
+    async fn load(tx: &mut Transaction<'_, Postgres>, id: i64) -> Result<Self, Status> {
+        let parts = sqlx::query_as::<_, OwnedPart>(
+            r#"SELECT kind, id, column_id, "column", description, content FROM (
+                 SELECT 1 AS kind, s.id, c.id AS column_id, c.ordinal, COALESCE(c.display_name, s.target_column) AS "column",
+                        COALESCE(s.description, '') AS description,
+                        jsonb_build_array(s.target_column, s.target_column_type, s.script, s.description, s.display_equation, s.enforcement)::text AS content
+                 FROM table_scripts s LEFT JOIN table_definition_columns c
+                   ON c.table_definition_id = s.table_definitions_id AND c.physical_name = s.target_column
+                 WHERE s.table_definitions_id = $1
+                 UNION ALL
+                 SELECT 2, r.id, c.id, c.ordinal, COALESCE(c.display_name, r.data_key), '',
+                        jsonb_build_array(r.data_key, r.config, r.locked)::text
+                 FROM table_validation_rules r LEFT JOIN table_definition_columns c
+                   ON c.table_definition_id = r.table_def_id AND c.physical_name = r.data_key
+                 WHERE r.table_def_id = $1
+             ) owned ORDER BY ordinal, kind, id"#,
+        )
+        .bind(id)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+        let version_policies = sqlx::query_scalar(
+            "SELECT jsonb_build_array(schema_id, revision, script, bindings, manual, buttons)::text
+             FROM record_version_hooks WHERE table_id = $1 ORDER BY schema_id",
+        )
+        .bind(id)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+        Ok(Self { parts, version_policies })
+    }
+
+    /// Names one table in the state it was reviewed in. The table revision
+    /// stands for its definition with links, postings, interactions and carry
+    /// rules, the import revision for its columns and rules. Scripts and rules
+    /// are counted in full as well, because they change without the first one.
+    /// Layouts people keep for themselves are left out, and so are blockers:
+    /// the deletion checks those again on its own.
+    async fn review_token(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        table: &ResolvedTable,
+    ) -> Result<ReviewToken, Status> {
+        let id = table.table_definition_id;
+        let (table_revision, import_revision, last_in_profile): (i64, i64, bool) = sqlx::query_as(
+            "SELECT row_revision, import_revision,
+                    NOT EXISTS (SELECT 1 FROM table_definitions other WHERE other.schema_id = d.schema_id AND other.id <> d.id)
+             FROM table_definitions d WHERE id = $1 AND deleted = FALSE",
+        )
+        .bind(id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+        let mut review = ReviewDigest::new("delete-table");
+        // Deleting the last table can take the whole profile with it.
+        review.number(id).number(table_revision).number(import_revision).number(last_in_profile.into());
+        review.number(self.parts.len() as i64);
+        for part in &self.parts {
+            review.number(part.kind.into()).number(part.id).number(part.column_id.unwrap_or_default());
+            review.field(&part.column).field(&part.content);
+        }
+        review.number(self.version_policies.len() as i64);
+        for policy in &self.version_policies {
+            review.field(policy);
+        }
+        Ok(review.finish())
+    }
+}
+
 pub(crate) async fn build(
     tx: &mut Transaction<'_, Postgres>,
     table: &ResolvedTable,
 ) -> Result<TableDeletionPlan, Status> {
     let id = table.table_definition_id;
-    let table_revision =
-        crate::catalog::repo::tables::row_revision_by_id(&mut **tx, id)
-            .await
-            .and_then(crate::catalog::repo::required)
-            .map_err(crate::error::internal)?;
+    let owned = Owned::load(tx, id).await?;
     let mut plan = TableDeletionPlan {
-        table_revision,
+        table_id: id,
+        review_token: owned.review_token(tx, table).await?.into(),
         ..Default::default()
     };
-    let removals = sqlx::query!(
-        r#"SELECT kind AS "kind!", display_name AS "display_name!", description AS "description!" FROM (
-             SELECT 1 AS kind, c.ordinal, c.display_name, COALESCE(s.description, '') AS description
-             FROM table_scripts s JOIN table_definition_columns c
-               ON c.table_definition_id = s.table_definitions_id AND c.physical_name = s.target_column
-             WHERE s.table_definitions_id = $1
-             UNION ALL
-             SELECT 2, c.ordinal, c.display_name, ''
-             FROM table_validation_rules r JOIN table_definition_columns c
-               ON c.table_definition_id = r.table_def_id AND c.physical_name = r.data_key
-             WHERE r.table_def_id = $1
-         ) removals ORDER BY ordinal, kind"#,
-        id,
-    ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
-    for removal in removals {
-        let kind = RemovalKind::try_from(removal.kind).map_err(crate::error::internal)?;
+    for part in owned.parts {
+        let kind = RemovalKind::try_from(part.kind).map_err(crate::error::internal)?;
         plan.removals.push(TableDeletionRemoval {
             kind: kind as i32,
-            column: removal.display_name,
-            description: removal.description,
+            column: part.column,
+            description: part.description,
         });
     }
     if crate::catalog::shared::table_data_state::table_has_rows_in_tx(

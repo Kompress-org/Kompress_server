@@ -58,17 +58,7 @@ async fn deleting_an_empty_account_catalogue_unregisters_it() {
 
     delete_table(
         &pool,
-        DeleteTableRequest {
-            expected_table_revision: server::table_definition::get_table_deletion_plan(
-                &pool,
-                common::proto::kompress::table_definition::GetTableDeletionPlanRequest {
-                    profile_name: profile_name.clone(),
-                    table_name: "chart_of_accounts".to_string(),
-                },
-            ).await.expect("deletion plan should load").table_revision,
-            profile_name: profile_name.clone(),
-            table_name: "chart_of_accounts".to_string(),
-        },
+        crate::common::reviewed_deletion(&pool, &profile_name, "chart_of_accounts").await,
         false,
     )
     .await
@@ -121,17 +111,7 @@ async fn deleting_a_nonempty_account_catalogue_is_rejected_without_unregistering
 
     let error = delete_table(
         &pool,
-        DeleteTableRequest {
-            expected_table_revision: server::table_definition::get_table_deletion_plan(
-                &pool,
-                common::proto::kompress::table_definition::GetTableDeletionPlanRequest {
-                    profile_name: profile_name.clone(),
-                    table_name: "chart_of_accounts".to_string(),
-                },
-            ).await.expect("deletion plan should load").table_revision,
-            profile_name: profile_name.clone(),
-            table_name: "chart_of_accounts".to_string(),
-        },
+        crate::common::reviewed_deletion(&pool, &profile_name, "chart_of_accounts").await,
         false,
     )
     .await
@@ -168,17 +148,7 @@ async fn accounting_dependencies_are_named_and_must_be_deleted_first() {
 
     let error = delete_table(
         &pool,
-        DeleteTableRequest {
-            expected_table_revision: server::table_definition::get_table_deletion_plan(
-                &pool,
-                common::proto::kompress::table_definition::GetTableDeletionPlanRequest {
-                    profile_name: profile_name.clone(),
-                    table_name: "chart_of_accounts".to_string(),
-                },
-            ).await.expect("deletion plan should load").table_revision,
-            profile_name: profile_name.clone(),
-            table_name: "chart_of_accounts".to_string(),
-        },
+        crate::common::reviewed_deletion(&pool, &profile_name, "chart_of_accounts").await,
         false,
     )
     .await
@@ -191,17 +161,7 @@ async fn accounting_dependencies_are_named_and_must_be_deleted_first() {
     for table_name in ["posting_rows"] {
         delete_table(
             &pool,
-            DeleteTableRequest {
-                expected_table_revision: server::table_definition::get_table_deletion_plan(
-                    &pool,
-                    common::proto::kompress::table_definition::GetTableDeletionPlanRequest {
-                        profile_name: profile_name.clone(),
-                        table_name: table_name.to_string(),
-                    },
-                ).await.expect("deletion plan should load").table_revision,
-                profile_name: profile_name.clone(),
-                table_name: table_name.to_string(),
-            },
+            crate::common::reviewed_deletion(&pool, &profile_name, table_name).await,
             false,
         )
         .await
@@ -210,17 +170,7 @@ async fn accounting_dependencies_are_named_and_must_be_deleted_first() {
 
     delete_table(
         &pool,
-        DeleteTableRequest {
-            expected_table_revision: server::table_definition::get_table_deletion_plan(
-                &pool,
-                common::proto::kompress::table_definition::GetTableDeletionPlanRequest {
-                    profile_name: profile_name.clone(),
-                    table_name: "chart_of_accounts".to_string(),
-                },
-            ).await.expect("deletion plan should load").table_revision,
-            profile_name,
-            table_name: "chart_of_accounts".to_string(),
-        },
+        crate::common::reviewed_deletion(&pool, &profile_name, "chart_of_accounts").await,
         false,
     )
     .await
@@ -489,6 +439,12 @@ async fn deletion_plan(pool: &DatabaseContext, profile: &str, table: &str) -> co
     ).await.expect("deletion plan should load")
 }
 
+/// What the client sends once the person confirms the plan they see.
+fn confirm(plan: &common::proto::kompress::table_definition::TableDeletionPlan, profile: &str) -> DeleteTableRequest {
+    use common::domain::{Reviewed, TableId};
+    Reviewed::<TableId>::try_from(plan).unwrap().delete_request(profile.to_string(), "goods".to_string())
+}
+
 async fn create_deletion_fixture(pool: &DatabaseContext, profile: &str) -> i64 {
     post_table_definition(
         pool,
@@ -529,11 +485,7 @@ async fn deletion_plan_removes_owned_scripts_and_validation_rules() {
     assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
     assert!(plan.removals.iter().any(|r| r.kind == TableDeletionRemovalKind::Script as i32 && r.column == "Price" && r.description == "Calculated price"));
     assert!(plan.removals.iter().any(|r| r.kind == TableDeletionRemovalKind::ValidationRule as i32 && r.column == "Price"));
-    delete_table(&pool, DeleteTableRequest {
-        profile_name: profile,
-        table_name: "goods".to_string(),
-        expected_table_revision: plan.table_revision,
-    }, false).await.expect("owned logic should be removed with the table");
+    delete_table(&pool, confirm(&plan, &profile), false).await.expect("owned logic should be removed with the table");
     let counts: (i64, i64) = sqlx::query_as("SELECT (SELECT COUNT(*) FROM table_scripts WHERE table_definitions_id = $1), (SELECT COUNT(*) FROM table_validation_rules WHERE table_def_id = $1)")
         .bind(id).fetch_one(&pool).await.unwrap();
     assert_eq!(counts, (0, 0));
@@ -558,11 +510,7 @@ async fn incoming_link_blocks_deletion_without_removing_owned_logic() {
     }).await.unwrap();
     let plan = deletion_plan(&pool, &profile, "goods").await;
     assert!(plan.blockers.iter().any(|b| b.kind == TableDeletionBlockerKind::IncomingLink as i32 && b.table == "invoices" && b.column == "Item" && b.profile_name == profile));
-    let error = delete_table(&pool, DeleteTableRequest {
-        profile_name: profile.clone(),
-        table_name: "goods".to_string(),
-        expected_table_revision: plan.table_revision,
-    }, false).await.unwrap_err();
+    let error = delete_table(&pool, confirm(&plan, &profile), false).await.unwrap_err();
     assert_eq!(error.code(), Code::FailedPrecondition);
     assert!(error.message().contains("invoices"));
     assert!(error.message().contains("Item"));
@@ -580,17 +528,143 @@ async fn stale_deletion_plan_is_refused() {
     let pool = setup_isolated_db().await;
     let profile = format!("delete_stale_{}", Uuid::new_v4().simple());
     let id = create_deletion_fixture(&pool, &profile).await;
-    let plan = deletion_plan(&pool, &profile, "goods").await;
-    sqlx::query("UPDATE table_definitions SET row_revision = row_revision + 1 WHERE id = $1")
+    sqlx::query("INSERT INTO record_version_hooks (table_id, schema_id, revision, manual, buttons, script, bindings)
+        SELECT id, schema_id, 1, TRUE, '{}', '1', '{}'::jsonb FROM table_definitions WHERE id = $1")
         .bind(id).execute(&pool).await.unwrap();
-    let error = delete_table(&pool, DeleteTableRequest {
-        profile_name: profile.clone(),
-        table_name: "goods".to_string(),
-        expected_table_revision: plan.table_revision,
-    }, false).await.unwrap_err();
+    for (change, sql) in [
+        ("definition", "UPDATE table_definitions SET row_revision = row_revision + 1 WHERE id = $1"),
+        // The description and the table revision stay, so the page looks the same.
+        ("script", "UPDATE table_scripts SET script = '2' WHERE table_definitions_id = $1"),
+        ("enforcement", "UPDATE table_scripts SET enforcement = 'overridable' WHERE table_definitions_id = $1"),
+        ("rule", "UPDATE table_validation_rules SET config = '{\"required\": true}' WHERE table_def_id = $1"),
+        ("rule removed", "DELETE FROM table_validation_rules WHERE table_def_id = $1"),
+        ("version policy", "UPDATE record_version_hooks SET script = '2', revision = revision + 1 WHERE table_id = $1"),
+        ("script removed", "DELETE FROM table_scripts WHERE table_definitions_id = $1"),
+    ] {
+        let plan = deletion_plan(&pool, &profile, "goods").await;
+        assert_eq!(deletion_plan(&pool, &profile, "goods").await, plan, "an unchanged table keeps its plan");
+        sqlx::query(sqlx::AssertSqlSafe(sql)).bind(id).execute(&pool).await.unwrap();
+        let error = delete_table(&pool, confirm(&plan, &profile), false).await.expect_err(change);
+        assert_eq!(error.code(), Code::FailedPrecondition, "{change}");
+        assert!(error.message().contains("changed"), "{change}: {}", error.message());
+        assert_ne!(deletion_plan(&pool, &profile, "goods").await.review_token, plan.review_token, "{change}");
+    }
+    let plan = deletion_plan(&pool, &profile, "goods").await;
+    delete_table(&pool, confirm(&plan, &profile), false).await.expect("the reviewed state can be deleted");
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn a_script_added_after_the_review_is_not_deleted_with_the_table() {
+    let pool = setup_isolated_db().await;
+    let profile = format!("delete_added_{}", Uuid::new_v4().simple());
+    let id = create_deletion_fixture(&pool, &profile).await;
+    sqlx::query("DELETE FROM table_scripts WHERE table_definitions_id = $1").bind(id).execute(&pool).await.unwrap();
+    let revision = "SELECT row_revision FROM table_definitions WHERE id = $1";
+    let before: i64 = sqlx::query_scalar(revision).bind(id).fetch_one(&pool).await.unwrap();
+    let plan = deletion_plan(&pool, &profile, "goods").await;
+    server::table_script::post_table_script(&pool, common::proto::kompress::table_script::PostTableScriptRequest {
+        table_definition_id: id,
+        target_column: "Price".into(),
+        script: "(decimal \"1\")".into(),
+        enforcement: common::proto::kompress::table_script::ScriptEnforcement::Strict.into(),
+        ..Default::default()
+    }).await.unwrap();
+    let after: i64 = sqlx::query_scalar(revision).bind(id).fetch_one(&pool).await.unwrap();
+    assert_eq!(after, before, "the table revision alone cannot tell");
+    let error = delete_table(&pool, confirm(&plan, &profile), false).await.unwrap_err();
     assert_eq!(error.code(), Code::FailedPrecondition);
-    assert!(error.message().contains("changed"));
-    let after = deletion_plan(&pool, &profile, "goods").await;
-    assert!(after.table_revision > plan.table_revision);
-    assert_eq!(after.removals, plan.removals);
+    let kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM table_scripts WHERE table_definitions_id = $1")
+        .bind(id).fetch_one(&pool).await.unwrap();
+    assert_eq!(kept, 1);
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn a_recreated_table_is_not_deleted_by_the_plan_of_the_old_one() {
+    let pool = setup_isolated_db().await;
+    let profile = format!("delete_recreated_{}", Uuid::new_v4().simple());
+    let first = create_deletion_fixture(&pool, &profile).await;
+    let plan = deletion_plan(&pool, &profile, "goods").await;
+    assert_eq!(plan.table_id, first);
+    delete_table(&pool, confirm(&plan, &profile), false).await.unwrap();
+    let second = create_deletion_fixture(&pool, &profile).await;
+    assert_ne!(second, first);
+    let error = delete_table(&pool, confirm(&plan, &profile), false).await.unwrap_err();
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    assert!(error.message().contains("changed"), "{}", error.message());
+    // The new id alone does not make the old review valid either.
+    let mut renamed = confirm(&plan, &profile);
+    renamed.table_id = second;
+    assert_eq!(delete_table(&pool, renamed, false).await.unwrap_err().code(), Code::FailedPrecondition);
+    assert_eq!(deletion_plan(&pool, &profile, "goods").await.table_id, second);
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn a_deletion_that_became_the_last_of_its_profile_is_reviewed_again() {
+    let pool = setup_isolated_db().await;
+    let profile = format!("delete_last_{}", Uuid::new_v4().simple());
+    create_deletion_fixture(&pool, &profile).await;
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(),
+        table_name: "notes".to_string(),
+        columns: vec![ColumnDefinition { name: "Text".into(), field_type: "text".into(), ..Default::default() }],
+        ..Default::default()
+    }).await.unwrap();
+    let plan = deletion_plan(&pool, &profile, "goods").await;
+    let other = crate::common::reviewed_deletion(&pool, &profile, "notes").await;
+    delete_table(&pool, other, true).await.unwrap();
+    let error = delete_table(&pool, confirm(&plan, &profile), true).await.unwrap_err();
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    let kept: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM schemas WHERE name = $1)")
+        .bind(&profile).fetch_one(&pool).await.unwrap();
+    assert!(kept);
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn a_deletion_waits_for_an_open_edit_and_then_refuses() {
+    let pool = setup_isolated_db().await;
+    let profile = format!("delete_waiting_{}", Uuid::new_v4().simple());
+    let id = create_deletion_fixture(&pool, &profile).await;
+    let plan = deletion_plan(&pool, &profile, "goods").await;
+    let mut edit = pool.begin().await.unwrap();
+    let editor: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut *edit).await.unwrap();
+    sqlx::query("SELECT id FROM table_definitions WHERE id = $1 FOR UPDATE").bind(id).execute(&mut *edit).await.unwrap();
+    sqlx::query("UPDATE table_scripts SET script = '3' WHERE table_definitions_id = $1")
+        .bind(id).execute(&mut *edit).await.unwrap();
+    let deletion = tokio::spawn({
+        let (pool, request) = (pool.clone(), confirm(&plan, &profile));
+        async move { delete_table(&pool, request, false).await }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                            WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid)))",
+        ).bind(editor).fetch_one(&pool).await.unwrap() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }).await.expect("the deletion should wait for the edit");
+    edit.commit().await.unwrap();
+    let error = deletion.await.unwrap().unwrap_err();
+    assert_eq!(error.code(), Code::FailedPrecondition, "{}", error.message());
+    assert_eq!(deletion_plan(&pool, &profile, "goods").await.table_id, id);
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn a_deletion_names_the_table_and_the_review() {
+    let pool = setup_isolated_db().await;
+    let profile = format!("delete_unreviewed_{}", Uuid::new_v4().simple());
+    create_deletion_fixture(&pool, &profile).await;
+    let reviewed = confirm(&deletion_plan(&pool, &profile, "goods").await, &profile);
+    for request in [
+        DeleteTableRequest { table_id: 0, ..reviewed.clone() },
+        DeleteTableRequest { review_token: String::new(), ..reviewed.clone() },
+    ] {
+        assert_eq!(delete_table(&pool, request, false).await.unwrap_err().code(), Code::InvalidArgument);
+    }
+    let altered = DeleteTableRequest { review_token: "0".repeat(64), ..reviewed };
+    assert_eq!(delete_table(&pool, altered, false).await.unwrap_err().code(), Code::FailedPrecondition);
 }

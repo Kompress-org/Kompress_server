@@ -2740,7 +2740,7 @@ server-import-unit-characters = characters
 server-import-unit-bytes = bytes
 server-import-unit-width = display units
 
-server-table-deletion-revision-required = A positive table revision is required.
+server-table-deletion-review-required = Review what is deleted with the table first.
 server-table-deletion-stale = { $table } changed since you opened this page. Review again.
 server-table-deletion-blocked = Cannot delete this table: { $reasons }
 server-table-deletion-has-rows = the table has rows

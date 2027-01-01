@@ -2740,7 +2740,7 @@ server-import-unit-characters = karaktert
 server-import-unit-bytes = bájtot
 server-import-unit-width = megjelenítési egységet
 
-server-table-deletion-revision-required = Pozitív táblarevízió szükséges.
+server-table-deletion-review-required = Előbb tekintse át, mi törlődik a táblával együtt.
 server-table-deletion-stale = A(z) { $table } tábla megváltozott az oldal megnyitása óta. Tekintse át újra.
 server-table-deletion-blocked = A tábla nem törölhető: { $reasons }
 server-table-deletion-has-rows = a tábla sorokat tartalmaz

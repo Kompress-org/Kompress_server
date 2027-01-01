@@ -2740,7 +2740,7 @@ server-import-unit-characters = znakov
 server-import-unit-bytes = bajtov
 server-import-unit-width = jednotiek šírky zobrazenia
 
-server-table-deletion-revision-required = Vyžaduje sa kladná revízia tabuľky.
+server-table-deletion-review-required = Najprv skontrolujte, čo sa odstráni spolu s tabuľkou.
 server-table-deletion-stale = Tabuľka { $table } sa od otvorenia tejto stránky zmenila. Skontrolujte ju znova.
 server-table-deletion-blocked = Tabuľku nemožno odstrániť: { $reasons }
 server-table-deletion-has-rows = tabuľka obsahuje riadky
