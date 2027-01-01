@@ -29,6 +29,23 @@ fn unavailable_feeds_only_block_snapshots_that_would_lose_identifiers() {
 }
 
 #[sqlx::test(migrations = false)]
+async fn an_open_update_stream_ends_when_the_server_stops(pool: PgPool) {
+    crate::db::migrate(&pool).await.unwrap();
+    let actor: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+        .fetch_one(&pool).await.unwrap();
+    let db = crate::db::DatabaseContext::uncached(pool.clone());
+    let (indexer, _commands) = tokio::sync::mpsc::channel(1);
+    let service = CompaniesService::new(db.clone(), pool, indexer).unwrap();
+    let mut updates = service.watch_company_updates(authenticated(actor, WatchCompanyUpdatesRequest {}))
+        .await.unwrap().into_inner();
+    assert!(futures::StreamExt::next(&mut updates).await.unwrap().unwrap().groups.is_empty());
+
+    db.shutdown.begin();
+    let ended = tokio::time::timeout(Duration::from_secs(10), futures::StreamExt::next(&mut updates));
+    assert!(ended.await.unwrap().is_none());
+}
+
+#[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(pool: PgPool) {
     crate::db::migrate(&pool).await.unwrap();

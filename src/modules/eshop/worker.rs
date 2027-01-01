@@ -47,7 +47,7 @@ impl SyncWorker {
             events,
             retries: Mutex::default(),
         });
-        tokio::spawn(listen(db.clone(), Arc::clone(&worker)));
+        db.shutdown.spawn(listen(db.clone(), Arc::clone(&worker)));
         tokio::spawn(run(db, indexer, Arc::clone(&worker), wake_rx));
         worker
     }
@@ -124,6 +124,8 @@ async fn run(
         let next = due.values().map(|(_, at)| *at).min();
         let mut ready = BTreeSet::new();
         tokio::select! {
+            // A pass that already runs ends first, so the shop and the outbox agree.
+            () = db.shutdown.begun() => return,
             woken = wake_rx.recv() => {
                 let Some(schema) = woken else { return };
                 ready.insert(schema);
@@ -263,9 +265,16 @@ async fn attempt(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::capabilities::runtime::configuration::set_configuration;
     use crate::db::notices::break_listeners;
+    use crate::modules::eshop::grpc::EshopService;
+    use common::proto::kompress::eshop::eshop_server::Eshop;
+    use common::proto::kompress::table_definition::{
+        ModuleScope, SetModuleConfigurationRequest, module_scope,
+    };
     use sqlx::PgPool;
     use tokio::time::timeout;
+    use tokio_stream::StreamExt;
 
     const SOON: Duration = Duration::from_secs(10);
 
@@ -304,7 +313,7 @@ mod tests {
             retries: Mutex::default(),
         });
         let db = DatabaseContext::uncached(pool.clone());
-        tokio::spawn(listen(db, worker));
+        let listening = db.shutdown.spawn(listen(db.clone(), worker));
         assert_eq!(timeout(SOON, woken.recv()).await.unwrap(), Some(first));
 
         let second = mark_silently(&pool, "second_shop").await;
@@ -323,5 +332,61 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(timeout(SOON, woken.recv()).await.unwrap(), Some(first));
+
+        db.shutdown.begin();
+        timeout(SOON, listening).await.unwrap().unwrap();
+        assert_eq!(woken.recv().await, None);
+    }
+
+    /// The server waits for the search indexer, which ends only when nobody
+    /// can send it anything any more.
+    #[sqlx::test(migrations = false)]
+    async fn the_sender_lets_go_of_the_indexer_when_the_server_stops(pool: PgPool) {
+        crate::db::migrate(&pool).await.unwrap();
+        let db = DatabaseContext::uncached(pool);
+        let (indexer, mut commands) = mpsc::channel(1);
+        let _worker = SyncWorker::start(db.clone(), indexer);
+        assert!(timeout(Duration::from_millis(300), commands.recv()).await.is_err());
+        db.shutdown.begin();
+        assert!(timeout(SOON, commands.recv()).await.unwrap().is_none());
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn an_open_status_stream_ends_when_the_server_stops(pool: PgPool) {
+        crate::db::migrate(&pool).await.unwrap();
+        sqlx::query("INSERT INTO schemas (name) VALUES ('shop')").execute(&pool).await.unwrap();
+        let actor: uuid::Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let db = DatabaseContext::uncached(pool);
+        let scope = ModuleScope {
+            target: Some(module_scope::Target::ProfileName("shop".into())),
+        };
+        let configuration = SetModuleConfigurationRequest {
+            scope: Some(scope),
+            enabled_modules: vec![crate::modules::eshop::ID.into()],
+            ..Default::default()
+        };
+        set_configuration(&db, configuration).await.unwrap();
+        let (indexer, _commands) = mpsc::channel(1);
+        let service = EshopService {
+            db_pool: db.clone(),
+            indexer_tx: indexer.clone(),
+            worker: SyncWorker::start(db.clone(), indexer),
+        };
+        let mut request = tonic::Request::new(api::WorkspaceRequest {
+            profile_name: "shop".into(),
+        });
+        request.extensions_mut().insert(crate::auth::jwt::Claims {
+            sub: actor,
+            exp: i64::MAX,
+            iat: 0,
+            epoch: 0,
+        });
+        let mut statuses = service.watch_sync(request).await.unwrap().into_inner();
+        assert!(timeout(Duration::from_millis(300), statuses.next()).await.is_err());
+        db.shutdown.begin();
+        assert!(timeout(SOON, statuses.next()).await.unwrap().is_none());
     }
 }

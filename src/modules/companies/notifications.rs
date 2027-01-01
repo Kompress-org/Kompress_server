@@ -134,7 +134,7 @@ pub(crate) async fn watch(
     sender
         .try_send(Ok(previous.clone()))
         .map_err(crate::error::internal)?;
-    tokio::spawn(async move {
+    service.pool.shutdown.spawn(async move {
         loop {
             tokio::select! {
                 _ = sender.closed() => break,
