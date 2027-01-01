@@ -53,3 +53,43 @@ pub(crate) fn status_args(code: Code, key: &'static str, args: &[(&str, String)]
     }
     status
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{text, text_args, text_in};
+    use fluent_templates::langid;
+
+    const EMAIL: &str = "server-4eaf1d802905";
+
+    #[test]
+    fn every_language_reads_both_of_its_files() {
+        for (language, email, invoice) in [
+            (langid!("en"), "Invalid email address", "Invoice"),
+            (langid!("sk"), "Neplatná e-mailová adresa", "Faktúra"),
+            (langid!("cs"), "Neplatná e-mailová adresa", "Faktura"),
+            (langid!("hu"), "Érvénytelen e-mail-cím", "Számla"),
+        ] {
+            assert_eq!(text_in(&language, EMAIL), email);
+            assert_eq!(text_in(&language, "standard-invoice"), invoice);
+        }
+    }
+
+    #[test]
+    fn a_region_uses_its_language_and_an_unknown_language_uses_english() {
+        assert_eq!(text_in(&langid!("sk-SK"), EMAIL), "Neplatná e-mailová adresa");
+        assert_eq!(text_in(&langid!("de"), EMAIL), "Invalid email address");
+    }
+
+    #[test]
+    fn a_missing_key_is_named_in_the_text() {
+        assert_eq!(text("server-no-such-key"), "Unknown localization key: \"server-no-such-key\"");
+    }
+
+    #[test]
+    fn arguments_are_inserted_without_isolation_marks() {
+        assert_eq!(
+            text_args("server-template-0c44194e3368", &[("v0", "contact_email".to_string())]),
+            "Invalid email address for 'contact_email'"
+        );
+    }
+}
