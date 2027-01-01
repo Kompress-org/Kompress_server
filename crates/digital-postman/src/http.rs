@@ -10,7 +10,7 @@ pub(crate) const MAX_CONTROL_RESPONSE: usize = 1024 * 1024;
 pub(crate) fn client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
+        common::http_client::builder()
             .connect_timeout(Duration::from_secs(30))
             .timeout(Duration::from_secs(600))
             .redirect(reqwest::redirect::Policy::none())

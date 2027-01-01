@@ -89,7 +89,7 @@ struct Listing {
 fn parse_listing(input: impl BufRead) -> Result<Listing> {
     let mut reader = Reader::from_reader(input);
     let mut buffer = Vec::new();
-    let mut field = Vec::new();
+    let mut field = String::new();
     let mut text = String::new();
     let mut keys = Vec::new();
     let mut next = None;
@@ -97,24 +97,23 @@ fn parse_listing(input: impl BufRead) -> Result<Listing> {
     loop {
         match reader.read_event_into(&mut buffer)? {
             Event::Start(e) => {
-                field = e.local_name().as_ref().to_vec();
+                field = e.local_name().to_string();
                 text.clear();
             }
-            Event::Text(e) => text.push_str(&quick_xml::escape::unescape(&e.xml11_content()?)?),
+            Event::Text(e) => text.push_str(&quick_xml::escape::unescape(&e.xml11_content())?),
             Event::GeneralRef(e) => {
-                let name = e.decode()?;
-                let escaped = format!("&{name};");
+                let escaped = format!("&{};", &*e);
                 text.push_str(&quick_xml::escape::unescape(&escaped)?);
             }
             Event::End(_) => {
-                match field.as_slice() {
-                    b"Key" => {
+                match field.as_str() {
+                    "Key" => {
                         if key(&text).is_some() {
                             keys.push(text.clone());
                         }
                     }
-                    b"IsTruncated" => truncated = text.trim() == "true",
-                    b"NextContinuationToken" => next = Some(text.clone()),
+                    "IsTruncated" => truncated = text.trim() == "true",
+                    "NextContinuationToken" => next = Some(text.clone()),
                     _ => {}
                 }
                 field.clear();

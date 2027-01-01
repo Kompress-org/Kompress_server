@@ -3245,7 +3245,9 @@ pub(super) mod database {
 
         // The test service lists sample documents by their invoice numbers
         // but hands them over by ids its seeding helper gives out.
-        let seeded = reqwest::Client::new()
+        let seeded = common::http_client::builder()
+            .build()
+            .unwrap()
             .post("https://www.sapi-sk.sk/api/seed-demo")
             .send()
             .await

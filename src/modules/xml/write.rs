@@ -81,7 +81,7 @@ pub(crate) fn render(template: &Template, record: &Record) -> Result<String, Sta
         .chain(std::mem::take(&mut root.attributes))
         .collect();
 
-    let mut writer = Writer::new_with_indent(Vec::new(), b' ', 2);
+    let mut writer = Writer::new_with_indent(Vec::new(), ' ', 2);
     writer
         .write_event(Event::Decl(BytesDecl::new("1.0", Some("UTF-8"), None)))
         .map_err(crate::error::internal)?;

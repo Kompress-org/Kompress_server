@@ -108,19 +108,12 @@ fn join(path: &str, step: &str) -> String {
     }
 }
 
-fn utf8(bytes: &[u8]) -> Result<String, Status> {
-    std::str::from_utf8(bytes)
-        .map(str::to_owned)
-        .map_err(|_| invalid_document("a name is not UTF-8"))
-}
-
 fn namespace(resolved: ResolveResult<'_>) -> Result<Option<String>, Status> {
     match resolved {
         ResolveResult::Unbound => Ok(None),
-        ResolveResult::Bound(namespace) => utf8(namespace.as_ref()).map(Some),
+        ResolveResult::Bound(namespace) => Ok(Some(namespace.to_string())),
         ResolveResult::Unknown(prefix) => Err(invalid_document(format!(
-            "namespace prefix '{}' is not declared",
-            String::from_utf8_lossy(&prefix)
+            "namespace prefix '{prefix}' is not declared"
         ))),
     }
 }
@@ -133,14 +126,13 @@ fn start(
     let prefix = tag
         .name()
         .prefix()
-        .map(|prefix| utf8(prefix.as_ref()))
-        .transpose()?
+        .map(|prefix| prefix.to_string())
         .unwrap_or_default();
     let mut element = XmlElement {
         name: XmlName {
             namespace: element_namespace,
             prefix,
-            local: utf8(tag.local_name().as_ref())?,
+            local: tag.local_name().to_string(),
         },
         ..Default::default()
     };
@@ -151,19 +143,17 @@ fn start(
             continue;
         }
         let (resolved, local) = reader.resolver().resolve_attribute(key);
-        let value = std::str::from_utf8(&attribute.value)
+        let value = unescape(&attribute.value)
             .map_err(|error| invalid_document(error.to_string()))?;
-        let value = unescape(value).map_err(|error| invalid_document(error.to_string()))?;
         carried(&value, "an attribute")?;
         element.attributes.push((
             XmlName {
                 namespace: namespace(resolved)?,
                 prefix: key
                     .prefix()
-                    .map(|prefix| utf8(prefix.as_ref()))
-                    .transpose()?
+                    .map(|prefix| prefix.to_string())
                     .unwrap_or_default(),
-                local: utf8(local.as_ref())?,
+                local: local.to_string(),
             },
             value.into_owned(),
         ));
@@ -210,9 +200,7 @@ pub(crate) fn parse(input: &str) -> Result<XmlElement, Status> {
                 append(&mut stack, &mut root, element)?;
             }
             Event::Text(text) => {
-                let value = text
-                    .xml11_content()
-                    .map_err(|error| invalid_document(error.to_string()))?;
+                let value = text.xml11_content();
                 match stack.last_mut() {
                     Some(element) => element.text.push_str(&value),
                     None if value.trim().is_empty() => {}
@@ -223,11 +211,7 @@ pub(crate) fn parse(input: &str) -> Result<XmlElement, Status> {
                 let element = stack
                     .last_mut()
                     .ok_or_else(|| invalid_document("CDATA outside the root element"))?;
-                element.text.push_str(
-                    &text
-                        .xml11_content()
-                        .map_err(|error| invalid_document(error.to_string()))?,
-                );
+                element.text.push_str(&text.xml11_content());
             }
             Event::GeneralRef(reference) => {
                 let element = stack
@@ -240,11 +224,9 @@ pub(crate) fn parse(input: &str) -> Result<XmlElement, Status> {
                     carried(character.encode_utf8(&mut [0; 4]), "a character reference")?;
                     element.text.push(character);
                 } else {
-                    let name = reference
-                        .decode()
-                        .map_err(|error| invalid_document(error.to_string()))?;
+                    let name: &str = &reference;
                     element.text.push_str(
-                        resolve_xml_entity(&name)
+                        resolve_xml_entity(name)
                             .ok_or_else(|| invalid_document(format!("unknown entity '{name}'")))?,
                     );
                 }
@@ -254,7 +236,7 @@ pub(crate) fn parse(input: &str) -> Result<XmlElement, Status> {
             Event::Decl(declaration) => {
                 if let Some(encoding) = declaration.encoding() {
                     let encoding = encoding.map_err(|error| invalid_document(error.to_string()))?;
-                    if !encoding.eq_ignore_ascii_case(b"UTF-8") {
+                    if !encoding.eq_ignore_ascii_case("UTF-8") {
                         return Err(invalid_document("only UTF-8 documents are accepted"));
                     }
                 }

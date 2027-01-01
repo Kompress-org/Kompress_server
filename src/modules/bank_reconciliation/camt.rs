@@ -89,9 +89,7 @@ fn xml(contents: &[u8]) -> Result<Node, Status> {
                         crate::i18n::text("server-extra-c62a488193fd").as_str(),
                     ));
                 };
-                let ns = std::str::from_utf8(ns.as_ref()).map_err(|_| {
-                    invalid(crate::i18n::text("server-extra-f40b916ce7ea").as_str())
-                })?;
+                let ns = ns.into_inner();
                 if namespace.is_empty() {
                     if !NAMESPACES.contains(&ns) {
                         return Err(invalid(
@@ -112,20 +110,14 @@ fn xml(contents: &[u8]) -> Result<Node, Status> {
                     ));
                 }
                 let mut node = Node {
-                    name: String::from_utf8(tag.local_name().as_ref().to_vec()).map_err(|_| {
-                        invalid(crate::i18n::text("server-extra-0a511f089778").as_str())
-                    })?,
+                    name: tag.local_name().to_string(),
                     ..Default::default()
                 };
                 for attribute in tag.attributes() {
                     let attribute = attribute.map_err(|error| invalid(error.to_string()))?;
-                    let key = std::str::from_utf8(attribute.key.as_ref()).map_err(|_| {
-                        invalid(crate::i18n::text("server-extra-3a31cd8a4371").as_str())
-                    })?;
-                    let value = std::str::from_utf8(&attribute.value)
+                    let value = unescape(&attribute.value)
                         .map_err(|error| invalid(error.to_string()))?;
-                    let value = unescape(value).map_err(|error| invalid(error.to_string()))?;
-                    node.attributes.insert(key.into(), value.into_owned());
+                    node.attributes.insert(attribute.key.to_string(), value.into_owned());
                 }
                 if matches!(event, Event::Empty(_)) {
                     append(&mut stack, &mut root, node)?;
@@ -140,9 +132,7 @@ fn xml(contents: &[u8]) -> Result<Node, Status> {
                 append(&mut stack, &mut root, node)?;
             }
             Event::Text(text) => {
-                let value = text
-                    .xml11_content()
-                    .map_err(|error| invalid(error.to_string()))?;
+                let value = text.xml11_content();
                 if let Some(node) = stack.last_mut() {
                     node.text.push_str(&value);
                 } else if !value.trim().is_empty() {
@@ -155,11 +145,7 @@ fn xml(contents: &[u8]) -> Result<Node, Status> {
                 let node = stack.last_mut().ok_or_else(|| {
                     invalid(crate::i18n::text("server-extra-b1ab4dec2e36").as_str())
                 })?;
-                node.text.push_str(
-                    &text
-                        .xml11_content()
-                        .map_err(|error| invalid(error.to_string()))?,
-                );
+                node.text.push_str(&text.xml11_content());
             }
             Event::GeneralRef(reference) => {
                 let node = stack.last_mut().ok_or_else(|| {
@@ -171,10 +157,7 @@ fn xml(contents: &[u8]) -> Result<Node, Status> {
                 {
                     node.text.push(ch);
                 } else {
-                    let name = reference
-                        .decode()
-                        .map_err(|error| invalid(error.to_string()))?;
-                    node.text.push_str(resolve_xml_entity(&name).ok_or_else(|| {
+                    node.text.push_str(resolve_xml_entity(&reference).ok_or_else(|| {
                         invalid(crate::i18n::text("server-extra-1b4cd00f9206").as_str())
                     })?);
                 }
@@ -188,7 +171,7 @@ fn xml(contents: &[u8]) -> Result<Node, Status> {
                 if let Some(encoding) = decl.encoding() {
                     if !encoding
                         .map_err(|error| invalid(error.to_string()))?
-                        .eq_ignore_ascii_case(b"UTF-8")
+                        .eq_ignore_ascii_case("UTF-8")
                     {
                         return Err(invalid(
                             crate::i18n::text("server-extra-807ae9a35b53").as_str(),
@@ -626,6 +609,16 @@ mod tests {
     }
 
     #[test]
+    fn reads_text_from_cdata_references_and_line_breaks() {
+        let xml = fixture("02")
+            .replace("A &amp; B", "<![CDATA[A & B]]> &lt;s.r.o.&gt;")
+            .replace("Invoice &#49;", "Invoice\r\n&#x31;");
+        let statements = parse(xml.as_bytes()).unwrap();
+        assert_eq!(statements[0].entries[0].counterparty, "A & B <s.r.o.>");
+        assert_eq!(statements[0].entries[0].description, "Invoice\n1");
+    }
+
+    #[test]
     fn rejects_inconsistent_or_unsafe_documents() {
         let valid = fixture("02");
         for invalid in [
@@ -642,6 +635,8 @@ mod tests {
             valid.replace("A &amp; B", "&external;"),
             fixture("99"),
             valid.replace("2026-09-01T00:00:00", "ééééééééééé"),
+            valid.replace("Ccy=\"EUR\">12.50", "Ccy=\"EUR\" Ccy=\"EUR\">12.50"),
+            valid.replace("encoding=\"UTF-8\"", "encoding=\"windows-1250\""),
         ] {
             assert!(parse(invalid.as_bytes()).is_err());
         }

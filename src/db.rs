@@ -200,7 +200,7 @@ impl DatabaseRuntime {
 
     #[cfg(any(feature = "embedded-postgres", feature = "portable-postgres"))]
     async fn start_embedded() -> Result<Self, Box<dyn std::error::Error>> {
-        let (settings, database_name, max_connections) = embedded_settings()?;
+        let (settings, database_name, max_connections) = embedded_settings(embedded_root()?)?;
         let mut postgresql = PostgreSQL::new(settings);
         #[cfg(feature = "portable-postgres")]
         install_portable_postgres(&postgresql.settings().installation_dir)?;
@@ -307,9 +307,8 @@ where
 }
 
 #[cfg(any(feature = "embedded-postgres", feature = "portable-postgres"))]
-fn embedded_settings()
+fn embedded_settings(root: PathBuf)
 -> Result<(postgresql_embedded::Settings, String, u32), Box<dyn std::error::Error>> {
-    let root = embedded_root()?;
     std::fs::create_dir_all(&root)?;
 
     let password_file = root.join("postgres.password");
@@ -442,6 +441,27 @@ mod tests {
     #[test]
     fn release_binary_contains_migrations() {
         assert!(MIGRATOR.iter().next().is_some());
+    }
+
+    #[cfg(any(feature = "embedded-postgres", feature = "portable-postgres"))]
+    #[test]
+    fn embedded_settings_keep_the_database_below_its_root() {
+        let root = tempfile::tempdir().unwrap();
+        let (settings, database_name, max_connections) = embedded_settings(root.path().into()).unwrap();
+        assert_eq!(settings.data_dir, root.path().join("data"));
+        assert_eq!(std::fs::read_to_string(root.path().join("postgres.password")).unwrap(), settings.password);
+        assert!(!settings.temporary);
+
+        let postgresql = PostgreSQL::new(settings);
+        let settings = postgresql.settings();
+        assert!(settings.installation_dir.starts_with(root.path().join("installation")));
+        assert_eq!(settings.binary_dir(), settings.installation_dir.join("bin"));
+        let config = config_from_embedded(settings, database_name, max_connections);
+        assert_eq!((config.username.as_str(), config.port), ("postgres", settings.port));
+        assert_eq!(config.password, settings.password);
+        // The portable build unpacks its archive itself and has the library trust the directory.
+        let waiting = if cfg!(feature = "portable-postgres") { Status::Installed } else { Status::NotInstalled };
+        assert_eq!(postgresql.status(), waiting);
     }
 
     async fn test_config(pool: &PgPool, max_connections: u32) -> DatabaseConfig {
