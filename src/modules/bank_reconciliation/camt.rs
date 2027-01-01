@@ -2,7 +2,7 @@ use crate::column_types::money as amounts;
 use std::collections::HashMap;
 
 use common::proto::kompress::bank_reconciliation as api;
-use quick_xml::{NsReader, escape::resolve_xml_entity, events::Event, name::ResolveResult};
+use quick_xml::{NsReader, escape::{resolve_xml_entity, unescape}, events::Event, name::ResolveResult};
 use tonic::Status;
 
 use super::model;
@@ -122,9 +122,9 @@ fn xml(contents: &[u8]) -> Result<Node, Status> {
                     let key = std::str::from_utf8(attribute.key.as_ref()).map_err(|_| {
                         invalid(crate::i18n::text("server-extra-3a31cd8a4371").as_str())
                     })?;
-                    let value = attribute
-                        .unescape_value()
+                    let value = std::str::from_utf8(&attribute.value)
                         .map_err(|error| invalid(error.to_string()))?;
+                    let value = unescape(value).map_err(|error| invalid(error.to_string()))?;
                     node.attributes.insert(key.into(), value.into_owned());
                 }
                 if matches!(event, Event::Empty(_)) {
@@ -141,7 +141,7 @@ fn xml(contents: &[u8]) -> Result<Node, Status> {
             }
             Event::Text(text) => {
                 let value = text
-                    .xml_content()
+                    .xml11_content()
                     .map_err(|error| invalid(error.to_string()))?;
                 if let Some(node) = stack.last_mut() {
                     node.text.push_str(&value);
@@ -157,7 +157,7 @@ fn xml(contents: &[u8]) -> Result<Node, Status> {
                 })?;
                 node.text.push_str(
                     &text
-                        .xml_content()
+                        .xml11_content()
                         .map_err(|error| invalid(error.to_string()))?,
                 );
             }

@@ -11,6 +11,7 @@ use reqwest::{
 use sqlx::{Connection, PgConnection, PgPool, Postgres, QueryBuilder};
 use tokio::sync::mpsc;
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashSet},
     fs::File,
     io::{BufRead, BufReader},
@@ -136,11 +137,11 @@ pub(super) async fn sync(pool: &PgPool, connection: &mut PgConnection, client: &
 }
 fn parse_zip(file: File, feed: Feed, sender: mpsc::Sender<Vec<Value>>) -> Result<Publication> {
     let mut archive = zip::ZipArchive::new(file)?;
-    let names: Vec<_> = archive
+    let mut names = archive
         .file_names()
-        .filter(|name| name.to_ascii_lowercase().ends_with(".xml"))
-        .map(str::to_owned)
-        .collect();
+        .map(|name| name.map(Cow::into_owned))
+        .collect::<Result<Vec<_>, _>>()?;
+    names.retain(|name| name.to_ascii_lowercase().ends_with(".xml"));
     if names.len() != 1 {
         bail!("Expected exactly one XML file in tax archive");
     }
@@ -217,7 +218,7 @@ fn parse_xml(
                     field(fields, e.local_name().as_ref(), String::new())?;
                 }
             }
-            Event::Text(e) => text.push_str(&e.xml_content()?),
+            Event::Text(e) => text.push_str(&e.xml11_content()?),
             Event::GeneralRef(e) => {
                 let escaped = format!("&{};", e.decode()?);
                 text.push_str(&quick_xml::escape::unescape(&escaped)?);
@@ -280,6 +281,7 @@ fn parse_xml(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
     #[test]
     fn tax_xml_validation_and_duplicates() {
         let xml = "<Root><DatumAktualizacieZoznamu>10112026</DatumAktualizacieZoznamu><DS><ITEM><ICO>00123456</ICO><DIC>1020000135</DIC></ITEM><ITEM><ICO>00123456</ICO><DIC>1020000135</DIC></ITEM><ITEM><ICO>12345678</ICO><DIC>1020000135</DIC></ITEM><ITEM><ICO>12345678</ICO><DIC>1020000136</DIC></ITEM><ITEM><ICO>12345678</ICO><DIC>1020000135</DIC></ITEM><ITEM><ICO>123</ICO><DIC>1020000135</DIC></ITEM><ITEM><ICO>99999999</ICO><DIC>bad</DIC></ITEM></DS></Root>";
@@ -301,5 +303,23 @@ mod tests {
         let result = parse_xml(xml.as_bytes(), Feed::Vat, |_| Ok(())).unwrap();
         assert_eq!(result.rows.len(), 1);
         assert_eq!(result.invalid, 1);
+    }
+    #[test]
+    fn tax_archive_holds_exactly_one_xml_file() {
+        const XML: &str = "<Root><DatumAktualizacieZoznamu>10112026</DatumAktualizacieZoznamu><ITEM><ICO>00123456</ICO><DIC>1020000135</DIC></ITEM></Root>";
+        let read = |names: &[&str]| {
+            let mut archive = zip::ZipWriter::new(tempfile::tempfile().unwrap());
+            for name in names {
+                archive.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+                archive.write_all(XML.as_bytes()).unwrap();
+            }
+            let (sender, mut items) = mpsc::channel(1);
+            parse_zip(archive.finish().unwrap(), Feed::Tax, sender).map(|publication| (publication, items.try_recv()))
+        };
+        let (publication, items) = read(&["citaj.txt", "DS_DSRDP.XML"]).unwrap();
+        assert_eq!(publication.rows["00123456"], "1020000135");
+        assert_eq!(items.unwrap().len(), 1);
+        assert!(read(&["citaj.txt"]).is_err());
+        assert!(read(&["a.xml", "b.xml"]).is_err());
     }
 }
