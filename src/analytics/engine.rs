@@ -336,6 +336,7 @@ impl AnalyticsEngine {
             .set_str("datafusion.sql_parser.dialect", "PostgreSQL");
         let context = SessionContext::new_with_config_rt(config, Arc::clone(&self.runtime));
         super::money::register_currency_keeping_aggregates(&context)?;
+        super::money::register_currency_dropping_functions(&context)?;
         let schema = Arc::new(MemorySchemaProvider::new());
 
         for table in tables {
