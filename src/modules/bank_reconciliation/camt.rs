@@ -9,10 +9,8 @@ use crate::modules::xml::XmlElement;
 
 pub(super) const PARSER_VERSION: &str = "camt053-v1";
 pub(super) const MAX_FILE_BYTES: usize = 8 * 1024 * 1024;
-const NAMESPACES: [&str; 2] = [
-    "urn:iso:std:iso:20022:tech:xsd:camt.053.001.02",
-    "urn:iso:std:iso:20022:tech:xsd:camt.053.001.08",
-];
+const CAMT_02: &str = "urn:iso:std:iso:20022:tech:xsd:camt.053.001.02";
+const CAMT_08: &str = "urn:iso:std:iso:20022:tech:xsd:camt.053.001.08";
 
 /// An element of the statement. Its fields are the children in its own
 /// namespace, whatever prefix the document gives them.
@@ -76,7 +74,8 @@ fn invalid(message: impl Into<String>) -> Status {
 }
 
 /// Refuses an element in another namespace instead of leaving it out. Only
-/// `SplmtryData/Envlp` may hold data of another standard, which is not read.
+/// `SplmtryData/Envlp` of version 08 may hold data of another standard, which
+/// is not read. Version 02 has no place for such data.
 fn camt_only(element: &XmlElement) -> Result<(), Status> {
     for child in &element.children {
         if child.name.namespace != element.name.namespace {
@@ -85,7 +84,10 @@ fn camt_only(element: &XmlElement) -> Result<(), Status> {
                 Some(_) => "server-extra-7fb1d378b78d",
             })));
         }
-        if element.name.local != "SplmtryData" || child.name.local != "Envlp" {
+        let envelope = child.name.namespace.as_deref() == Some(CAMT_08)
+            && element.name.local == "SplmtryData"
+            && child.name.local == "Envlp";
+        if !envelope {
             camt_only(child)?;
         }
     }
@@ -102,7 +104,7 @@ fn xml(contents: &[u8]) -> Result<XmlElement, Status> {
         .map_err(|_| invalid(crate::i18n::text("server-extra-cc0fa65a8848").as_str()))?;
     let root = crate::modules::xml::parse(input)?;
     match root.name.namespace.as_deref() {
-        Some(namespace) if NAMESPACES.contains(&namespace) => {}
+        Some(CAMT_02 | CAMT_08) => {}
         Some(_) => return Err(invalid(crate::i18n::text("server-extra-07201b174a4b"))),
         None => return Err(invalid(crate::i18n::text("server-extra-c62a488193fd"))),
     }
@@ -612,7 +614,7 @@ mod tests {
     }
 
     #[test]
-    fn supplementary_data_of_another_standard_is_accepted_and_not_read() {
+    fn version_08_accepts_supplementary_data_of_another_standard_and_does_not_read_it() {
         let valid = fixture("08").replace("<Sts>BOOK</Sts>", "<Sts><Cd>BOOK</Cd></Sts>");
         let statements = parse(valid.as_bytes()).unwrap();
         for data in [
@@ -626,6 +628,27 @@ mod tests {
                     &format!("<SplmtryData><Envlp>{data}</Envlp></SplmtryData>{end}"),
                 );
                 assert_eq!(parse(xml.as_bytes()).unwrap(), statements);
+            }
+        }
+    }
+
+    #[test]
+    fn version_02_refuses_supplementary_data_of_another_standard() {
+        let valid = fixture("02");
+        for (data, key) in [
+            (r#"<b:Ntry xmlns:b="urn:bank"/>"#, "server-extra-7fb1d378b78d"),
+            (r#"<Stmt xmlns="urn:bank"/>"#, "server-extra-7fb1d378b78d"),
+            (r#"<RmtInf xmlns=""/>"#, "server-extra-c62a488193fd"),
+        ] {
+            for end in ["</TxDtls>", "</BkToCstmrStmt>"] {
+                let xml = valid.replace(
+                    end,
+                    &format!("<SplmtryData><Envlp>{data}</Envlp></SplmtryData>{end}"),
+                );
+                assert_eq!(
+                    refusal(xml.as_bytes()),
+                    invalid(crate::i18n::text(key)).message(),
+                );
             }
         }
     }
