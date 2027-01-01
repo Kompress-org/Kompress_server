@@ -220,7 +220,7 @@ pub(crate) async fn plan(
             }
             Some(_) => (
                 BlueprintActionKind::Conflict,
-                "previously imported report was changed or retired".to_string(),
+                "previously imported report was changed or archived".to_string(),
             ),
         };
         actions.push(crate::capabilities::BlueprintAction {

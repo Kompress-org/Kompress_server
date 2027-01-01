@@ -3532,7 +3532,7 @@ async fn restore_column_order(
     if ordered == stored {
         return Ok(());
     }
-    let expected_table_revision =
+    let expected_row_version =
         crate::catalog::repo::tables::row_revision_by_id(&mut **tx, id)
             .await
             .and_then(crate::catalog::repo::required)
@@ -3541,7 +3541,7 @@ async fn restore_column_order(
         tx,
         scope_name(table, target),
         &table.name,
-        expected_table_revision,
+        expected_row_version,
         ordered
             .into_iter()
             .map(|(column_id, alias)| {
@@ -3637,7 +3637,7 @@ async fn restore_declared_settings(
 ) -> Result<(), Status> {
     for name in &table.hidden_from_forms {
         let (column_id, _) = physical_column(tx, table_id, name).await?;
-        let expected_table_revision =
+        let expected_row_version =
             crate::catalog::repo::tables::row_revision_by_id(&mut **tx, table_id)
                 .await
                 .and_then(crate::catalog::repo::required)
@@ -3648,7 +3648,7 @@ async fn restore_declared_settings(
                 profile_name: scope_name(table, target).to_owned(),
                 table_name: table.name.clone(),
                 column_id,
-                expected_table_revision,
+                expected_table_revision: expected_row_version,
                 hidden_from_forms: true,
             },
         )
@@ -3779,12 +3779,12 @@ async fn restore_child_presentation(
         .into_iter()
         .map(|row| (row.id, row.display_name))
         .collect::<Vec<_>>();
-        let expected_table_revision = row_revision(tx, table_id).await?;
+        let expected_row_version = row_revision(tx, table_id).await?;
         crate::table_definition::operations::set_column_presentation::execute_set_column_presentation(
             tx,
             target,
             &table.name,
-            expected_table_revision,
+            expected_row_version,
             stored
                 .into_iter()
                 .map(|(column_id, alias)| {
@@ -3827,14 +3827,14 @@ async fn restore_child_presentation(
                     ],
                 )
             })?;
-        let expected_table_revision = row_revision(tx, table_id).await?;
+        let expected_row_version = row_revision(tx, table_id).await?;
         crate::table_definition::operations::set_column_form_visibility::execute_set_column_form_visibility(
             tx,
             SetColumnFormVisibilityRequest {
                 profile_name: target.to_owned(),
                 table_name: table.name.clone(),
                 column_id: column.column_id,
-                expected_table_revision,
+                expected_table_revision: expected_row_version,
                 hidden_from_forms: true,
             },
         )
