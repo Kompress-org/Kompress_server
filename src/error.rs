@@ -12,8 +12,12 @@ pub(crate) fn money(error: MoneyError) -> Status {
 /// The recorded words of a failure. tonic never sends the source of a status, so
 /// they stay in the server.
 #[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-struct InternalErrorDetail(String);
+#[error("{detail}")]
+struct InternalErrorDetail {
+    detail: String,
+    /// The reference and the words the client got. A wait that took too long has none.
+    answer: Option<(Uuid, String)>,
+}
 
 /// Records a failure of the server and returns its reference to the client.
 /// Takes text and errors. Pass an error as it is, because once it is text,
@@ -124,7 +128,7 @@ pub(crate) fn change_running(detail: &str) -> Status {
 fn waited_too_long(key: &'static str, detail: String, sqlstate: Option<&str>) -> Status {
     tracing::warn!(sqlstate, error = %detail, "request gave up waiting");
     let mut status = crate::i18n::status(Code::DeadlineExceeded, key);
-    status.set_source(std::sync::Arc::new(InternalErrorDetail(detail)));
+    status.set_source(std::sync::Arc::new(InternalErrorDetail { detail, answer: None }));
     status
 }
 
@@ -134,6 +138,17 @@ pub fn data_loss(detail: impl Display) -> Status {
 
 pub fn unavailable(detail: impl Display) -> Status {
     server_failure(Code::Unavailable, detail.to_string())
+}
+
+/// Asks the caller to repeat its work later, whatever failed. A failure that
+/// already has a reference keeps it and is not recorded a second time.
+pub(crate) fn repeat_later(failure: Status) -> Status {
+    match failure.source().and_then(|source| source.downcast_ref::<InternalErrorDetail>()) {
+        Some(InternalErrorDetail { detail, answer: Some((reference, shown)) }) => {
+            answer(Code::Unavailable, *reference, shown.clone(), detail.clone())
+        }
+        _ => unavailable(failure.message()),
+    }
 }
 
 pub fn deadline_exceeded(detail: impl Display) -> Status {
@@ -167,6 +182,11 @@ fn recorded_status(code: Code, shown: String, error: String, sqlstate: Option<&s
         detail: detail.clone(),
         context: tracing::Span::current(),
     });
+    answer(code, error_id, shown, detail)
+}
+
+/// What the client gets for a failure that is recorded under this reference.
+fn answer(code: Code, reference: Uuid, shown: String, detail: String) -> Status {
     let key = match code {
         Code::Aborted => "server-error-conflict-reference",
         Code::DataLoss => "server-error-data-reference",
@@ -175,8 +195,9 @@ fn recorded_status(code: Code, shown: String, error: String, sqlstate: Option<&s
         Code::Unknown => "server-error-unknown-reference",
         _ => "server-error-internal-reference",
     };
-    let mut status = crate::i18n::status_args(code, key, &[("reference", error_id.to_string()), ("detail", shown)]);
-    status.set_source(std::sync::Arc::new(InternalErrorDetail(detail)));
+    let arguments = [("reference", reference.to_string()), ("detail", shown.clone())];
+    let mut status = crate::i18n::status_args(code, key, &arguments);
+    status.set_source(std::sync::Arc::new(InternalErrorDetail { detail, answer: Some((reference, shown)) }));
     status
 }
 
@@ -312,6 +333,45 @@ mod tests {
         }
         // Without an answer of PostgreSQL there is nothing to name.
         assert!(!failed[2].contains("sqlstate"), "{}", failed[2]);
+    }
+
+    #[test]
+    fn a_failure_that_is_repeated_later_keeps_its_only_reference() {
+        let words = "nebolo možné zmeniť tabuľku \"firma\"";
+        for code in ["40001", "42P01"] {
+            let log = Log::capture();
+            let original = super::internal_with("Failed to store the reply", reported(code, words));
+            let later = super::repeat_later(original.clone());
+            assert_eq!(later.code(), tonic::Code::Unavailable);
+            let (shown, reference) = later.message().split_once(" (reference: ").unwrap();
+            assert_eq!(
+                shown,
+                format!("Server temporarily unavailable: Failed to store the reply: error returned from database: SQLSTATE {code}"),
+            );
+            assert!(original.message().ends_with(reference));
+            assert_eq!(later.metadata().get("kompress-message-key").unwrap(), "server-error-unavailable-reference");
+            let arguments = later.metadata().get_bin("kompress-message-args-bin").unwrap().to_bytes().unwrap();
+            assert!(!String::from_utf8(arguments.to_vec()).unwrap().contains("firma"));
+            let recorded = |status: &tonic::Status| std::error::Error::source(status).unwrap().to_string();
+            assert_eq!(recorded(&later), recorded(&original));
+            // Another layer keeps it too.
+            assert_eq!(super::internal_with("Sending failed", later.clone()).message(), later.message());
+            assert_eq!(log.lines("request failed internally").len(), 1);
+        }
+
+        // These have no reference yet, so they get their first one.
+        for failure in [
+            super::internal_with("Failed to store the reply", reported("55P03", words)),
+            tonic::Status::invalid_argument("Unknown field"),
+        ] {
+            let log = Log::capture();
+            let later = super::repeat_later(failure.clone());
+            assert_eq!(later.code(), tonic::Code::Unavailable);
+            let shown = format!("Server temporarily unavailable: {} (reference: ", failure.message());
+            assert!(later.message().starts_with(&shown), "{}", later.message());
+            assert!(!format!("{later:?}").contains("firma"), "{later:?}");
+            assert_eq!(log.lines("request failed internally").len(), 1);
+        }
     }
 
     #[test]

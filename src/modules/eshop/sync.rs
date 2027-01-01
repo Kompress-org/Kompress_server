@@ -940,12 +940,12 @@ async fn send_row(
                 if method == Method::DELETE {
                     forget(db, connection.schema, resource, &record.key, actor)
                         .await
-                        .map_err(crate::error::unavailable)?;
+                        .map_err(crate::error::repeat_later)?;
                     clear().await?;
                 } else {
                     store_record(db, connection, &map, row_id, &record, key, actor)
                         .await
-                        .map_err(crate::error::unavailable)?;
+                        .map_err(crate::error::repeat_later)?;
                 }
             }
             Reply::Stale(stale) => {

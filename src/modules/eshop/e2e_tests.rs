@@ -1426,3 +1426,128 @@ async fn exchange_retains_incoming_bodies_after_deletion(pool: sqlx::PgPool) {
     assert_eq!(exchanged(&shop.db, table, id, "name").await, ["First", "Second"]);
     shop.assert_no_versions().await;
 }
+
+/// A shop that takes every write to a product and answers with version 1 of it.
+/// Returns its address and the whole requests it got.
+async fn accepting_shop() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = requests.clone();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut received = Vec::new();
+            let (request, sent) = loop {
+                assert_ne!(socket.read_buf(&mut received).await.unwrap(), 0);
+                let request = String::from_utf8_lossy(&received).into_owned();
+                let Some((head, body)) = request.split_once("\r\n\r\n") else { continue };
+                let length = head.to_ascii_lowercase().lines()
+                    .find_map(|line| line.strip_prefix("content-length:")?.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                if body.len() >= length {
+                    let sent: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+                    break (request, sent);
+                }
+            };
+            seen.lock().unwrap().push(request);
+            let data = sent.get("data").cloned().unwrap_or_else(|| json!({}));
+            let record = json!({ "resource": "products", "key": "42", "version": "1", "data": data }).to_string();
+            let response = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{record}", record.len());
+            socket.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+    (address, requests)
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_reply_lost_to_a_conflict_is_recorded_once_and_its_request_sent_again(pool: sqlx::PgPool) {
+    let mut shop = Box::pin(Exchange::new(&pool)).await;
+    let (address, requests) = accepting_shop().await;
+    shop.connection.shop = Shop::new(&address, "x".repeat(32)).unwrap().for_instance("local");
+    crate::diagnostics::init_internal_error_recorder(pool.clone());
+    let (db, indexer, table) = (&shop.db, &shop.indexer, "shop_products");
+    let row = Box::pin(crate::tables_data::operations::post_table_data(
+        db,
+        PostTableDataRequest {
+            profile_name: PROFILE.into(),
+            table_name: table.into(),
+            data: common::cell_input::value_writes([("shop_name".into(), Value { kind: Some(Kind::Text("Draft".into())) })]),
+        },
+        indexer,
+    )).await.unwrap().inserted_id;
+    erp_edit(db, indexer, table, row, "shop_name", "Published").await;
+
+    // The first one stores the record of the shop, the second one forgets it.
+    for method in ["POST", "DELETE"] {
+        if method == "DELETE" {
+            let (_, revision) = erp_row(db, table, row).await;
+            Box::pin(crate::tables_data::operations::delete_table_data(
+                &pool,
+                common::proto::kompress::tables_data::DeleteTableDataRequest {
+                    profile_name: PROFILE.into(),
+                    table_name: table.into(),
+                    record_id: row,
+                    expected_revision: revision,
+                },
+                indexer,
+                None,
+            )).await.unwrap();
+        }
+        sqlx::raw_sql(
+            "CREATE OR REPLACE FUNCTION refuse_reply() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN RAISE EXCEPTION 'súbežná zmena' USING ERRCODE = '40001'; END; $$;
+             CREATE TRIGGER refuse_reply BEFORE INSERT OR DELETE ON shop_syncs
+                 FOR EACH ROW EXECUTE FUNCTION refuse_reply();",
+        ).execute(&pool).await.unwrap();
+
+        let log = crate::diagnostics::test_log::Log::capture();
+        let save = format!("reply to {method}");
+        let sending = Box::pin(sync::flush(db, PROFILE, indexer, &shop.connection));
+        let status = crate::diagnostics::in_request(Uuid::nil(), save.clone(), sending).await.err().unwrap();
+        assert_eq!(status.code(), tonic::Code::Unavailable);
+        let detail = "error returned from database: SQLSTATE 40001";
+        let (shown, reference) = status.message().split_once(" (reference: ").unwrap();
+        assert_eq!(shown, format!("Server temporarily unavailable: {detail}"));
+        let reference = Uuid::parse_str(reference.trim_end_matches(')')).unwrap();
+        let arguments = status.metadata().get_bin("kompress-message-args-bin").unwrap().to_bytes().unwrap();
+        let arguments: HashMap<String, String> = serde_json::from_slice(&arguments).unwrap();
+        assert_eq!(arguments, HashMap::from([
+            ("reference".to_string(), reference.to_string()),
+            ("detail".to_string(), detail.to_string()),
+        ]));
+
+        // Every stored diagnostic has exactly one such line, and only the line has the words.
+        let failed = log.lines("request failed internally");
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert!(failed[0].contains(&reference.to_string()) && failed[0].contains("súbežná zmena"), "{failed:?}");
+        drop(log);
+        let stored = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let stored: Vec<(Uuid, String)> =
+                    sqlx::query_as("SELECT reference_id, detail FROM internal_errors WHERE grpc_method = $1")
+                        .bind(&save).fetch_all(&pool).await.unwrap();
+                if !stored.is_empty() {
+                    break stored;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        }).await.expect("the conflict is stored");
+        assert_eq!(stored, [(reference, detail.to_string())]);
+
+        // The row still waits with the request that the shop already knows.
+        let (state, request): (String, Option<Uuid>) =
+            sqlx::query_as("SELECT state, request_id FROM eshop_outbox WHERE row_id = $1")
+                .bind(row).fetch_one(&pool).await.unwrap();
+        assert_eq!(state, "pending");
+        let request = request.unwrap().to_string();
+        sqlx::query("DROP TRIGGER refuse_reply ON shop_syncs").execute(&pool).await.unwrap();
+        let report = Box::pin(sync::flush(db, PROFILE, indexer, &shop.connection)).await.unwrap();
+        assert_eq!((report.sent, report.attention), (1, 0));
+        assert_eq!(outbox_state(db, table, row).await, None);
+        let sent = std::mem::take(&mut *requests.lock().unwrap());
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert_eq!(sent[0], sent[1]);
+        assert!(sent[0].starts_with(method) && sent[0].contains(&request), "{}", sent[0]);
+    }
+}
