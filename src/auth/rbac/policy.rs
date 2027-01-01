@@ -447,6 +447,93 @@ mod tests {
         enforcer
     }
 
+    /// Adding rules to an enforcer and loading them from an adapter take
+    /// different ways through Casbin. Both have to decide alike.
+    #[tokio::test]
+    async fn added_and_loaded_rules_decide_alike() {
+        use casbin::Adapter;
+        let grants = [
+            ("clerk", "data:acme/*", action::READ),
+            ("clerk", "data:acme/invoices", action::DENY_READ),
+            ("senior", "data:acme/invoices", action::INSERT),
+            ("other", ALL_DATA, action::READ),
+        ];
+        let links = [("senior", "clerk"), ("lead", "senior")];
+        let added = enforcer_with(&grants, &links).await;
+
+        let mut grouping = base_grouping();
+        grouping.extend(links.map(|(child, parent)| vec![child.to_string(), parent.to_string()]));
+        let mut policies = base_policies();
+        policies.extend(grants.map(|(s, o, a)| vec![s.to_string(), o.to_string(), a.to_string()]));
+        let mut adapter = MemoryAdapter::default();
+        adapter.add_policies("g", "g", grouping).await.unwrap();
+        adapter.add_policies("p", "p", policies).await.unwrap();
+        let model = DefaultModel::from_str(MODEL).await.unwrap();
+        let loaded = Enforcer::new(model, adapter).await.unwrap();
+
+        let objects = [
+            "data:acme/invoices",
+            "data:acme/payments",
+            "data:other/invoices",
+            "data:acme/*",
+            "data:acme",
+            "journal:acme",
+            area::TABLE,
+            area::BACKUP,
+        ];
+        let actions = [action::READ, action::INSERT, action::DELETE, action::DENY_READ, MANAGE];
+        let roles = ["clerk", "senior", "lead", "other", "stranger", GUEST, ADMIN, SUPERADMIN];
+        for role in roles {
+            for object in objects {
+                for act in actions {
+                    assert_eq!(
+                        added.enforce((role, object, act)).unwrap(),
+                        loaded.enforce((role, object, act)).unwrap(),
+                        "{role} {act} {object}"
+                    );
+                }
+            }
+        }
+        for (role, object, act, expected) in [
+            ("lead", "data:acme/payments", action::READ, true),
+            ("lead", "data:acme/invoices", action::READ, false),
+            ("lead", "data:acme/invoices", action::INSERT, true),
+            ("clerk", "data:acme/invoices", action::INSERT, false),
+            ("clerk", "data:other/invoices", action::READ, false),
+            ("other", "data:other/invoices", action::READ, true),
+            ("stranger", "data:acme/payments", action::READ, false),
+        ] {
+            assert_eq!(
+                allowed(&loaded, role, object, act).unwrap(),
+                expected,
+                "{role} {act} {object}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_removed_role_link_stops_inheritance_at_once() {
+        let grants = [("clerk", "data:acme/*", action::READ)];
+        let mut e = enforcer_with(&grants, &[("junior", "clerk")]).await;
+        let link = || vec!["junior".to_string(), "clerk".to_string()];
+        assert!(allowed(&e, "junior", "data:acme/invoices", action::READ).unwrap());
+        assert!(e.remove_grouping_policy(link()).await.unwrap());
+        assert!(!allowed(&e, "junior", "data:acme/invoices", action::READ).unwrap());
+        assert!(e.add_grouping_policy(link()).await.unwrap());
+        assert!(allowed(&e, "junior", "data:acme/invoices", action::READ).unwrap());
+    }
+
+    /// The requested name comes from the client, so a wildcard may end in the
+    /// middle of one of its letters. Casbin 2 panicked there.
+    #[tokio::test]
+    async fn a_wildcard_ending_inside_a_letter_does_not_match() {
+        let e = enforcer_with(&[("clerk", "data:acme/*", action::READ)], &[]).await;
+        assert!(!"data:acmeč/invoices".is_char_boundary("data:acme/".len()));
+        assert!(!allowed(&e, "clerk", "data:acmeč/invoices", action::READ).unwrap());
+        assert!(!casbin::function_map::key_match("data:acmeč/invoices", "data:acme/*"));
+        assert!(allowed(&e, "clerk", "data:acme/č", action::READ).unwrap());
+    }
+
     #[tokio::test]
     async fn admin_designs_the_system_and_can_read_but_not_write_data() {
         let e = enforcer_with(&[], &[]).await;

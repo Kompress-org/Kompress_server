@@ -40,7 +40,7 @@ The terminal uses the existing `tui-pages` form editor, suggestion picker, focus
 
 ## Platforms and keys
 
-The agent adapter uses `russh` 0.63.3 and requires Rust 1.89 or newer. Shared verification uses the stable `ssh-key` 0.6.7 SSHSIG implementation; wire formats bridge the library versions.
+The agent adapter uses `russh` 0.67.1 and requires Rust 1.89 or newer. Shared verification uses the SSHSIG implementation of `ssh-key` 0.7.1, the same library `russh` uses.
 
 - Linux/macOS: Unix-domain agent socket from `SSH_AUTH_SOCK`, or the explicit socket field. A GUI launched outside a shell may need the explicit path to its agent.
 - Windows: the local OpenSSH named pipe `\\.\pipe\openssh-ssh-agent`, or an explicitly selected local named pipe. Remote named pipes are refused.

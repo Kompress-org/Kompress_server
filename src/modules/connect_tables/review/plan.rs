@@ -113,7 +113,7 @@ impl Plan {
                 hash.update(value.to_proto().encode_length_delimited_to_vec());
             }
         }
-        format!("{:x}", hash.finalize())
+        data_encoding::HEXLOWER.encode(&hash.finalize())
     }
 
     pub fn verify(&self, digest: &str) -> Result<()> {

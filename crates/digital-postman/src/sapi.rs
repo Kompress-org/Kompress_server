@@ -24,7 +24,10 @@ const MAX_ENVELOPE: usize = 109 * 1024 * 1024;
 const TOKEN_MARGIN: Duration = Duration::from_secs(60);
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 struct Token {
@@ -452,6 +455,14 @@ mod tests {
     use super::sha256_hex;
     use super::{bounded_body, received_payload};
     use crate::http::inbox_body;
+
+    #[test]
+    fn checksums_are_lowercase_hex_with_leading_zeros() {
+        assert_eq!(
+            sha256_hex(b"286"),
+            "00328ce57bbc14b33bd6695bc8eb32cdf2fb5f3a7d89ec14a42825e15d39df60"
+        );
+    }
 
     #[test]
     fn transport_rejects_reserved_headers_and_omits_raw_error_responses() {

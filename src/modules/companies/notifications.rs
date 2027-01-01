@@ -78,7 +78,7 @@ impl CompaniesService {
         Ok(Some(Pending {
             target: target.clone(),
             count,
-            fingerprint: format!("{:x}", fingerprint.finalize()),
+            fingerprint: data_encoding::HEXLOWER.encode(&fingerprint.finalize()),
         }))
     }
 }

@@ -792,7 +792,7 @@ async fn plan(
     preview.omitted = omissions.into_values().collect();
     crate::ledgers::numeric::require_final_balances(tx).await?;
     digest.update(preview.encode_to_vec());
-    preview.preview_token = format!("{:x}", digest.finalize());
+    preview.preview_token = data_encoding::HEXLOWER.encode(&digest.finalize());
     Ok(Plan { written, root: root.ok_or_else(stale)?, preview })
 }
 
