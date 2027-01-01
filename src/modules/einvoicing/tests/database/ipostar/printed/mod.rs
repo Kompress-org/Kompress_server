@@ -728,10 +728,10 @@ impl Case {
     async fn issue_document(&self, actor: Uuid, draft: &docs::Document) -> Result<(), Status> {
         let documents = DocumentDataServiceImpl { db_pool: self.db.clone() };
         documents.issue_document(self.asks(actor, docs::IssueDocumentRequest {
-            revision: Some(docs::DocumentRevisionRequest {
+            expected_revision: Some(docs::DocumentRevisionRef {
                 profile_name: draft.profile_name.clone(),
                 document_id: draft.document_id,
-                expected_revision: draft.revision,
+                document_revision: draft.document_revision,
             }),
             ..Default::default()
         })).await?;
@@ -780,9 +780,9 @@ async fn ordinary_documents_before_and_after_invoice_issue_do_not_post_or_consum
     let note = attach(db, YEAR, "Dodací list", "Dodací list {{ einvoices.Number }}").await.unwrap();
     let paper = case.document(order.invoice, "Dodací list", note).await;
     case.issue_document(actor, &paper).await.unwrap();
-    let output = documents::get_document_output(db, YEAR, paper.document_id, paper.revision).await.unwrap();
+    let output = documents::get_document_output(db, YEAR, paper.document_id, paper.document_revision).await.unwrap();
     assert_eq!(output.content, "Dodací list F-2".as_bytes());
-    let first = documents::get_document_output(db, YEAR, draft.document_id, draft.revision).await.unwrap();
+    let first = documents::get_document_output(db, YEAR, draft.document_id, draft.document_revision).await.unwrap();
     assert_eq!(first.content, expected("F-1").as_bytes());
     assert_eq!(case.footprint().await["locks"], sealed["locks"]);
     assert_eq!(case.archive(order.invoice, &issued, &seen.xml, &seen.pdf).await, archived);
@@ -817,7 +817,7 @@ async fn only_the_recorded_legacy_pdf_issue_is_listed_as_an_invoice(pool: sqlx::
     let mut closed = case.printed().await;
     assert_eq!(closed.len(), 1);
     let document = closed.remove(0).document.unwrap();
-    assert_eq!((document.document_id, document.revision), (first.document_id, first.revision));
+    assert_eq!((document.document_id, document.document_revision), (first.document_id, first.document_revision));
     assert_eq!(key(&case.preview(actor, invoice, None).await.unwrap_err()), "server-manual-duplicate");
 }
 

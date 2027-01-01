@@ -18,7 +18,7 @@ pub const ID: &str = "documents";
 pub const ENABLED_DOCUMENT_TEMPLATES_TABLE_NAME: &str = "active_templates";
 pub use repo::{
     DocumentDataChangeKind, DocumentDataSnapshotRow, DocumentState,
-    DocumentRevisionInput, issue_document, refresh_document_draft, discard_document_draft,
+    DocumentRevisionInput, issue_document, refresh_document_draft, undo_document_template_change,
     get_latest_snapshot_for_run, get_snapshot_revision_for_run, list_documents,
     get_document_output,
 };

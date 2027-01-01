@@ -39,7 +39,7 @@ async fn store_document_attempt(
         &mut tx,
         &request.profile_name,
         request.document_id,
-        request.expected_revision,
+        request.document_revision,
     )
     .await
     .map_err(crate::documents::status)?;
@@ -99,7 +99,7 @@ async fn store_document_attempt(
                 "draft_version": snapshot.draft_revision,
                 "snapshot_revision": snapshot.revision,
                 "template_version_id": template.id,
-                "template_version": template.version,
+                "template_version": template.template_version.unwrap_or_default(),
                 "template_name": template.template_name,
                 "format": template.format,
                 "source_records": crate::documents::stored_sources::to_json(&snapshot.source_records)

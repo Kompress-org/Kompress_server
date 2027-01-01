@@ -9,7 +9,7 @@ use common::proto::kompress::table_definition::{
 use serde_json::json;
 use server::documents::{
     DocumentFormat, DocumentState, DocumentTemplateRevisionInput,
-    DocumentRevisionInput, discard_document_draft, refresh_document_draft,
+    DocumentRevisionInput, refresh_document_draft, undo_document_template_change,
     get_latest_snapshot_for_run, get_snapshot_revision_for_run, list_enabled_document_templates,
     register_document_template_revision,
 };
@@ -27,12 +27,12 @@ async fn issued_graph(
     db: &sqlx::PgPool,
     document: &server::documents::DocumentDataSnapshotRow,
 ) -> common::proto::kompress::tables_data::RecordVersionGraph {
-    use common::proto::kompress::document_data::{DocumentRevisionRequest, document_data_service_server::DocumentDataService};
+    use common::proto::kompress::document_data::{DocumentRevisionRef, document_data_service_server::DocumentDataService};
     let service = server::documents::grpc::DocumentDataServiceImpl { db_pool: db.clone() };
-    let request = DocumentRevisionRequest {
+    let request = DocumentRevisionRef {
         profile_name: document.profile_name.clone(),
         document_id: document.document_run_id,
-        expected_revision: document.revision,
+        document_revision: document.revision,
     };
     service.get_document_sources(test_support::superadmin_request(request)).await.unwrap().into_inner()
 }
@@ -1656,7 +1656,7 @@ async fn profile_scoped_drafts_issue_and_archive_only_on_request() {
     )
     .await
     .unwrap();
-    assert_eq!((template.version, changed.version), (0, 0));
+    assert_eq!((template.template_version, changed.template_version), (None, None));
     let applied = apply_invoice_template_table(
         &pool,
         ApplyInvoiceTemplateTableRequest {
@@ -1765,7 +1765,7 @@ async fn profile_scoped_drafts_issue_and_archive_only_on_request() {
     let archive = |profile: &str| common::proto::kompress::legal_archive::StoreDocumentRequest {
         profile_name: profile.into(),
         document_id: draft.document_run_id,
-        expected_revision: 2,
+        document_revision: 2,
         ..Default::default()
     };
     let entry =
@@ -1932,7 +1932,7 @@ async fn profile_scoped_drafts_issue_and_archive_only_on_request() {
 async fn document_reads_show_archive_entry_only_to_legal_archive_readers() {
     use common::proto::kompress::document_data::document_data_service_server::DocumentDataService;
     use common::proto::kompress::document_data::{
-        GetDocumentRequest, GetDocumentRevisionRequest, GetDocumentsRequest,
+        DocumentRevisionRef, GetDocumentRequest, GetDocumentsRequest,
     };
     use common::proto::kompress::tables_data::PostTableDataRequest;
     use server::auth::{jwt::Claims, middleware::AuthenticatedUser, rbac};
@@ -1978,9 +1978,9 @@ async fn document_reads_show_archive_entry_only_to_legal_archive_readers() {
         let version = service
             .get_document_revision(as_role(
                 role,
-                GetDocumentRevisionRequest {
+                DocumentRevisionRef {
                     document_id,
-                    revision: 1,
+                    document_revision: 1,
                     profile_name: profile_name.into(),
                 },
             ))
@@ -2125,7 +2125,7 @@ async fn document_reads_show_archive_entry_only_to_legal_archive_readers() {
         common::proto::kompress::legal_archive::StoreDocumentRequest {
             profile_name: profile_name.clone(),
             document_id,
-            expected_revision: 1,
+            document_revision: 1,
             ..Default::default()
         },
         None,
@@ -2890,11 +2890,15 @@ async fn source_edits_preserve_issued_documents_and_copied_issue_numbers() {
     let rejected = server::tables_data::post_table_data(&pool, reference(), &indexer).await.unwrap_err();
     assert_eq!(rejected.metadata().get("kompress-message-key").unwrap(), "server-document-link-draft");
 
-    assert!(discard_document_draft(&pool, revision(1)).await.is_err());
+    // The first draft is no issued version, and there is no earlier layout to take back.
+    assert!(draft.issued_versions.is_empty());
+    assert_eq!(draft.draft.as_ref().map(|draft| (draft.prospective_version, draft.document_revision)), Some((1, 1)));
+    assert!(undo_document_template_change(&pool, revision(1)).await.is_err());
     issue_document(&pool, revision(1)).await.unwrap();
     let issued = get_latest_snapshot_for_run(&pool, &profile, draft.document_run_id).await.unwrap().unwrap();
     assert_eq!(issued.source_records[0].member_index, Some(0));
-    assert_eq!(issued.history[0].template_version, Some(1));
+    assert_eq!(issued.issued_versions[0].template_version, Some(1));
+    assert!(issued.draft.is_none(), "an issued document is no draft");
     edit_source(&pool, &source, "Number", "F-2").await;
     let edited = get_snapshot_revision_for_run(&pool, &profile, draft.document_run_id, Some(2)).await.unwrap().unwrap();
     assert_eq!((edited.document_version, edited.draft_revision), (2, 1));
@@ -2926,8 +2930,10 @@ async fn source_edits_preserve_issued_documents_and_copied_issue_numbers() {
     let first_link = server::tables_data::post_table_data(&pool, with_snapshot(draft.id), &indexer).await.unwrap();
     let during = get_latest_snapshot_for_run(&pool, &profile, draft.document_run_id).await.unwrap().unwrap();
     assert_eq!(during.id, draft.id);
-    assert_eq!(during.history.last().unwrap().last_revision, edited.revision);
-    assert!(!during.history.last().unwrap().issued);
+    assert_eq!(during.issued_versions.len(), 1, "a draft is no version");
+    let waiting = during.draft.as_ref().unwrap();
+    assert_eq!((waiting.prospective_version, waiting.first_revision), (2, edited.revision));
+    assert_eq!((waiting.document_revision, waiting.draft_revision), (edited.revision, 1));
 
     // Two issues can pin the same locked input, including a layout-only change.
     let read_invoice = || server::tables_data::get_table_data(&pool, GetTableDataRequest {
@@ -2944,7 +2950,9 @@ async fn source_edits_preserve_issued_documents_and_copied_issue_numbers() {
     assert_eq!(printable.snapshot_id, edited.id);
     assert_eq!(printable.document_id, draft.document_run_id);
     assert_eq!(printable.document_version, 2);
-    assert_eq!(printable.history.len(), 2);
+    assert_eq!(printable.document_revision, edited.revision);
+    assert_eq!(printable.issued_versions.iter().map(|version| version.issued_revision).collect::<Vec<_>>(), [1, edited.revision]);
+    assert!(printable.draft.is_none());
     let rows = server::documents::list_documents(&pool, &profile, None, None, None, None, 10).await.unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].data["invoice"]["number"], "F-2");
@@ -2956,7 +2964,7 @@ async fn source_edits_preserve_issued_documents_and_copied_issue_numbers() {
     assert_eq!(issued_text(&first_graph, &original.source_records[0], "Number"), "F-1");
     let second_graph = issued_graph(&pool, &rows[0]).await;
     assert_eq!(issued_text(&second_graph, &printable.source_records[0], "Number"), "F-2");
-    assert_eq!(printable.history[1].template_version, Some(1));
+    assert_eq!(printable.issued_versions[1].template_version, Some(1));
 
     let layout = |source: &str| DocumentTemplateRevisionInput {
         template_name: template.template_name.clone(),
@@ -2980,17 +2988,19 @@ async fn source_edits_preserve_issued_documents_and_copied_issue_numbers() {
     let incompatible = register_document_template_revision(&pool, layout("{{other}}")).await.unwrap();
     assert!(apply_invoice_template_table(&pool, apply(incompatible.id)).await.is_err());
     let alternate = register_document_template_revision(&pool, layout("New {{invoice.number}}")).await.unwrap();
-    assert_eq!(alternate.version, 0);
+    assert_eq!(alternate.template_version, None);
     apply_invoice_template_table(&pool, apply(alternate.id)).await.unwrap();
     let unchanged = get_latest_snapshot_for_run(&pool, &profile, draft.document_run_id).await.unwrap().unwrap();
-    assert_eq!(unchanged.history.len(), 2);
+    assert_eq!(unchanged.issued_versions.len(), 2);
+    assert!(unchanged.draft.is_none());
     let preview = refresh_document_draft(&pool, revision(edited.revision), Some(alternate.id), None).await.unwrap();
     assert_eq!(preview.template_revision_id, alternate.id);
     assert_eq!(preview.data, edited.data);
     assert_eq!(preview.state, DocumentState::Draft);
     assert!(server::documents::get_document_output(&pool, &profile, draft.document_run_id, preview.revision).await.is_err());
-    let restored = discard_document_draft(&pool, revision(preview.revision)).await.unwrap();
+    let restored = undo_document_template_change(&pool, revision(preview.revision)).await.unwrap();
     assert_eq!(restored.id, edited.id);
+    assert!(restored.draft.is_none());
     let next = refresh_document_draft(&pool, revision(edited.revision), Some(alternate.id), None).await.unwrap();
     assert!(next.revision > preview.revision);
     assert!(issue_document(&pool, revision(preview.revision)).await.is_err());
@@ -2998,7 +3008,9 @@ async fn source_edits_preserve_issued_documents_and_copied_issue_numbers() {
     let third = get_latest_snapshot_for_run(&pool, &profile, draft.document_run_id).await.unwrap().unwrap();
     assert_eq!(third.document_version, 3);
     assert_eq!(issued_text(&issued_graph(&pool, &third).await, &third.source_records[0], "Number"), "F-2");
-    assert_eq!(third.history[2].template_version, Some(2));
+    assert_eq!(third.issued_versions[2].template_version, Some(2));
+    // The number of the draft that was taken back is skipped, so the versions say where they begin.
+    assert_eq!((third.issued_versions[2].first_revision, third.issued_versions[2].issued_revision), (next.revision, next.revision));
     assert_eq!(read_invoice().await.unwrap().data, protected);
     server::tables_data::remove_manual_lock(
         &pool, &profile, "invoices", source.record_id, locked.record_revision, None, "reviewed",
@@ -3023,15 +3035,16 @@ async fn source_edits_preserve_issued_documents_and_copied_issue_numbers() {
     edit_source(&pool, &source, "Number", "F-3").await;
     let pending = get_latest_snapshot_for_run(&pool, &profile, draft.document_run_id).await.unwrap().unwrap();
     assert_eq!(pending.id, third.id);
-    let stale = pending.history.last().unwrap().last_revision;
+    let stale = pending.draft.as_ref().unwrap().document_revision;
     let pending = get_snapshot_revision_for_run(&pool, &profile, draft.document_run_id, Some(stale)).await.unwrap().unwrap();
     assert_eq!(pending.template_revision_id, alternate.id);
     edit_source(&pool, &source, "Number", "F-2").await;
     let reverted = get_latest_snapshot_for_run(&pool, &profile, draft.document_run_id).await.unwrap().unwrap();
-    assert_eq!(reverted.history.len(), 3);
+    assert_eq!(reverted.issued_versions.len(), 3);
+    assert!(reverted.draft.is_none());
     edit_source(&pool, &source, "Number", "F-4").await;
     let fourth = get_latest_snapshot_for_run(&pool, &profile, draft.document_run_id).await.unwrap().unwrap();
-    let working = revision(fourth.history.last().unwrap().last_revision);
+    let working = revision(fourth.draft.as_ref().unwrap().document_revision);
     assert!(refresh_document_draft(&pool, working.clone(), Some(alternate.id), None).await.is_err());
     let same = refresh_document_draft(&pool, working.clone(), None, None).await.unwrap();
     assert_eq!(same.template_revision_id, alternate.id);
@@ -3050,7 +3063,7 @@ async fn source_edits_preserve_issued_documents_and_copied_issue_numbers() {
     assert_eq!(named, 0);
     assert_eq!(server::documents::get_document_output(&pool, &profile, draft.document_run_id, third.revision)
         .await.unwrap().content, b"New F-2");
-    let versions: Vec<_> = fourth.history.iter()
+    let versions: Vec<_> = fourth.issued_versions.iter()
         .map(|issue| (issue.document_version, issue.template_version))
         .collect();
     assert_eq!(versions, [
@@ -3060,7 +3073,7 @@ async fn source_edits_preserve_issued_documents_and_copied_issue_numbers() {
         (4, Some(3)),
     ]);
     let reused = register_document_template_revision(&pool, layout("New {{invoice.number}}")).await.unwrap();
-    assert_eq!((reused.id, reused.version), (alternate.id, 2));
+    assert_eq!((reused.id, reused.template_version), (alternate.id, Some(2)));
 
 }
 
@@ -3133,10 +3146,10 @@ async fn archiving_a_document_revision_again_returns_the_stored_entry() {
             insert_source_row(&pool, &profile, "invoices", &[("Number", Kind::Text("A-1".into()))])
                 .await;
         let generated = automatic_document(&pool, &profile, &template.template_name, invoice.record_id).await;
-        let request = |expected_revision| StoreDocumentRequest {
+        let request = |document_revision| StoreDocumentRequest {
             profile_name: profile.clone(),
             document_id: generated.document_run_id,
-            expected_revision,
+            document_revision,
             ..Default::default()
         };
         let revision = |expected_revision| DocumentRevisionInput {
@@ -3167,8 +3180,8 @@ async fn archiving_a_document_revision_again_returns_the_stored_entry() {
         edit_source(&pool, &invoice, "Number", "A-1 updated").await;
         let pending = get_latest_snapshot_for_run(&pool, &profile, run).await.unwrap().unwrap();
         assert_eq!(pending.id, generated.id);
-        assert_eq!(pending.history.len(), 2);
-        assert!(!pending.history[1].issued);
+        assert_eq!(pending.issued_versions.len(), 1);
+        assert_eq!(pending.draft.as_ref().map(|draft| draft.document_revision), Some(2));
         assert!(store_document(&db, request(2), None).await.is_err());
         assert!(server::documents::get_document_output(&pool, &profile, run, 2).await.is_err());
 
@@ -3197,8 +3210,8 @@ async fn archiving_a_document_revision_again_returns_the_stored_entry() {
         edit_source(&pool, &invoice, "Number", "Changed after archiving").await;
         let reopened = get_latest_snapshot_for_run(&pool, &profile, run).await.unwrap().unwrap();
         assert_eq!(reopened.id, current.id);
-        assert_eq!(reopened.history.len(), 3);
-        assert!(!reopened.history[2].issued);
+        assert_eq!(reopened.issued_versions.len(), 2);
+        assert_eq!(reopened.draft.as_ref().map(|draft| draft.prospective_version), Some(3));
         let metadata: serde_json::Value = serde_json::from_str(&first.metadata_json).unwrap();
         match format {
             DocumentFormat::Typst => {
@@ -3527,7 +3540,7 @@ async fn invoice_paths_follow_declared_links_and_reject_scalar_hops() {
 #[serial_test::serial]
 async fn an_empty_required_link_is_null_and_the_template_decides() {
     use common::proto::kompress::document_data::{
-        DocumentRevisionRequest, RenderDocumentPreviewRequest,
+        DocumentRevisionRef, RenderDocumentPreviewRequest,
         document_data_service_server::DocumentDataService, render_document_preview_request::Source,
     };
     use common::proto::kompress::table_definition::{LinkMode, SetColumnRequiredRequest};
@@ -3596,10 +3609,10 @@ async fn an_empty_required_link_is_null_and_the_template_decides() {
     assert_eq!(refreshed.data, json!({"buyer": {"name": null}}));
     let service = server::documents::grpc::DocumentDataServiceImpl { db_pool: db.clone() };
     let pdf = service.render_document_preview(test_support::superadmin_request(RenderDocumentPreviewRequest {
-        source: Some(Source::Revision(DocumentRevisionRequest {
+        source: Some(Source::DocumentRevision(DocumentRevisionRef {
             profile_name: profile.clone(),
             document_id: refreshed.document_run_id,
-            expected_revision: refreshed.revision,
+            document_revision: refreshed.revision,
         })),
         ..Default::default()
     })).await.unwrap().into_inner();
@@ -3686,19 +3699,22 @@ async fn lookup_refresh_preserves_the_layout_and_requires_review_before_issue() 
     assert_eq!(latest.revision, 3);
     assert_eq!(latest.data["buyer"]["name"], "Third");
     assert_eq!(latest.template_revision_id, original.id);
-    assert_eq!(latest.history[0].template_version, None);
+    assert!(latest.issued_versions.is_empty());
+    assert_eq!(latest.draft.as_ref().map(|draft| (draft.first_revision, draft.draft_revision)), Some((1, 3)));
     assert!(issue_document(&db, revision(2)).await.is_err());
     issue_document(&db, revision(3)).await.unwrap();
     let issued = get_latest_snapshot_for_run(&db, &profile, draft.document_run_id).await.unwrap().unwrap();
     assert_eq!(issued.state, DocumentState::Issued);
-    assert_eq!(issued.history[0].template_version, Some(1));
+    assert_eq!(issued.issued_versions[0].template_version, Some(1));
+    assert_eq!((issued.issued_versions[0].first_revision, issued.issued_versions[0].issued_revision), (1, 3));
     assert_eq!(issued.source_records[0].member_index, Some(0));
     assert_eq!(issued.source_records[1].member_index, Some(1));
     assert_eq!(refresh_document_draft(&db, revision(3), None, None).await.unwrap().id, issued.id);
     edit_source(&db, &buyer, "Name", "Fourth").await;
     assert_eq!(issued_text(&issued_graph(&db, &issued).await, &issued.source_records[1], "Name"), "Third");
     let unchanged = get_latest_snapshot_for_run(&db, &profile, draft.document_run_id).await.unwrap().unwrap();
-    assert_eq!(unchanged.history.len(), 1);
+    assert_eq!(unchanged.issued_versions.len(), 1);
+    assert!(unchanged.draft.is_none());
     let next = refresh_document_draft(&db, revision(3), None, None).await.unwrap();
     assert_eq!(next.state, DocumentState::Draft);
     assert_eq!((next.document_version, next.revision), (2, 4));
@@ -3732,7 +3748,7 @@ async fn lookup_refresh_preserves_the_layout_and_requires_review_before_issue() 
 #[serial_test::serial]
 async fn template_design_changes_keep_the_bound_data() {
     use common::proto::kompress::document_data::{
-        DocumentRevisionRequest, IssueDocumentRequest,
+        DocumentRevisionRef, IssueDocumentRequest,
         document_data_service_server::DocumentDataService,
     };
     use common::proto::kompress::table_definition::{
@@ -3825,9 +3841,9 @@ async fn template_design_changes_keep_the_bound_data() {
         let mapped = bindings(&profile, full.id).await;
         assert_eq!(mapped.len(), 4);
 
-        let revision = |document: &DocumentDataSnapshotRow| DocumentRevisionRequest {
+        let revision = |document: &DocumentDataSnapshotRow| DocumentRevisionRef {
             profile_name: profile.clone(), document_id: document.document_run_id,
-            expected_revision: document.revision,
+            document_revision: document.revision,
         };
         let invoice = async |number: &str| {
             let invoice = insert_source_row(&db, &profile, "invoices", &[
@@ -3847,7 +3863,7 @@ async fn template_design_changes_keep_the_bound_data() {
         let documents = server::documents::grpc::DocumentDataServiceImpl { db_pool: db.clone() };
         documents.issue_document(as_writer(writer, IssueDocumentRequest {
             expected_closure: None,
-            revision: Some(revision(&issued)),
+            expected_revision: Some(revision(&issued)),
         })).await.unwrap();
         let output = server::documents::get_document_output(
             &db, &profile, issued.document_run_id, issued.revision,

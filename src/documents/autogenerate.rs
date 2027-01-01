@@ -957,7 +957,7 @@ mod tests {
             template_name: "Invoice".into(),
             input_table_name: "invoices".into(),
             format: DocumentFormat::PlainText,
-            version: 1,
+            template_version: Some(1),
             source_code: concat!(
                 r#"{{ Zakazka."C.Faktury" }} {{ Zakazka.C.Faktury }} {{ adresar.tel. }} "#,
                 r#"{{ #items }}{{ Tovar.DPH % }} {{ Tovar."ref." }}{{ /items }}"#

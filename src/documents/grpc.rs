@@ -270,9 +270,9 @@ impl DocumentDataService for DocumentDataServiceImpl {
     ) -> Result<Response<GetDocumentResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let actor = actor(&request);
-        let RefreshDocumentDraftRequest { revision, apply_template_revision_id } = request.into_inner();
-        let request = revision.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-22104cfc3a60"))?;
-        match self.require_edit(&role, &request.profile_name, request.document_id, request.expected_revision, apply_template_revision_id).await {
+        let RefreshDocumentDraftRequest { expected_revision, apply_template_revision_id } = request.into_inner();
+        let request = expected_revision.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-22104cfc3a60"))?;
+        match self.require_edit(&role, &request.profile_name, request.document_id, request.document_revision, apply_template_revision_id).await {
             Ok(_) => {}
             // Opening an issue also asks for a possible working draft. Once detached or
             // without one of its columns, a template has no live inputs. Keep the last issued version.
@@ -290,17 +290,18 @@ impl DocumentDataService for DocumentDataServiceImpl {
         Ok(Response::new(GetDocumentResponse { document: self.visible_document(&role, &profile, Some(draft)).await? }))
     }
 
-    async fn discard_document_draft(
+    async fn undo_document_template_change(
         &self,
-        request: Request<DocumentRevisionRequest>,
+        request: Request<UndoDocumentTemplateChangeRequest>,
     ) -> Result<Response<GetDocumentResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
-        let request = request.into_inner();
-        self.require_edit(&role, &request.profile_name, request.document_id, request.expected_revision, None).await?;
+        let request = request.into_inner().expected_revision
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-22104cfc3a60"))?;
+        self.require_edit(&role, &request.profile_name, request.document_id, request.document_revision, None).await?;
         let profile = request.profile_name.clone();
-        let issued = repo::discard_document_draft(&self.db_pool, request.into())
+        let document = repo::undo_document_template_change(&self.db_pool, request.into())
             .await.map_err(repo::status)?;
-        Ok(Response::new(GetDocumentResponse { document: self.visible_document(&role, &profile, Some(issued)).await? }))
+        Ok(Response::new(GetDocumentResponse { document: self.visible_document(&role, &profile, Some(document)).await? }))
     }
 
     async fn get_document_renderer(
@@ -319,13 +320,13 @@ impl DocumentDataService for DocumentDataServiceImpl {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let mut input = request.into_inner();
         match input.source.take() {
-            Some(Source::Revision(revision)) => {
+            Some(Source::DocumentRevision(revision)) => {
                 if !input.data_json.is_empty() || !input.profile_name.is_empty() {
                     return Err(Status::invalid_argument("A stored revision supplies its own profile and input"));
                 }
                 let profile = &revision.profile_name;
                 let id = revision.document_id;
-                let number = revision.expected_revision;
+                let number = revision.document_revision;
                 let snapshot = self.require_document(&role, profile, id, number).await?;
                 if snapshot.state == repo::DocumentState::Issued {
                     let output = repo::get_document_output(&self.db_pool, profile, id, number).await.map_err(repo::status)?;
@@ -376,17 +377,17 @@ impl DocumentDataService for DocumentDataServiceImpl {
 
     async fn get_document_output(
         &self,
-        request: Request<DocumentRevisionRequest>,
+        request: Request<DocumentRevisionRef>,
     ) -> Result<Response<DocumentOutput>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let request = request.into_inner();
-        self.require_document(&role, &request.profile_name, request.document_id, request.expected_revision)
+        self.require_document(&role, &request.profile_name, request.document_id, request.document_revision)
             .await?;
         let output = repo::get_document_output(
             &self.db_pool,
             &request.profile_name,
             request.document_id,
-            request.expected_revision,
+            request.document_revision,
         )
         .await
         .map_err(repo::status)?;
@@ -395,12 +396,12 @@ impl DocumentDataService for DocumentDataServiceImpl {
 
     async fn get_document_sources(
         &self,
-        request: Request<DocumentRevisionRequest>,
+        request: Request<DocumentRevisionRef>,
     ) -> Result<Response<common::proto::kompress::tables_data::RecordVersionGraph>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let request = request.into_inner();
         let document = self.require_document(
-            &role, &request.profile_name, request.document_id, request.expected_revision,
+            &role, &request.profile_name, request.document_id, request.document_revision,
         ).await?;
         let mut tx = self.db_pool.begin().await.map_err(crate::error::database)?;
         let data = sqlx::query_scalar::<_, Vec<u8>>(
@@ -426,9 +427,9 @@ impl DocumentDataService for DocumentDataServiceImpl {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let actor = actor(&request)
             .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-3cef941d4635"))?;
-        let IssueDocumentRequest { revision, expected_closure } = request.into_inner();
-        let request = revision.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-22104cfc3a60"))?;
-        self.require_edit(&role, &request.profile_name, request.document_id, request.expected_revision, None)
+        let IssueDocumentRequest { expected_revision, expected_closure } = request.into_inner();
+        let request = expected_revision.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-22104cfc3a60"))?;
+        self.require_edit(&role, &request.profile_name, request.document_id, request.document_revision, None)
             .await?;
         let issued_at = repo::issue_document(
             &self.db_pool, request.into(), actor, expected_closure,
@@ -527,7 +528,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
 
     async fn get_document_revision(
         &self,
-        request: Request<GetDocumentRevisionRequest>,
+        request: Request<DocumentRevisionRef>,
     ) -> Result<Response<GetDocumentRevisionResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let request = request.into_inner();
@@ -535,7 +536,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
             &self.db_pool,
             &request.profile_name,
             request.document_id,
-            Some(request.revision),
+            Some(request.document_revision),
         )
         .await
         .map_err(repo::status)?;
@@ -557,7 +558,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
             &self.db_pool,
             &request.profile_name,
             request.document_id,
-            Some(request.revision),
+            Some(request.document_revision),
         )
         .await
         .map_err(repo::status)?;
@@ -586,12 +587,12 @@ impl DocumentDataService for DocumentDataServiceImpl {
     }
 }
 
-impl From<DocumentRevisionRequest> for repo::DocumentRevisionInput {
-    fn from(request: DocumentRevisionRequest) -> Self {
+impl From<DocumentRevisionRef> for repo::DocumentRevisionInput {
+    fn from(request: DocumentRevisionRef) -> Self {
         Self {
             profile_name: request.profile_name,
             document_run_id: request.document_id,
-            expected_revision: request.expected_revision,
+            expected_revision: request.document_revision,
         }
     }
 }
@@ -725,10 +726,11 @@ fn snapshot_to_document(
         source_records: snapshot.source_records,
         data_json: snapshot.data.to_string(),
         change_kind: DocumentDataChangeKind::from(snapshot.change_kind).into(),
-        revision: snapshot.revision,
+        document_revision: snapshot.revision,
         draft_revision: snapshot.draft_revision,
         document_version: snapshot.document_version,
-        history: snapshot.history,
+        issued_versions: snapshot.issued_versions,
+        draft: snapshot.draft,
         created_at: snapshot.created_at.to_string(),
         updated_at: snapshot.updated_at.to_string(),
         template_revision_id: snapshot.template_revision_id,
@@ -762,7 +764,7 @@ pub(crate) fn template_revision_to_proto(
         owned_by_me: revision.profile_id.is_some() && actor.is_some() && revision.owner == actor,
         has_issued_documents: revision.has_issued_documents,
         template_name: revision.template_name,
-        version: revision.version,
+        template_version: revision.template_version,
         source_code: revision.source_code,
         source_sha256: revision.source_sha256,
         renderer_version: revision.renderer_version,

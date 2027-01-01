@@ -63,7 +63,7 @@ impl LegalArchive for LegalArchiveService {
             &self.db_pool,
             &input.profile_name,
             input.document_id,
-            Some(input.expected_revision),
+            Some(input.document_revision),
         )
         .await
         .map_err(crate::documents::status)?

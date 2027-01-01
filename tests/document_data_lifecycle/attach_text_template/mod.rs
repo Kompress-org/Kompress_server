@@ -170,7 +170,7 @@ impl Fixture {
             DocumentRevisionInput {
                 profile_name: self.profile.clone(),
                 document_run_id: draft.document_id,
-                expected_revision: draft.revision,
+                expected_revision: draft.document_revision,
             },
         )
         .await
@@ -181,7 +181,7 @@ impl Fixture {
             &self.db,
             &self.profile,
             draft.document_id,
-            draft.revision,
+            draft.document_revision,
         )
         .await
         .unwrap()
@@ -571,7 +571,7 @@ async fn both_invoice_files_print_existing_orders_2508_and_2509_exactly() {
     );
     let revised = f.open(&invoice, domestic).await.unwrap();
     assert_eq!(revised.document_id, first.document_id);
-    assert!(revised.revision > first.revision);
+    assert!(revised.document_revision > first.document_revision);
     f.issue(&revised).await.unwrap();
     let european = f.open(&invoice_eu, eu).await.unwrap();
     f.issue(&european).await.unwrap();
@@ -866,7 +866,7 @@ async fn issuing_and_confirming_profile_deletion_cannot_both_commit() {
     let reviewed = f.review_local(design.id).await.unwrap();
     let issue = server::documents::issue_document(&f.db, DocumentRevisionInput {
         profile_name: f.profile.clone(), document_run_id: draft.document_id,
-        expected_revision: draft.revision,
+        expected_revision: draft.document_revision,
     }, f.writer, None);
     let (issued, removed) = tokio::join!(issue, f.remove_local_review(design.id, reviewed));
     assert_ne!(issued.is_ok(), removed.is_ok());
@@ -900,7 +900,7 @@ async fn administrator_edits_preserve_profile_template_history_and_block_owner_d
     assert_eq!(latest.template_id, first.template_id);
     let pending = refresh_document_draft(&f.db, DocumentRevisionInput {
         profile_name: f.profile.clone(), document_run_id: draft.document_id,
-        expected_revision: draft.revision,
+        expected_revision: draft.document_revision,
     }, Some(latest.id), Some(f.writer)).await.unwrap();
     assert_eq!(pending.state, DocumentState::Draft);
     assert_eq!(pending.template_revision_id, latest.id);
@@ -1053,23 +1053,23 @@ async fn detached_issue_opens_and_prints_and_the_saved_template_can_be_attached_
     }).await.unwrap();
     assert_eq!(f.review(template.template_revision_id).await.unwrap_err().code(), Code::FailedPrecondition);
     let service = DocumentDataServiceImpl { db_pool: f.db.clone() };
-    let revision = docs::DocumentRevisionRequest {
-        profile_name: f.profile.clone(), document_id: first.document_id, expected_revision: first.revision,
+    let revision = docs::DocumentRevisionRef {
+        profile_name: f.profile.clone(), document_id: first.document_id, document_revision: first.document_revision,
     };
     let opened = service.refresh_document_draft(f.request(docs::RefreshDocumentDraftRequest {
-        revision: Some(revision.clone()), apply_template_revision_id: None,
+        expected_revision: Some(revision.clone()), apply_template_revision_id: None,
     })).await.unwrap().into_inner().document.unwrap();
     assert_eq!(opened.state(), docs::DocumentState::Issued);
     let printed = service.get_document_output(f.request(revision.clone())).await.unwrap().into_inner();
     assert_eq!(printed.content, b"2508");
-    let earlier = service.get_document_revision(f.request(docs::GetDocumentRevisionRequest {
-        profile_name: f.profile.clone(), document_id: draft.document_id, revision: draft.revision,
+    let earlier = service.get_document_revision(f.request(docs::DocumentRevisionRef {
+        profile_name: f.profile.clone(), document_id: draft.document_id, document_revision: draft.document_revision,
     })).await.unwrap().into_inner().document.unwrap();
     assert_eq!(earlier.state(), docs::DocumentState::Draft);
     assert!(earlier.data_json.contains("2507"));
     let text_of_draft = service.get_document_template_revision(f.request(docs::GetDocumentTemplateRevisionRequest {
         profile_name: f.profile.clone(), document_id: draft.document_id,
-        revision: draft.revision, template_revision_id: draft.template_revision_id,
+        document_revision: draft.document_revision, template_revision_id: draft.template_revision_id,
     })).await.unwrap().into_inner().template_revision;
     assert!(text_of_draft.is_some());
     apply_invoice_template_table(&f.db, template.clone()).await.unwrap();
@@ -1084,7 +1084,7 @@ async fn detached_issue_opens_and_prints_and_the_saved_template_can_be_attached_
     let changed = f.template("invoice", "No. {{ Zakazka.Number }}", vec![]).await;
     apply_invoice_template_table(&f.db, changed.clone()).await.unwrap();
     let draft = service.refresh_document_draft(f.request(docs::RefreshDocumentDraftRequest {
-        revision: Some(revision), apply_template_revision_id: Some(changed.template_revision_id),
+        expected_revision: Some(revision), apply_template_revision_id: Some(changed.template_revision_id),
     })).await.unwrap().into_inner().document.unwrap();
     assert_eq!(draft.state(), docs::DocumentState::Draft);
     assert_eq!(draft.template_revision_id, changed.template_revision_id);
@@ -1106,12 +1106,12 @@ async fn a_reader_can_open_and_refresh_the_first_preview_but_cannot_issue_it() {
     f.insert("Tovar", &[("Name", text("Book")), ("Order", link(order))]).await;
     let revised = f.open(&template, order).await.unwrap();
     assert_eq!(first.document_id, revised.document_id);
-    assert!(revised.revision > first.revision);
+    assert!(revised.document_revision > first.document_revision);
     assert!(revised.data_json.contains("Book"));
     let service = DocumentDataServiceImpl { db_pool: f.db.clone() };
     let error = service.issue_document(f.request(docs::IssueDocumentRequest {
-        revision: Some(docs::DocumentRevisionRequest {
-            profile_name: f.profile.clone(), document_id: revised.document_id, expected_revision: revised.revision,
+        expected_revision: Some(docs::DocumentRevisionRef {
+            profile_name: f.profile.clone(), document_id: revised.document_id, document_revision: revised.document_revision,
         }),
         ..Default::default()
     })).await.unwrap_err();
@@ -1170,7 +1170,7 @@ async fn projected_columns_follow_their_sources_until_issue_and_then_stay_frozen
     f.rename("Buyer", "Firma", "Owner").await;
     f.rename("Company", "Name", "Title").await;
     let updated = f.open(&template, order).await.unwrap();
-    assert!(updated.revision > first.revision);
+    assert!(updated.document_revision > first.document_revision);
     f.issue(&updated).await.unwrap();
     edit_source(&f.db, stock, "Tovar", "Pen").await;
     let owner = updated.source_records.iter().find(|source| source.table_name == "Company").unwrap();
@@ -1440,8 +1440,8 @@ async fn a_lost_column_hides_neither_other_documents_nor_an_issued_one() {
     listed.sort();
     assert_eq!(listed, [issued.document_id, other.document_id]);
     let opened = service.refresh_document_draft(f.request(docs::RefreshDocumentDraftRequest {
-        revision: Some(docs::DocumentRevisionRequest {
-            profile_name: f.profile.clone(), document_id: issued.document_id, expected_revision: issued.revision,
+        expected_revision: Some(docs::DocumentRevisionRef {
+            profile_name: f.profile.clone(), document_id: issued.document_id, document_revision: issued.document_revision,
         }),
         apply_template_revision_id: None,
     })).await.unwrap().into_inner().document.unwrap();
@@ -1962,7 +1962,7 @@ async fn text_and_typst_share_one_table_family_in_either_creation_order() {
             assert_eq!(serde_json::from_str::<serde_json::Value>(&draft.data_json).unwrap(), expected);
             f.issue(draft).await.unwrap();
             let output = server::documents::get_document_output(
-                &f.db, &f.profile, draft.document_id, draft.revision,
+                &f.db, &f.profile, draft.document_id, draft.document_revision,
             ).await.unwrap();
             assert_eq!(output.format(), docs::DocumentFormat::from(format));
             match format {
@@ -2138,7 +2138,7 @@ async fn failed_typst_render_leaves_the_reviewed_draft_unissued() {
     assert_eq!(saved.snapshot_id, draft.snapshot_id);
     assert_eq!(saved.state(), docs::DocumentState::Draft);
     assert!(server::documents::get_document_output(
-        &f.db, &f.profile, draft.document_id, draft.revision,
+        &f.db, &f.profile, draft.document_id, draft.document_revision,
     ).await.is_err());
 }
 
@@ -2543,9 +2543,9 @@ async fn document_reader_previews_only_the_authorized_revision_and_its_stored_da
     let draft = f.open(&template, order).await.unwrap();
     let service = f.service();
     let mut request = docs::RenderDocumentPreviewRequest {
-        source: Some(Source::Revision(docs::DocumentRevisionRequest {
+        source: Some(Source::DocumentRevision(docs::DocumentRevisionRef {
             profile_name: f.profile.clone(), document_id: draft.document_id,
-            expected_revision: draft.revision,
+            document_revision: draft.document_revision,
         })),
         ..Default::default()
     };

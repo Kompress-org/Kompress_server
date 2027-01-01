@@ -30,7 +30,8 @@ pub struct DocumentTemplateRevisionRow {
     pub template_name: String,
     pub input_table_name: String,
     pub format: DocumentFormat,
-    pub version: i32,
+    /// The permanent number. A template has none before the first issue with it.
+    pub template_version: Option<i32>,
     pub source_code: String,
     pub source_sha256: String,
     pub renderer_version: String,
@@ -407,7 +408,7 @@ pub(crate) async fn get_on(
     id: i64,
 ) -> Result<Option<DocumentTemplateRevisionRow>> {
     let row = sqlx::query_as::<_, TemplateRevisionRecord>(
-        r#"SELECT version_row.id, version_row.template_id, COALESCE(issued.version_number, 0) AS version,
+        r#"SELECT version_row.id, version_row.template_id, issued.version_number AS template_version,
                   version_row.source_code,
                   version_row.source_sha256, version_row.renderer_version,
                   version_row.pdf_layout,
@@ -447,7 +448,7 @@ pub async fn list_document_templates(
     let mut tx = db.begin().await?;
     require_available(&mut tx).await?;
     let rows = sqlx::query_as::<_, TemplateRevisionRecord>(
-        r#"SELECT version_row.id, version_row.template_id, COALESCE(issued.version_number, 0) AS version,
+        r#"SELECT version_row.id, version_row.template_id, issued.version_number AS template_version,
                   version_row.source_code,
                   version_row.source_sha256, version_row.renderer_version,
                   version_row.pdf_layout,
@@ -482,7 +483,7 @@ pub async fn list_enabled_document_templates(
     let mut tx = db.begin().await?;
     let context = super::repo::profile_context(&mut tx, profile).await?;
     let rows = sqlx::query_as::<_, TemplateRevisionRecord>(
-        r#"SELECT version_row.id, version_row.template_id, COALESCE(issued.version_number, 0) AS version,
+        r#"SELECT version_row.id, version_row.template_id, issued.version_number AS template_version,
                   version_row.source_code,
                   version_row.source_sha256, version_row.renderer_version,
                   version_row.pdf_layout,
@@ -565,7 +566,7 @@ struct TemplateRevisionRecord {
     template_name: String,
     input_table_name: String,
     format: DocumentFormat,
-    version: i32,
+    template_version: Option<i32>,
     source_code: String,
     source_sha256: String,
     renderer_version: String,
@@ -584,7 +585,7 @@ fn decode(row: TemplateRevisionRecord) -> DocumentTemplateRevisionRow {
         template_name: row.template_name,
         input_table_name: row.input_table_name,
         format: row.format,
-        version: row.version,
+        template_version: row.template_version,
         source_code: row.source_code,
         source_sha256: row.source_sha256,
         renderer_version: row.renderer_version,

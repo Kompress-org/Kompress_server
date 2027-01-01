@@ -1380,7 +1380,7 @@ async fn attached_text_keeps_its_closing_rule_and_reserves_the_final_state(pool:
         assert_eq!(draft.issue_closure, (state == "f").then(|| rule.clone()));
         assert_eq!(versions(id).await, 0);
         documents::issue_document(db, DocumentRevisionInput {
-            profile_name: YEAR.into(), document_run_id: draft.document_id, expected_revision: draft.revision,
+            profile_name: YEAR.into(), document_run_id: draft.document_id, expected_revision: draft.document_revision,
         }, actor, draft.issue_closure).await.unwrap();
         assert_eq!(get(&f, "orders", id).await.data["State"], after);
         if state == "k" {
@@ -1388,14 +1388,14 @@ async fn attached_text_keeps_its_closing_rule_and_reserves_the_final_state(pool:
             // The copy is issued already. At "f" the same text comes back as a draft that closes the record.
             edit(&f, "decisions", posting, &[("Value", text("f").to_proto().into())]).await.unwrap();
             let closing = service.refresh_document_draft(request(actor, docs::RefreshDocumentDraftRequest {
-                revision: Some(docs::DocumentRevisionRequest {
-                    profile_name: YEAR.into(), document_id: draft.document_id, expected_revision: draft.revision,
+                expected_revision: Some(docs::DocumentRevisionRef {
+                    profile_name: YEAR.into(), document_id: draft.document_id, document_revision: draft.document_revision,
                 }),
                 apply_template_revision_id: None,
             })).await.unwrap().into_inner().document.unwrap();
             assert_eq!(closing.issue_closure.as_ref(), Some(&rule));
             documents::issue_document(db, DocumentRevisionInput {
-                profile_name: YEAR.into(), document_run_id: closing.document_id, expected_revision: closing.revision,
+                profile_name: YEAR.into(), document_run_id: closing.document_id, expected_revision: closing.document_revision,
             }, actor, closing.issue_closure).await.unwrap();
             assert_eq!(get(&f, "orders", id).await.data["State"], "fs");
         }
@@ -1475,8 +1475,8 @@ async fn document_rule_alone_reserves_the_final_state_and_skips_an_omitted_write
         .await.unwrap().pop().unwrap();
     delete(&f, "orders", other).await.unwrap();
     let service = crate::documents::grpc::DocumentDataServiceImpl { db_pool: f.api.db.clone() };
-    let viewed = service.get_document_revision(request(actor, docs::GetDocumentRevisionRequest {
-        profile_name: YEAR.into(), document_id: draft.document_run_id, revision: draft.revision,
+    let viewed = service.get_document_revision(request(actor, docs::DocumentRevisionRef {
+        profile_name: YEAR.into(), document_id: draft.document_run_id, document_revision: draft.revision,
     })).await.unwrap().into_inner().document.unwrap();
     assert!(viewed.issue_closure.is_none());
 
@@ -1519,9 +1519,9 @@ async fn an_issued_copy_with_unchanged_fields_can_be_issued_to_close_the_record(
     let refresh = async || {
         let current = documents::get_latest_snapshot_for_run(db, YEAR, run).await.unwrap().unwrap();
         service.refresh_document_draft(request(actor, docs::RefreshDocumentDraftRequest {
-            revision: Some(docs::DocumentRevisionRequest {
+            expected_revision: Some(docs::DocumentRevisionRef {
                 profile_name: YEAR.into(), document_id: run,
-                expected_revision: current.history.last().unwrap().last_revision,
+                document_revision: current.draft.as_ref().map_or(current.revision, |draft| draft.document_revision),
             }),
             apply_template_revision_id: None,
         })).await.unwrap().into_inner().document.unwrap()
@@ -1531,25 +1531,25 @@ async fn an_issued_copy_with_unchanged_fields_can_be_issued_to_close_the_record(
     };
     issue_document(db, input(draft.revision), actor, None).await.unwrap();
     let copy = get_document_output(db, YEAR, run, draft.revision).await.unwrap();
-    assert_eq!(refresh().await.revision, draft.revision);
+    assert_eq!(refresh().await.document_revision, draft.revision);
 
     state("f").await;
     let closing = refresh().await;
     assert_eq!(closing.issue_closure.as_ref(), Some(&rule));
     assert_eq!(closing.document_version, 2);
-    assert_eq!(refresh().await.revision, closing.revision);
+    assert_eq!(refresh().await.document_revision, closing.document_revision);
     assert!(issue_document(db, input(draft.revision), actor, Some(rule.clone())).await.is_err());
     state("k").await;
-    assert_eq!(refresh().await.revision, draft.revision);
+    assert_eq!(refresh().await.document_revision, draft.revision);
     state("f").await;
     let fresh = refresh().await;
-    assert!(fresh.revision > closing.revision);
+    assert!(fresh.document_revision > closing.document_revision);
     assert_eq!(fresh.issue_closure.as_ref(), Some(&rule));
-    issue_document(db, input(fresh.revision), actor, fresh.issue_closure).await.unwrap();
+    issue_document(db, input(fresh.document_revision), actor, fresh.issue_closure).await.unwrap();
     assert_eq!(get(&f, "orders", order).await.data["State"], "fs");
     assert_eq!(get_document_output(db, YEAR, run, draft.revision).await.unwrap(), copy);
-    assert_eq!(get_document_output(db, YEAR, run, fresh.revision).await.unwrap().content, copy.content);
-    assert_eq!(refresh().await.revision, fresh.revision);
+    assert_eq!(get_document_output(db, YEAR, run, fresh.document_revision).await.unwrap().content, copy.content);
+    assert_eq!(refresh().await.document_revision, fresh.document_revision);
 }
 
 #[sqlx::test(migrations = false)]

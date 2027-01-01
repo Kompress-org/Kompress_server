@@ -8,7 +8,9 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::{DocumentFormat, DocumentTemplateRevisionRow, rendering, stored_sources, templates};
-use common::proto::kompress::document_data::{DocumentVersion, DocumentOutput, DocumentPdf, PrepareDocumentRequest, SourceRecord, TextTemplateAttachment};
+use common::proto::kompress::document_data::{
+    DocumentDraft, DocumentOutput, DocumentPdf, IssuedDocumentVersion, PrepareDocumentRequest, SourceRecord, TextTemplateAttachment,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, sqlx::Type)]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
@@ -48,7 +50,9 @@ pub struct DocumentDataSnapshotRow {
     pub revision: i32,
     pub document_version: i32,
     pub draft_revision: i32,
-    pub history: Vec<DocumentVersion>,
+    pub issued_versions: Vec<IssuedDocumentVersion>,
+    /// The content that waits for an issue, if there is any.
+    pub draft: Option<DocumentDraft>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     pub state: DocumentState,
@@ -58,8 +62,8 @@ pub struct DocumentDataSnapshotRow {
 impl DocumentDataSnapshotRow {
     /// Earlier drafts of an issue are history and no longer need their template.
     pub fn is_working_draft(&self) -> bool {
-        self.state == DocumentState::Draft && !self.history.iter().any(|version| {
-            version.issued && (version.first_revision..=version.last_revision).contains(&self.revision)
+        self.state == DocumentState::Draft && !self.issued_versions.iter().any(|version| {
+            (version.first_revision..=version.issued_revision).contains(&self.revision)
         })
     }
 }
@@ -321,16 +325,17 @@ pub(super) async fn next_draft_revision(
     Ok(revision)
 }
 
-pub async fn discard_document_draft(
+/// Takes back the layout chosen for a draft. Edits of the record stay in it.
+pub async fn undo_document_template_change(
     db: &PgPool,
     input: DocumentRevisionInput,
 ) -> Result<DocumentDataSnapshotRow> {
     write_transaction::retry(|| async {
-        discard_attempt(db, &input).await.map_err(status)
+        undo_attempt(db, &input).await.map_err(status)
     }).await.map_err(Into::into)
 }
 
-async fn discard_attempt(
+async fn undo_attempt(
     db: &PgPool,
     input: &DocumentRevisionInput,
 ) -> Result<DocumentDataSnapshotRow> {
@@ -347,7 +352,6 @@ async fn discard_attempt(
     if issued.template_revision_id == draft.template_revision_id {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-document-edit-record").into());
     }
-    // Undo only the layout choice. Record edits must remain visible.
     let result = super::autogenerate::refresh(
         &mut tx, &context, &draft, issued.template_revision_id, None,
     ).await?;
@@ -650,7 +654,7 @@ pub(super) async fn last_issue(
     let Some(mut issue) = get_latest_snapshot_for_run(db, profile, run).await?
         .filter(|snapshot| snapshot.state == DocumentState::Issued)
     else { return Ok(None) };
-    issue.history.retain(|version| version.issued);
+    issue.draft = None;
     Ok(Some(issue))
 }
 
@@ -720,7 +724,7 @@ pub async fn list_documents(
         .into_iter()
         .map(|row| decode_snapshot(row, &context))
         .collect::<Result<Vec<_>>>()?;
-    load_history(&mut tx, &context, &mut result).await?;
+    load_versions(&mut tx, &context, &mut result).await?;
     tx.commit().await?;
     Ok(result)
 }
@@ -754,11 +758,13 @@ pub(super) async fn snapshot_on(
         .fetch_optional(&mut **tx).await?;
     let Some(row) = row else { return Ok(None) };
     let mut snapshot = decode_snapshot(row, context)?;
-    load_history(tx, context, std::slice::from_mut(&mut snapshot)).await?;
+    load_versions(tx, context, std::slice::from_mut(&mut snapshot)).await?;
     Ok(Some(snapshot))
 }
 
-async fn load_history(
+/// What was issued and what still waits for it are two different things. A
+/// draft has no version yet, only the number it will get.
+async fn load_versions(
     tx: &mut Transaction<'_, Postgres>,
     context: &ProfileContext,
     snapshots: &mut [DocumentDataSnapshotRow],
@@ -766,9 +772,9 @@ async fn load_history(
     if snapshots.is_empty() {
         return Ok(());
     }
-    let mut histories: std::collections::HashMap<_, _> = snapshots.iter_mut()
-        .map(|snapshot| (snapshot.document_run_id, &mut snapshot.history)).collect();
-    let runs: Vec<_> = histories.keys().copied().collect();
+    let mut documents: std::collections::HashMap<_, _> = snapshots.iter_mut()
+        .map(|snapshot| (snapshot.document_run_id, snapshot)).collect();
+    let runs: Vec<_> = documents.keys().copied().collect();
     let cycles = sqlx::query_as::<_, (i64, i32, i32, i32, bool, Option<i32>)>(
         "SELECT cycle.document_run_id, cycle.document_version, cycle.first_revision, cycle.last_revision,
                 cycle.finalized_at IS NOT NULL, issued.version_number
@@ -781,9 +787,15 @@ async fn load_history(
          ORDER BY cycle.document_run_id, cycle.document_version",
     ).bind(context.schema_id).bind(&runs).fetch_all(&mut **tx).await?;
     for (run, document_version, first_revision, last_revision, issued, template_version) in cycles {
-        if let Some(history) = histories.get_mut(&run) {
-            history.push(DocumentVersion {
-                document_version, first_revision, last_revision, issued, template_version,
+        let Some(document) = documents.get_mut(&run) else { continue };
+        if issued {
+            document.issued_versions.push(IssuedDocumentVersion {
+                document_version, first_revision, issued_revision: last_revision, template_version,
+            });
+        } else {
+            document.draft = Some(DocumentDraft {
+                prospective_version: document_version, first_revision, document_revision: last_revision,
+                draft_revision: last_revision - first_revision + 1,
             });
         }
     }
@@ -874,7 +886,8 @@ fn decode_snapshot(
         revision: row.version_number,
         document_version: row.document_version,
         draft_revision: row.version_number - row.first_revision + 1,
-        history: Vec::new(),
+        issued_versions: Vec::new(),
+        draft: None,
         created_at: created,
         updated_at: created,
         state: if issued_at.is_some() {
