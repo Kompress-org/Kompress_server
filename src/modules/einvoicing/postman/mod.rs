@@ -1,6 +1,8 @@
 //! The server owns channel identity, grants, checkpoints and submissions.
 //! The provider owns wire formats and remote operations.
 
+use std::sync::LazyLock;
+
 use common::proto::kompress::einvoicing as api;
 use digital_postman::{IPOSTAR_ENDPOINT, Kind, Provider};
 use tonic::{Code, Status};
@@ -103,10 +105,18 @@ pub(super) fn environment(sandbox: Option<bool>) -> api::ProviderEnvironment {
     }
 }
 
+/// Shared by all channels, so that connections are reused.
+pub(super) fn http_client() -> &'static reqwest::Client {
+    static CLIENT: LazyLock<reqwest::Client> =
+        LazyLock::new(|| digital_postman::client(common::http_client::builder()));
+    &CLIENT
+}
+
 fn connector(channel: &Channel) -> Result<Provider<'_>, Status> {
     service::ready(channel)?;
     match channel.protocol {
         Protocol::SapiSk => Ok(Provider::sapi(
+            http_client(),
             &channel.endpoint,
             &channel.credentials,
             &channel.headers,
@@ -118,7 +128,7 @@ fn connector(channel: &Channel) -> Result<Provider<'_>, Status> {
             {
                 return Err(wrong_account());
             }
-            Provider::ipostar(&channel.credentials["api_key"]).map_err(provider_failed)
+            Provider::ipostar(http_client(), &channel.credentials["api_key"]).map_err(provider_failed)
         }
     }
 }

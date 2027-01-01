@@ -13,12 +13,12 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use reqwest::header::{CONTENT_TYPE, HeaderValue, RETRY_AFTER};
-use reqwest::{Method, StatusCode, Url};
+use reqwest::{Client, Method, StatusCode, Url};
 use serde::Deserialize;
 use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::time::Instant;
 
-use crate::http::{JsonObject, MAX_CONTROL_RESPONSE, bounded_body, client};
+use crate::http::{JsonObject, MAX_CONTROL_RESPONSE, bounded_body};
 use crate::{Failure, Test};
 
 pub const IPOSTAR_ENDPOINT: &str = "https://ipostar.app/api/v1";
@@ -27,6 +27,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy)]
 pub(super) struct Ipostar<'a> {
+    client: &'a Client,
     api_key: &'a str,
     #[cfg(test)]
     endpoint: &'a str,
@@ -127,7 +128,7 @@ impl Request<'_> {
 }
 
 impl<'a> Ipostar<'a> {
-    pub(super) fn new(api_key: &'a str) -> Result<Self, Failure> {
+    pub(super) fn new(client: &'a Client, api_key: &'a str) -> Result<Self, Failure> {
         if api_key.is_empty()
             || api_key.len() > 4096
             || !api_key.bytes().all(|c| c.is_ascii_graphic())
@@ -136,6 +137,7 @@ impl<'a> Ipostar<'a> {
             return Err(Failure::local("A company REST API key is required"));
         }
         Ok(Self {
+            client,
             api_key,
             #[cfg(test)]
             endpoint: IPOSTAR_ENDPOINT,
@@ -180,7 +182,8 @@ impl<'a> Ipostar<'a> {
             Request::Threshold(_) => Method::PUT,
             _ => Method::POST,
         };
-        let mut request = client()
+        let mut request = self
+            .client
             .request(method, url)
             .header("X-API-Key", secret)
             .timeout(REQUEST_TIMEOUT);

@@ -11,7 +11,7 @@ use tokio::time::Instant;
 use super::{Ipostar, Response};
 use crate::{
     Approval, Connector, Direction, FailureKind, IPOSTAR_ENDPOINT, MlsStatus, Provider,
-    TransferStatus,
+    TransferStatus, http::test_client,
 };
 
 const TEST_KEY: &str = "ipk_mock_only";
@@ -25,6 +25,7 @@ fn json(body: &'static str) -> Reply {
 }
 fn test_provider(url: &str) -> Provider<'_> {
     Provider(Connector::Ipostar(Ipostar {
+        client: test_client(),
         api_key: TEST_KEY,
         endpoint: url,
     }))
@@ -273,8 +274,8 @@ async fn inbox_download_and_outgoing_changes_preserve_distinct_receipt_and_mls()
 #[tokio::test]
 async fn fails_closed_on_wrong_account_routing_and_unsafe_answers() {
     assert_eq!(IPOSTAR_ENDPOINT, "https://ipostar.app/api/v1");
-    assert!(Provider::ipostar("agk_agent").is_err());
-    assert!(Provider::ipostar("key\r\nBad: value").is_err());
+    assert!(Provider::ipostar(test_client(), "agk_agent").is_err());
+    assert!(Provider::ipostar(test_client(), "key\r\nBad: value").is_err());
     let (url, requests) = mock(vec![
         json(r#"{"peppol_id":"0245:9999999997","sandbox":false}"#),
         json(EVIDENCE),
@@ -313,7 +314,7 @@ async fn sandbox_account_smoke() {
     let key = std::env::var("IPOSTAR_SANDBOX_API_KEY").expect("sandbox API key");
     let participant =
         std::env::var("IPOSTAR_SANDBOX_PARTICIPANT").expect("expected sandbox Peppol ID");
-    let provider = Provider::ipostar(&key).unwrap();
+    let provider = Provider::ipostar(test_client(), &key).unwrap();
     let account = tokio::time::timeout(Duration::from_secs(45), provider.account(&participant))
         .await
         .unwrap()

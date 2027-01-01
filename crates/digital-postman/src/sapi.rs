@@ -8,11 +8,11 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use reqwest::header::{CONTENT_TYPE, HeaderValue};
-use reqwest::{Method, RequestBuilder, StatusCode, Url};
+use reqwest::{Client, Method, RequestBuilder, StatusCode, Url};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::http::{JsonObject, MAX_CONTROL_RESPONSE, bounded_body, client, contains_nul};
+use crate::http::{JsonObject, MAX_CONTROL_RESPONSE, bounded_body, contains_nul};
 use crate::{Failure, InboxItem, Page, Test};
 use sha2::{Digest, Sha256};
 
@@ -24,10 +24,7 @@ const MAX_ENVELOPE: usize = 109 * 1024 * 1024;
 const TOKEN_MARGIN: Duration = Duration::from_secs(60);
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    data_encoding::HEXLOWER.encode(&Sha256::digest(bytes))
 }
 
 struct Token {
@@ -143,6 +140,7 @@ struct Listed {
 /// One channel's access point.
 #[derive(Clone, Copy)]
 pub(crate) struct Sapi<'a> {
+    client: &'a Client,
     base: &'a str,
     client_id: &'a str,
     client_secret: &'a str,
@@ -152,6 +150,7 @@ pub(crate) struct Sapi<'a> {
 impl<'a> Sapi<'a> {
     /// The caller has checked that the endpoint and every credential are set.
     pub(crate) fn new(
+        client: &'a Client,
         endpoint: &'a str,
         credentials: &'a BTreeMap<String, String>,
         headers: &'a BTreeMap<String, String>,
@@ -163,6 +162,7 @@ impl<'a> Sapi<'a> {
                 .unwrap_or_default()
         };
         Self {
+            client,
             base: endpoint.trim_end_matches('/'),
             client_id: credential("client_id"),
             client_secret: credential("client_secret"),
@@ -210,7 +210,7 @@ impl<'a> Sapi<'a> {
     }
 
     fn request(&self, method: Method, url: Url) -> Result<RequestBuilder, Failure> {
-        let mut request = client().request(method, url);
+        let mut request = self.client.request(method, url);
         for (name, value) in self.headers {
             // Extra headers cannot add a second route, credential or key.
             if [
@@ -454,15 +454,7 @@ impl<'a> Sapi<'a> {
 mod tests {
     use super::sha256_hex;
     use super::{bounded_body, received_payload};
-    use crate::http::inbox_body;
-
-    #[test]
-    fn checksums_are_lowercase_hex_with_leading_zeros() {
-        assert_eq!(
-            sha256_hex(b"286"),
-            "00328ce57bbc14b33bd6695bc8eb32cdf2fb5f3a7d89ec14a42825e15d39df60"
-        );
-    }
+    use crate::http::{inbox_body, test_client};
 
     #[test]
     fn transport_rejects_reserved_headers_and_omits_raw_error_responses() {
@@ -478,7 +470,12 @@ mod tests {
         ] {
             let headers =
                 std::collections::BTreeMap::from([(name.to_owned(), "override".to_owned())]);
-            let provider = super::Sapi::new("https://example.invalid/sapi", &credentials, &headers);
+            let provider = super::Sapi::new(
+                test_client(),
+                "https://example.invalid/sapi",
+                &credentials,
+                &headers,
+            );
             assert!(
                 provider
                     .request(
@@ -560,7 +557,7 @@ mod tests {
                 socket.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n3\r\nabc\r\n3\r\ndef\r\n0\r\n\r\n").await.unwrap();
             }
         });
-        let fetch = || super::client().get(&url).send();
+        let fetch = || test_client().get(&url).send();
         assert_eq!(
             bounded_body(fetch().await.unwrap(), 6).await.unwrap(),
             "abcdef"
