@@ -1561,7 +1561,7 @@ async fn movement_navigation_is_bound_to_the_selected_receipt_and_saved_stream()
         let loaded = service.get_table_data(crate::common::superadmin_request(common::proto::kompress::tables_data::GetTableDataRequest {
             profile_name: f.profile.clone(), table_name: "receipts".into(), id: receipt,
         })).await.unwrap().into_inner();
-        let saved = loaded.resolved_links["product"].saved.as_ref().unwrap();
+        let saved = loaded.resolved_links["product"].effective.as_ref().unwrap();
         assert_eq!(saved.data["stock"], balance.to_string());
         assert_eq!(saved.data["cost"], amount);
         assert_eq!(field(position, "stock"), integer(balance));

@@ -758,28 +758,28 @@ async fn accepting_one_reference_at_the_same_revision_keeps_other_baselines() {
         profile_name: f.profile.clone(), table_name: "lines".into(), id: line,
     });
     let original = read().await.unwrap();
-    let version = original.resolved_links["live"].baseline.as_ref().unwrap().revision;
-    assert!(original.resolved_links["live"].saved.as_ref().unwrap().links["rate"].live);
-    assert!(!original.resolved_links["live"].baseline.as_ref().unwrap().links["rate"].live);
-    assert!(!original.resolved_links["frozen"].saved.as_ref().unwrap().links["rate"].live);
+    let version = original.resolved_links["live"].accepted.as_ref().unwrap().source_revision;
+    assert!(original.resolved_links["live"].effective.as_ref().unwrap().links["rate"].live);
+    assert!(!original.resolved_links["live"].accepted.as_ref().unwrap().links["rate"].live);
+    assert!(!original.resolved_links["frozen"].effective.as_ref().unwrap().links["rate"].live);
     // Only the rate changes. The product's amount is a virtual LOOKUP.
     f.put("rates", rate, vec![("price", integer(15))]).await.unwrap();
     let offered = read().await.unwrap();
     for name in ["live", "frozen", "sibling"] {
-        let proposal = offered.resolved_links[name].newer.as_ref().unwrap();
-        assert_eq!(proposal.revision, version);
+        let proposal = offered.resolved_links[name].available_update.as_ref().unwrap();
+        assert_eq!(proposal.source_revision, version);
         assert_eq!(proposal.data["amount"], "15");
     }
     f.refresh_link("lines", line, "live", product, version).await;
     let accepted = read().await.unwrap();
-    assert_eq!(accepted.resolved_links["live"].baseline.as_ref().unwrap().data["amount"], "15");
+    assert_eq!(accepted.resolved_links["live"].accepted.as_ref().unwrap().data["amount"], "15");
     for name in ["frozen", "sibling"] {
-        assert_eq!(accepted.resolved_links[name].baseline, original.resolved_links[name].baseline);
+        assert_eq!(accepted.resolved_links[name].accepted, original.resolved_links[name].accepted);
     }
     f.refresh_link("lines", line, "frozen", product, version).await;
     let accepted = read().await.unwrap();
-    assert_eq!(accepted.resolved_links["frozen"].saved.as_ref().unwrap().data["amount"], "15");
-    assert_eq!(accepted.resolved_links["sibling"].baseline, original.resolved_links["sibling"].baseline);
+    assert_eq!(accepted.resolved_links["frozen"].effective.as_ref().unwrap().data["amount"], "15");
+    assert_eq!(accepted.resolved_links["sibling"].accepted, original.resolved_links["sibling"].accepted);
 }
 
 #[tokio::test]
@@ -943,8 +943,8 @@ async fn lookup_and_copied_share_acceptance_timing_without_automatic_history() {
         let row = server::tables_data::get_table_data(&f.pool, request.clone()).await.unwrap();
         for (name, value) in [("live", lookup), ("frozen", copied)] {
             let link = &row.resolved_links[name];
-            assert_eq!(link.saved.as_ref().unwrap().data["price"], value);
-            let pin = link.baseline.as_ref().unwrap();
+            assert_eq!(link.effective.as_ref().unwrap().data["price"], value);
+            let pin = link.accepted.as_ref().unwrap();
             assert_eq!(pin.data["price"], accepted);
             assert!(!pin.live);
         }

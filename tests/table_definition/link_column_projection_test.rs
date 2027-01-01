@@ -358,11 +358,11 @@ async fn linked_values_keep_accepted_data_and_refresh_only_the_selected_fk() {
     let primary = &saved.resolved_links["primary.link"];
     assert_eq!(primary.status, ResolvedTableLinkStatus::Superseded as i32);
     assert_eq!(
-        primary.saved.as_ref().unwrap().data["address.v2"],
+        primary.effective.as_ref().unwrap().data["address.v2"],
         "Old address"
     );
     assert_eq!(
-        primary.newer.as_ref().unwrap().data["address.v2"],
+        primary.available_update.as_ref().unwrap().data["address.v2"],
         "New address"
     );
 
@@ -525,7 +525,7 @@ async fn linked_values_keep_accepted_data_and_refresh_only_the_selected_fk() {
     assert_eq!(after_stale.data["primary_address"], "Old address");
     assert_eq!(
         after_stale.resolved_links["primary.link"]
-            .newer
+            .available_update
             .as_ref()
             .unwrap()
             .data["address.v2"],
@@ -548,18 +548,18 @@ async fn linked_values_keep_accepted_data_and_refresh_only_the_selected_fk() {
     assert_eq!(refreshed.data["secondary_address"], "Old address");
     assert_eq!(
         refreshed.resolved_links["primary.link"]
-            .saved
+            .effective
             .as_ref()
             .unwrap()
-            .revision,
+            .source_revision,
         3
     );
     assert_eq!(
         refreshed.resolved_links["secondary.link"]
-            .saved
+            .effective
             .as_ref()
             .unwrap()
-            .revision,
+            .source_revision,
         1
     );
 
@@ -659,7 +659,7 @@ async fn linked_values_keep_accepted_data_and_refresh_only_the_selected_fk() {
     assert!(!renamed.data.contains_key("primary_address"));
     assert_eq!(
         renamed.resolved_links["Warehouse FK.v2"]
-            .saved
+            .effective
             .as_ref()
             .unwrap()
             .data["Street.v3"],
@@ -976,7 +976,7 @@ async fn linked_sources_support_scripts_companions_and_saved_references(
     assert_eq!(read_copy.data["partner_name"], "Original partner");
     assert_eq!(read_copy.data["partner_lookup_name"], "Original partner");
     assert_eq!(read_copy.data["copied_lookup_name"], "Original partner");
-    assert_eq!(read_copy.resolved_links["partner_lookup"].saved.as_ref().unwrap().revision, 1);
+    assert_eq!(read_copy.resolved_links["partner_lookup"].effective.as_ref().unwrap().source_revision, 1);
     let virtual_storage: Vec<(String, Option<String>, bool, Option<bool>)> = sqlx::query_as(
         "SELECT output.physical_name, link.version_column_name,
                 EXISTS (SELECT 1 FROM information_schema.columns c WHERE c.table_schema = $1 AND c.table_name = 'copies' AND c.column_name = output.physical_name),
@@ -995,15 +995,15 @@ async fn linked_sources_support_scripts_companions_and_saved_references(
     assert_eq!(read_copy.data["calculated"].parse::<f64>().unwrap(), 13.0);
     assert_eq!(
         read_copy.resolved_links["partner"]
-            .saved
+            .effective
             .as_ref()
             .unwrap()
-            .revision,
+            .source_revision,
         1
     );
     assert_eq!(
         read_copy.resolved_links["partner"]
-            .saved
+            .effective
             .as_ref()
             .unwrap()
             .data["name"],
@@ -1011,7 +1011,7 @@ async fn linked_sources_support_scripts_companions_and_saved_references(
     );
     assert_eq!(
         read_copy.resolved_links["partner"]
-            .newer
+            .available_update
             .as_ref()
             .unwrap()
             .data["name"],
@@ -1085,7 +1085,7 @@ async fn linked_sources_support_scripts_companions_and_saved_references(
     assert_eq!(chained.data["phone_ext"], "123");
     assert_eq!(chained.data["stock"], read_copy.data["stock"]);
     assert_eq!(chained.data["partner"], partner.inserted_id.to_string());
-    assert_eq!(chained.resolved_links["partner"].saved.as_ref().unwrap().data["name"], "Original partner");
+    assert_eq!(chained.resolved_links["partner"].effective.as_ref().unwrap().data["name"], "Original partner");
 
     post_table_definition(
         &pool,
@@ -1172,10 +1172,10 @@ async fn linked_sources_support_scripts_companions_and_saved_references(
     assert_eq!(saved.data["copied_lookup_name"], "Original partner");
     assert_eq!(
         saved.resolved_links["partner"]
-            .saved
+            .effective
             .as_ref()
             .unwrap()
-            .revision,
+            .source_revision,
         1
     );
     let cleared = reviewed_update(
@@ -1364,7 +1364,7 @@ async fn cross_table_lookups_keep_each_hops_accepted_reference(#[future] pool: D
     assert_eq!(get_table_data(&pool, load("adresar", adresar.inserted_id)).await.unwrap().data["ulica"], "New street");
     let saved = get_table_data(&pool, load("tovar", tovar.inserted_id)).await.unwrap();
     assert_eq!(saved.data["ulica"], "Old street");
-    assert_eq!(saved.resolved_links["odberatel"].saved.as_ref().unwrap().data["ulica"], "Old street");
+    assert_eq!(saved.resolved_links["odberatel"].effective.as_ref().unwrap().data["ulica"], "Old street");
 
     reviewed_update(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "tovar".into(), id: tovar.inserted_id,
@@ -1460,15 +1460,15 @@ async fn link_mode_controls_values_resolution_and_labels(
     assert_eq!(owner.row_display_values, vec![expected]);
     let resolved = &owner.resolved_links["target"];
     assert_eq!(resolved.status, status as i32);
-    let saved = resolved.saved.as_ref().unwrap();
+    let saved = resolved.effective.as_ref().unwrap();
     assert_eq!(saved.data["name"], expected);
     assert_eq!(saved.row_display_values, vec![expected]);
-    assert_eq!(saved.revision, if mode == LinkMode::Lookup { 2 } else { 1 });
-    let baseline = resolved.baseline.as_ref().unwrap();
-    assert_eq!(baseline.revision, 1);
+    assert_eq!(saved.source_revision, if mode == LinkMode::Lookup { 2 } else { 1 });
+    let baseline = resolved.accepted.as_ref().unwrap();
+    assert_eq!(baseline.source_revision, 1);
     assert_eq!(baseline.data["name"], "Old name");
-    assert_eq!(resolved.newer.as_ref().unwrap().revision, 2);
-    assert_eq!(resolved.newer.as_ref().unwrap().data["name"], "New name");
+    assert_eq!(resolved.available_update.as_ref().unwrap().source_revision, 2);
+    assert_eq!(resolved.available_update.as_ref().unwrap().data["name"], "New name");
     let details = get_profile_details(&pool, crate::common::superadmin_request(GetProfileDetailsRequest {
         profile_name: profile,
     })).await.unwrap().into_inner();
@@ -1521,8 +1521,8 @@ async fn copied_link_freezes_lookup_values_and_nested_labels(#[future] pool: Dat
     let saved = get_table_data(&pool, load("faktura", invoice.inserted_id)).await.unwrap();
     assert_eq!(saved.data["nazov_krajiny"], "Old country");
     assert_eq!(saved.row_display_values, vec!["Old country"]);
-    assert_eq!(saved.resolved_links["odberatel"].saved.as_ref().unwrap().data["nazov_krajiny"], "Old country");
-    assert_eq!(saved.resolved_links["odberatel"].saved.as_ref().unwrap().row_display_values, vec!["Old country"]);
+    assert_eq!(saved.resolved_links["odberatel"].effective.as_ref().unwrap().data["nazov_krajiny"], "Old country");
+    assert_eq!(saved.resolved_links["odberatel"].effective.as_ref().unwrap().row_display_values, vec!["Old country"]);
 
     put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "adresar".into(), id: address.inserted_id,
@@ -1533,10 +1533,10 @@ async fn copied_link_freezes_lookup_values_and_nested_labels(#[future] pool: Dat
     assert_eq!(saved.data["nazov_krajiny"], "Old country");
     assert_eq!(saved.row_display_values, vec!["Old country"]);
     let resolved = &saved.resolved_links["odberatel"];
-    assert_eq!(resolved.saved.as_ref().unwrap().data["nazov_krajiny"], "Old country");
-    assert_eq!(resolved.saved.as_ref().unwrap().row_display_values, vec!["Old country"]);
-    assert_eq!(resolved.newer.as_ref().unwrap().data["nazov_krajiny"], "New country");
-    assert_eq!(resolved.newer.as_ref().unwrap().row_display_values, vec!["New country"]);
+    assert_eq!(resolved.effective.as_ref().unwrap().data["nazov_krajiny"], "Old country");
+    assert_eq!(resolved.effective.as_ref().unwrap().row_display_values, vec!["Old country"]);
+    assert_eq!(resolved.available_update.as_ref().unwrap().data["nazov_krajiny"], "New country");
+    assert_eq!(resolved.available_update.as_ref().unwrap().row_display_values, vec!["New country"]);
 }
 
 #[rstest]
@@ -1888,7 +1888,7 @@ async fn linked_row_money_keeps_its_currency_at_acceptance(
             assert_eq!(read.data["amount"], amount);
             assert_eq!(read.data["price currency"], currency);
             assert_eq!(read.row_display_values, vec![amount, currency]);
-            let target = read.resolved_links["product"].saved.as_ref().unwrap();
+            let target = read.resolved_links["product"].effective.as_ref().unwrap();
             assert_eq!(target.data["price"], amount);
             assert_eq!(target.data["denomination"], currency);
             let shown = if source_currency { vec![amount] } else { vec![amount, currency] };
@@ -1983,8 +1983,8 @@ async fn lookup_ledger_follows_postings_while_copied_paths_keep_their_own_moveme
             profile_name: profile.clone(), table_name: table.into(), id,
         }).await.unwrap();
         assert_eq!(copy.data["value"], amount);
-        let saved = copy.resolved_links["target"].saved.as_ref().unwrap();
-        assert_eq!(saved.revision.to_string(), saved.data["row_revision"]);
+        let saved = copy.resolved_links["target"].effective.as_ref().unwrap();
+        assert_eq!(saved.source_revision.to_string(), saved.data["row_revision"]);
         assert_eq!(saved.data[field], amount);
     }
     let table = details.tables.iter().find(|table| table.name == "direct_copy").unwrap();
@@ -2120,8 +2120,8 @@ async fn copied_links_preserve_labels_and_values_across_lookup_chains(
         profile_name: profile.clone(), table_name: "invoices".into(), id: invoice.inserted_id,
     }).await.unwrap();
     assert_eq!(saved.row_display_values, ["Midland"]);
-    assert_eq!(saved.resolved_links["address"].saved.as_ref().unwrap().data["country_name"], "Midland");
-    assert_eq!(saved.resolved_links["address"].saved.as_ref().unwrap().links["country"].data["name"], "Midland");
+    assert_eq!(saved.resolved_links["address"].effective.as_ref().unwrap().data["country_name"], "Midland");
+    assert_eq!(saved.resolved_links["address"].effective.as_ref().unwrap().links["country"].data["name"], "Midland");
     if invoice_value == "country_name" {
         assert_eq!(saved.data["shown_value"], "Midland");
     }
@@ -2167,7 +2167,7 @@ async fn switching_product_replaces_the_order_price_and_accepted_source(
     let current = get_table_data(&pool, GetTableDataRequest {
         profile_name: profile.clone(), table_name: "orders".into(), id: order.inserted_id,
     }).await.unwrap();
-    assert_eq!(current.resolved_links["product"].baseline.as_ref().unwrap().data["price"], "200");
+    assert_eq!(current.resolved_links["product"].accepted.as_ref().unwrap().data["price"], "200");
     assert_eq!(current.data["price"], "200");
 }
 

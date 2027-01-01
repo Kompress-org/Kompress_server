@@ -686,7 +686,7 @@ async fn blueprint_round_trip_preserves_conversion_links_only_for_pricing() {
     let imported = f.service.get_table_data(f.auth(GetTableDataRequest {
         profile_name: target.clone(), table_name: "price_lists".into(), id: list,
     })).await.unwrap().into_inner();
-    let baseline = imported.resolved_links["source_id"].baseline.as_ref().unwrap();
+    let baseline = imported.resolved_links["source_id"].accepted.as_ref().unwrap();
     assert_eq!(baseline.data["id"], source.to_string());
     assert!(!baseline.data["name"].is_empty());
     let (binding_id, revision): (i64, i64) = sqlx::query_as(

@@ -276,7 +276,7 @@ async fn retired_targets_resolve_existing_links_and_reject_new_links() {
         assert_eq!(resolved.status, ResolvedTableLinkStatus::Current as i32);
         assert!(
             resolved
-                .saved
+                .effective
                 .as_ref()
                 .unwrap()
                 .row_display_values

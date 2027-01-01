@@ -668,7 +668,7 @@ async fn migrated_storage_uses_ordinary_grants_and_scopes_every_read(pool: PgPoo
         .into_inner();
     assert_eq!(
         linked.resolved_links["reference"]
-            .saved
+            .effective
             .as_ref()
             .unwrap()
             .data["Document label"],
@@ -1724,7 +1724,7 @@ async fn migrated_lifecycle_keeps_named_versions_and_copies_independent_of_edits
         .unwrap()
         .into_inner();
     assert_eq!(
-        linked.resolved_links["Report"].saved.as_ref().unwrap().data["number"],
+        linked.resolved_links["Report"].effective.as_ref().unwrap().data["number"],
         "Original"
     );
     let renamed = ExposedTable::shared("lifecycle_records")
@@ -4443,7 +4443,7 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
         },
     )).await.unwrap().into_inner();
     assert_eq!(imported.data["Linked label"], "first");
-    let accepted = imported.resolved_links["Reference"].baseline.as_ref().unwrap();
+    let accepted = imported.resolved_links["Reference"].accepted.as_ref().unwrap();
     assert_eq!(accepted.data["Target label"], "first");
     assert!(
         rows.get_table_data(request(
@@ -5574,7 +5574,7 @@ async fn exchange_rate_catalogs_scope_conversions_and_expose_global_rates(pool: 
     assert!(!first.data.contains_key("metadata_id_version"));
     assert_eq!(
         first.resolved_links["metadata_id"]
-            .saved
+            .effective
             .as_ref()
             .unwrap()
             .data["module_id"],

@@ -322,7 +322,7 @@ async fn scripts_read_accepted_link_values_without_a_saved_source_version() {
         .bind(table_id(&pool, &profile, &documents).await).bind(document.inserted_id)
         .execute(&*pool).await.unwrap();
     let row = read_document().await.unwrap();
-    assert!(row.resolved_links["customer"].saved.is_none());
+    assert!(row.resolved_links["customer"].effective.is_none());
     let refused = put_table_data(
         &pool,
         PutTableDataRequest {

@@ -429,8 +429,8 @@ async fn companies_verify_manual_sources_isolate_profiles_and_reuse_directory_ro
     assert_eq!(changes[0].source(), CompanySource::Manual);
     assert!(!changes[0].requires_impact_review);
     let link = changes[0].link.as_ref().unwrap();
-    assert_eq!(link.saved.as_ref().unwrap().data["name"], "Manual company");
-    assert_eq!(link.newer.as_ref().unwrap().data["name"], "Updated manually");
+    assert_eq!(link.effective.as_ref().unwrap().data["name"], "Manual company");
+    assert_eq!(link.available_update.as_ref().unwrap().data["name"], "Updated manually");
     assert!(changes[0].proposal.is_some());
     server::tables_data::post_table_data(
         &db,
@@ -744,13 +744,13 @@ async fn registry_refresh_keeps_accepted_values_and_advances_only_approved_links
         }),
     })).await.unwrap().into_inner();
     assert!(original.id > 0);
-    assert_eq!(original.revision, 1);
+    assert_eq!(original.record_revision, 1);
     let mut ids = Vec::new();
     for contact in ["Anna", "Martin"] {
         let saved = server::tables_data::post_table_data(&db, data::PostTableDataRequest {
             profile_name: "global".into(), table_name: "partners".into(),
             data: HashMap::from([
-                ("Supplier".into(), crate::test_support::accept_link(original.id, original.revision)),
+                ("Supplier".into(), crate::test_support::accept_link(original.id, original.record_revision)),
                 ("Supplier source".into(), text("Slovakia (RPO)").into()),
                 ("Contact".into(), text(contact).into()),
                 ("Mailing city".into(), crate::test_support::manual_cell(text("Local override"))),
@@ -803,7 +803,7 @@ async fn registry_refresh_keeps_accepted_values_and_advances_only_approved_links
     let stale_selection = server::tables_data::post_table_data(&db, data::PostTableDataRequest {
         profile_name: "global".into(), table_name: "partners".into(),
         data: HashMap::from([
-            ("Supplier".into(), crate::test_support::accept_link(original.id, original.revision)),
+            ("Supplier".into(), crate::test_support::accept_link(original.id, original.record_revision)),
             ("Contact".into(), text("Stale selection").into()),
         ]),
     }, &indexer).await;
@@ -813,8 +813,8 @@ async fn registry_refresh_keeps_accepted_values_and_advances_only_approved_links
     assert_eq!((offer.company_id, offer.accepted_revision, offer.proposed_revision), (original.id, 1, 2));
     let link = first.updates[0].link.as_ref().unwrap();
     assert_eq!(link.status(), data::ResolvedTableLinkStatus::Superseded);
-    assert_eq!(link.saved.as_ref().unwrap().data["name"], "Original");
-    let newer = link.newer.as_ref().unwrap();
+    assert_eq!(link.effective.as_ref().unwrap().data["name"], "Original");
+    let newer = link.available_update.as_ref().unwrap();
     assert_eq!(newer.changed_fields, ["name"]);
     assert_eq!(newer.data["name"], "Renamed");
     let rows = TablesDataService { db_pool: db.clone(), indexer_tx: indexer.clone() };
@@ -845,9 +845,9 @@ async fn registry_refresh_keeps_accepted_values_and_advances_only_approved_links
     drop(updates);
     assert_eq!(changes.len(), 2);
     for change in &changes {
-        let baseline = change.link.as_ref().unwrap().baseline.as_ref().unwrap();
+        let baseline = change.link.as_ref().unwrap().accepted.as_ref().unwrap();
         assert_eq!(baseline.data["name"], "Original");
-        assert_eq!(baseline.revision, 1);
+        assert_eq!(baseline.source_revision, 1);
     }
     assert_eq!(changes[0].proposal.as_ref().unwrap().proposed_revision, 3);
     let mut wrong = approval(&changes[0]);
@@ -869,7 +869,7 @@ async fn registry_refresh_keeps_accepted_values_and_advances_only_approved_links
         assert_eq!(row.data["Mailing city"], "Local override");
         let company = &row.resolved_links["Supplier"];
         assert_eq!(company.id, original.id);
-        assert_eq!(company.saved.as_ref().unwrap().revision, if id == ids[0] { 3 } else { 1 });
+        assert_eq!(company.effective.as_ref().unwrap().source_revision, if id == ids[0] { 3 } else { 1 });
     }
     service.reconcile().await.unwrap();
     let page = service.list_company_updates(check(0, 1)).await.unwrap().into_inner();
@@ -924,8 +924,8 @@ async fn registry_refresh_keeps_accepted_values_and_advances_only_approved_links
     for change in &repeated {
         let link = change.link.as_ref().unwrap();
         assert_eq!(link.status(), data::ResolvedTableLinkStatus::Superseded);
-        assert!(link.newer.as_ref().unwrap().changed_fields.is_empty());
-        assert_eq!(link.newer.as_ref().unwrap().revision, 7);
+        assert!(link.available_update.as_ref().unwrap().changed_fields.is_empty());
+        assert_eq!(link.available_update.as_ref().unwrap().source_revision, 7);
     }
     let accepted = service.apply_company_updates(apply(repeated.iter().map(approval).collect())).await.unwrap().into_inner();
     assert!(accepted.results.iter().all(|result| result.outcome() == CompanyApplyOutcome::Applied));
@@ -1384,7 +1384,7 @@ async fn company_sources_ignore_old_lists_for_writes_links_settings_and_year_cop
                 profile_name: "first".into(), table_name: table.into(), id: row.inserted_id,
             }).await.unwrap();
             assert_eq!(read.data["Firma source"], label);
-            assert_eq!(read.resolved_links["Buyer"].saved.as_ref().unwrap().data["Firma source"], label);
+            assert_eq!(read.resolved_links["Buyer"].effective.as_ref().unwrap().data["Firma source"], label);
         }
     }
     let stored: Vec<String> = sqlx::query_scalar(r#"SELECT "2" FROM first.adresar ORDER BY id"#)

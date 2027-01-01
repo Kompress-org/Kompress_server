@@ -494,8 +494,8 @@ async fn suspended_lookup_keeps_current_values_nulls_and_labels_without_replacin
     assert_eq!(suspended.data["address"], "Prague");
     assert_eq!(suspended.data["original"], "Bratislava");
     assert_eq!(suspended.data["area"], "");
-    let saved = suspended.resolved_links["customer"].saved.as_ref().unwrap();
-    assert_eq!(saved.revision, version);
+    let saved = suspended.resolved_links["customer"].effective.as_ref().unwrap();
+    assert_eq!(saved.source_revision, version);
     assert_eq!(saved.row_display_values, ["Prague"]);
     assert_eq!(saved.data["city"], "Prague");
     assert_eq!(f.read("orders", live, "address").await, "Brno");
@@ -906,14 +906,14 @@ async fn copied_owner_links_pin_parent_values_but_not_their_own_membership() {
         profile_name: f.profile.clone(), table_name: "receipts".into(), id,
     };
     let receipt = get_table_data(&f.pool, load(second)).await.unwrap();
-    assert_eq!(receipt.resolved_links["card"].saved.as_ref().unwrap().revision, revision);
+    assert_eq!(receipt.resolved_links["card"].effective.as_ref().unwrap().source_revision, revision);
 
     // Each receipt keeps its own accepted owner data without another save.
     f.put("cards", card, vec![("name", text("B"))]).await.unwrap();
     assert_eq!(f.saved_versions("cards", card).await, [1]);
     for id in [first, second] {
         let receipt = get_table_data(&f.pool, load(id)).await.unwrap();
-        assert_eq!(receipt.resolved_links["card"].saved.as_ref().unwrap().data["name"], "A");
+        assert_eq!(receipt.resolved_links["card"].effective.as_ref().unwrap().data["name"], "A");
     }
 }
 
@@ -1231,10 +1231,10 @@ async fn ordinary_edits_preserve_a_copied_name_without_creating_history() {
     .unwrap();
     let link = &stored.resolved_links["customer"];
     assert_eq!(link.status, ResolvedTableLinkStatus::Superseded as i32);
-    let saved = link.saved.as_ref().unwrap();
-    assert_eq!(saved.revision, first_revision);
+    let saved = link.effective.as_ref().unwrap();
+    assert_eq!(saved.source_revision, first_revision);
     assert_eq!(saved.data["name"], "First name");
-    assert_eq!(link.newer.as_ref().unwrap().data["name"], "New name");
+    assert_eq!(link.available_update.as_ref().unwrap().data["name"], "New name");
 }
 
 #[tokio::test]
@@ -1454,7 +1454,7 @@ async fn two_links_to_one_generation_keep_separate_movements_after_unlock_and_sn
     }).await.unwrap();
     let saved = fixture.graph(&observations, observation, 1).await;
     for (column, expected) in [("picked", 3), ("reviewed", 17)] {
-        assert_eq!(live.resolved_links[column].saved.as_ref().unwrap().data["stock"], expected.to_string());
+        assert_eq!(live.resolved_links[column].effective.as_ref().unwrap().data["stock"], expected.to_string());
         assert_eq!(field(linked(&saved, &saved.members[0], column, false), "stock"), integer(expected));
     }
 }

@@ -837,7 +837,7 @@ async fn account_links_resolve_by_internal_id_after_exposing_the_account_path() 
             common::proto::kompress::tables_data::ResolvedTableLinkStatus::Current as i32,
         );
         assert_eq!(
-            resolved.saved.as_ref().unwrap().data["account"],
+            resolved.effective.as_ref().unwrap().data["account"],
             account_path
         );
     }
@@ -1074,14 +1074,14 @@ async fn global_source_snapshots_are_profile_scoped_and_do_not_advance_copied_re
             company_link.status,
             common::proto::kompress::tables_data::ResolvedTableLinkStatus::Superseded as i32,
         );
-        assert_eq!(company_link.saved.as_ref().unwrap().revision, 1);
+        assert_eq!(company_link.effective.as_ref().unwrap().source_revision, 1);
         assert_eq!(
-            company_link.saved.as_ref().unwrap().data["address"],
+            company_link.effective.as_ref().unwrap().data["address"],
             "Old Street"
         );
-        assert_eq!(company_link.newer.as_ref().unwrap().revision, 2);
+        assert_eq!(company_link.available_update.as_ref().unwrap().source_revision, 2);
         assert_eq!(
-            company_link.newer.as_ref().unwrap().data["address"],
+            company_link.available_update.as_ref().unwrap().data["address"],
             "New Street"
         );
     }
@@ -1121,8 +1121,8 @@ async fn global_source_snapshots_are_profile_scoped_and_do_not_advance_copied_re
         current_link.status,
         common::proto::kompress::tables_data::ResolvedTableLinkStatus::Current as i32,
     );
-    assert_eq!(current_link.saved.as_ref().unwrap().revision, 2);
-    assert!(current_link.newer.is_none());
+    assert_eq!(current_link.effective.as_ref().unwrap().source_revision, 2);
+    assert!(current_link.available_update.is_none());
 }
 
 #[tokio::test]
@@ -1241,10 +1241,10 @@ async fn editing_and_deleting_a_copied_target_preserves_accepted_values_without_
             link.status,
             common::proto::kompress::tables_data::ResolvedTableLinkStatus::Superseded as i32,
         );
-        let saved = link.saved.as_ref().unwrap();
-        let newer = link.newer.as_ref().unwrap();
-        assert_eq!(saved.revision, 1);
-        assert_eq!(newer.revision, 2);
+        let saved = link.effective.as_ref().unwrap();
+        let newer = link.available_update.as_ref().unwrap();
+        assert_eq!(saved.source_revision, 1);
+        assert_eq!(newer.source_revision, 2);
         assert_eq!(saved.data["name"], "Old name");
         assert_eq!(newer.data["name"], "New name");
         assert_eq!(newer.changed_fields, ["name"]);
@@ -1267,7 +1267,7 @@ async fn editing_and_deleting_a_copied_target_preserves_accepted_values_without_
         restricted_link.status,
         common::proto::kompress::tables_data::ResolvedTableLinkStatus::Restricted as i32,
     );
-    let restricted_saved = restricted_link.saved.as_ref().unwrap();
+    let restricted_saved = restricted_link.effective.as_ref().unwrap();
     assert_eq!(restricted_saved.row_display_columns, ["name", "ico"]);
     assert_eq!(
         restricted_saved.row_display_values,
@@ -1281,7 +1281,7 @@ async fn editing_and_deleting_a_copied_target_preserves_accepted_values_without_
         ])
     );
     assert!(!restricted_saved.data.contains_key("secret"));
-    assert!(restricted_link.newer.is_none());
+    assert!(restricted_link.available_update.is_none());
 
     let table_revision = sqlx::query_scalar::<_, i64>(
         "SELECT definition.row_revision FROM table_definitions definition \
@@ -1316,7 +1316,7 @@ async fn editing_and_deleting_a_copied_target_preserves_accepted_values_without_
     .unwrap();
     for link_name in ["customer", "supplier"] {
         let saved = refreshed_document.resolved_links[link_name]
-            .saved
+            .effective
             .as_ref()
             .unwrap();
         assert_eq!(saved.row_display_columns, ["ico"]);
@@ -1361,8 +1361,8 @@ async fn editing_and_deleting_a_copied_target_preserves_accepted_values_without_
         current_link.status,
         common::proto::kompress::tables_data::ResolvedTableLinkStatus::Current as i32,
     );
-    assert_eq!(current_link.saved.as_ref().unwrap().revision, 2);
-    assert!(current_link.newer.is_none());
+    assert_eq!(current_link.effective.as_ref().unwrap().source_revision, 2);
+    assert!(current_link.available_update.is_none());
 
     let delete_request = DeleteTableDataRequest {
         profile_name: profile.clone(),
@@ -1384,14 +1384,14 @@ async fn editing_and_deleting_a_copied_target_preserves_accepted_values_without_
     .unwrap();
     let historical_link = &historical_document.resolved_links["customer"];
     assert_eq!(
-        historical_link.saved.as_ref().unwrap().data["name"],
+        historical_link.effective.as_ref().unwrap().data["name"],
         "Old name"
     );
     assert_eq!(
         historical_link.status,
         common::proto::kompress::tables_data::ResolvedTableLinkStatus::Deleted as i32,
     );
-    assert!(historical_link.newer.is_none());
+    assert!(historical_link.available_update.is_none());
 
     let current_version_document = get_table_data(
         &pool,
@@ -1412,10 +1412,10 @@ async fn editing_and_deleting_a_copied_target_preserves_accepted_values_without_
         deleted_current_link.status,
         common::proto::kompress::tables_data::ResolvedTableLinkStatus::Deleted as i32,
     );
-    let deleted_current_version = deleted_current_link.saved.as_ref().unwrap();
-    assert_eq!(deleted_current_version.revision, 2);
+    let deleted_current_version = deleted_current_link.effective.as_ref().unwrap();
+    assert_eq!(deleted_current_version.source_revision, 2);
     assert_eq!(deleted_current_version.data["name"], "New name");
-    assert!(deleted_current_link.newer.is_none());
+    assert!(deleted_current_link.available_update.is_none());
 
     let archived: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM record_versions saved
@@ -1456,11 +1456,11 @@ async fn invoice_versions_advance_only_live_lookups_and_reuse_the_accepted_produ
                          fixed: &str, live: &str, baseline: &str| {
         assert_eq!(row.data["fixed"], fixed);
         assert_eq!(row.data["current"], live);
-        assert_eq!(row.resolved_links["accepted"].saved.as_ref().unwrap().data["price"], fixed);
-        assert_eq!(row.resolved_links["live"].saved.as_ref().unwrap().data["price"], live);
+        assert_eq!(row.resolved_links["accepted"].effective.as_ref().unwrap().data["price"], fixed);
+        assert_eq!(row.resolved_links["live"].effective.as_ref().unwrap().data["price"], live);
         assert_eq!(row.data["mixed"], "10.00");
-        assert_eq!(row.resolved_links["accepted"].baseline.as_ref().unwrap().data["price"], fixed);
-        assert_eq!(row.resolved_links["live"].baseline.as_ref().unwrap().data["price"], baseline);
+        assert_eq!(row.resolved_links["accepted"].accepted.as_ref().unwrap().data["price"], fixed);
+        assert_eq!(row.resolved_links["live"].accepted.as_ref().unwrap().data["price"], baseline);
     };
     let counts = || sqlx::query_as::<_, (i64, i64)>(
         "SELECT (SELECT count(*) FROM record_versions WHERE schema_id = s.id),
@@ -1477,8 +1477,8 @@ async fn invoice_versions_advance_only_live_lookups_and_reuse_the_accepted_produ
     ]).await.unwrap();
     let before = read().await.unwrap();
     assert_values(&before, "10.00", "15.00", "10.00");
-    assert!(!before.resolved_links["accepted"].saved.as_ref().unwrap().live);
-    assert!(before.resolved_links["live"].saved.as_ref().unwrap().live);
+    assert!(!before.resolved_links["accepted"].effective.as_ref().unwrap().live);
+    assert!(before.resolved_links["live"].effective.as_ref().unwrap().live);
     assert_eq!(counts().await.unwrap(), (0, 1));
     f.snapshot("invoices", invoice).await.unwrap();
     let first = read().await.unwrap();
@@ -1497,9 +1497,9 @@ async fn invoice_versions_advance_only_live_lookups_and_reuse_the_accepted_produ
             assert_eq!(field(linked(&historical, root, name, baseline), "price"), money_cell(effective, "EUR"));
         }
     }
-    let newer = first.resolved_links["accepted"].newer.as_ref().unwrap();
-    assert_eq!(newer.revision, f.revision("products", product).await);
-    f.refresh_link("invoices", invoice, "accepted", product, newer.revision).await;
+    let newer = first.resolved_links["accepted"].available_update.as_ref().unwrap();
+    assert_eq!(newer.source_revision, f.revision("products", product).await);
+    f.refresh_link("invoices", invoice, "accepted", product, newer.source_revision).await;
     assert_values(&read().await.unwrap(), "15.00", "15.00", "15.00");
     assert_eq!(counts().await.unwrap(), (1, 2));
     f.put("products", product, vec![("price", money_cell("20.00", "EUR"))]).await.unwrap();
@@ -1693,8 +1693,8 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
         company_link.status,
         common::proto::kompress::tables_data::ResolvedTableLinkStatus::Superseded as i32,
     );
-    let saved = company_link.saved.as_ref().unwrap();
-    let newer = company_link.newer.as_ref().unwrap();
+    let saved = company_link.effective.as_ref().unwrap();
+    let newer = company_link.available_update.as_ref().unwrap();
     assert_eq!(saved.data, saved_company.data);
     assert_eq!(saved.row_display_columns, saved_company.row_display_columns);
     assert_eq!(saved.row_display_values, saved_company.row_display_values);
@@ -1717,8 +1717,8 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
         product_link.status,
         common::proto::kompress::tables_data::ResolvedTableLinkStatus::Current as i32,
     );
-    assert_eq!(product_link.saved.as_ref().unwrap().data["sku"], "SKU-1");
-    assert!(product_link.newer.is_none());
+    assert_eq!(product_link.effective.as_ref().unwrap().data["sku"], "SKU-1");
+    assert!(product_link.available_update.is_none());
 
     let document_without_product = post_table_data(
         &pool,

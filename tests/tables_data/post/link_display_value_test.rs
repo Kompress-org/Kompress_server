@@ -1561,9 +1561,9 @@ async fn lookup_and_copied_chain_labels_agree_across_reads_and_import_matching()
     assert_eq!(current_middle.row_display_values, ["New", "Old"]);
     let saved = &current_middle.resolved_links["saved"];
     let live = &current_middle.resolved_links["live"];
-    assert_eq!(saved.saved.as_ref().unwrap().links["leaf"].data["name"], "Old");
-    assert_eq!(live.saved.as_ref().unwrap().links["leaf"].data["name"], "New");
-    assert_eq!(live.baseline.as_ref().unwrap().links["leaf"].data["name"], "Old");
+    assert_eq!(saved.effective.as_ref().unwrap().links["leaf"].data["name"], "Old");
+    assert_eq!(live.effective.as_ref().unwrap().links["leaf"].data["name"], "New");
+    assert_eq!(live.accepted.as_ref().unwrap().links["leaf"].data["name"], "Old");
     let middle_table: i64 = sqlx::query_scalar(
         "SELECT t.id FROM table_definitions t JOIN schemas s ON t.schema_id = s.id
          WHERE s.name = $1 AND t.table_name = 'middle'",
@@ -1574,8 +1574,8 @@ async fn lookup_and_copied_chain_labels_agree_across_reads_and_import_matching()
         }, "UTC", Some(&std::collections::HashSet::from([middle_table])),
     ).await.unwrap();
     for link in restricted.resolved_links.values() {
-        assert!(link.saved.as_ref().unwrap().links.is_empty());
-        assert!(link.baseline.as_ref().unwrap().links.is_empty());
+        assert!(link.effective.as_ref().unwrap().links.is_empty());
+        assert!(link.accepted.as_ref().unwrap().links.is_empty());
     }
     let current_leaf = get_table_data(&pool, GetTableDataRequest {
         profile_name: profile.clone(), table_name: "leaves".into(), id: leaf.inserted_id,
@@ -1624,7 +1624,7 @@ async fn lookup_and_copied_chain_labels_agree_across_reads_and_import_matching()
     })).await.unwrap().into_inner();
     assert_eq!(imported.data["chain"], chain.inserted_id.to_string());
     assert_eq!(imported.row_display_values, [label]);
-    let accepted = imported.resolved_links["chain"].baseline.as_ref().unwrap();
+    let accepted = imported.resolved_links["chain"].accepted.as_ref().unwrap();
     assert_eq!(accepted.links["live"].links["leaf"].data["name"], "New");
     assert_eq!(accepted.links["saved"].links["leaf"].data["name"], "Old");
 }

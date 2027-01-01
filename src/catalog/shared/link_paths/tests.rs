@@ -494,7 +494,7 @@ async fn copied_projections_survive_edits_and_deletion_without_archiving_the_sou
     .unwrap();
     assert_eq!(read.data["card_name"], "Old");
     assert_eq!(read.data["card_price"], "10");
-    assert_eq!(read.resolved_links["card"].saved.as_ref().unwrap().row_display_values, ["Old"]);
+    assert_eq!(read.resolved_links["card"].effective.as_ref().unwrap().row_display_values, ["Old"]);
 
     env.cleanup().await;
 }

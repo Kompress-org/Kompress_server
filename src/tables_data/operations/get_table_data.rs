@@ -10,8 +10,8 @@ use crate::column_types::column_text::{column_text, reads_natively};
 use crate::column_types::temporal::InstantText;
 use common::proto::kompress::table_definition::{ColumnDefinition, LinkMode};
 use common::proto::kompress::tables_data::{
-    GetTableDataRequest, GetTableDataResponse, ResolvedTableLink,
-    ResolvedTableLinkStatus, ResolvedTableLinkUpdate, ResolvedTableLinkVersion,
+    GetTableDataRequest, GetTableDataResponse, ResolvedLinkValues, ResolvedTableLink,
+    ResolvedTableLinkStatus, ResolvedTableLinkUpdate,
 };
 use common::system_column::LEADING_SYSTEM_COLUMNS;
 use sqlx::{Row, ValueRef};
@@ -168,7 +168,7 @@ pub(crate) async fn load_table_data_with_resolved(
                         .ok_or_else(|| crate::error::data_loss("Missing link definition"))?;
                     let accepted = nested.captured_row(column, pin).await?;
                     ResolvedTableLink {
-                        id, saved: Some(accepted.clone()), baseline: Some(accepted), newer: None,
+                        id, effective: Some(accepted.clone()), accepted: Some(accepted), available_update: None,
                         status: ResolvedTableLinkStatus::Deleted as i32,
                     }
                 } else {
@@ -190,34 +190,34 @@ pub(crate) async fn load_table_data_with_resolved(
             }
             let value = if target_readable {
                 let revision = link.read.position.as_ref().map_or(saved.current_revision, |p| p.revision);
-                let mut visible = link_version(resolved, revision);
+                let mut visible = link_values(resolved, revision);
                 if let Some(position) = &link.read.position {
                     visible.links = nested.captured(&target_plan, position).await?;
                 } else if link.mode == LinkMode::Lookup && !saved.current_deleted {
                     visible.live = true;
                     visible.links = nested.live_children(&target_plan, saved).await?;
                 }
-                let baseline = match &link.baseline {
+                let accepted = match &link.accepted {
                     Some(position) if link.read.position.as_ref() == Some(position) => Some(visible.clone()),
                     Some(position) => {
                         let mut accepted = saved.saved.clone();
                         apply_position(
                             db_pool, &profile_name, &mut accepted, position, &target_plan, InstantText::UserZone(user_timezone),
                         ).await?;
-                        let mut accepted = link_version(accepted, position.revision);
+                        let mut accepted = link_values(accepted, position.revision);
                         accepted.links = nested.captured(&target_plan, position).await?;
                         Some(accepted)
                     }
                     None => None,
                 };
-                saved.resolve(id, visible, baseline, Review::Reference)
+                saved.resolve(id, visible, accepted, Review::Reference)
             } else {
                 ResolvedTableLink {
                     id,
-                    saved: Some(restricted_link_version(resolved)),
+                    effective: Some(restricted_link_values(resolved)),
                     status: ResolvedTableLinkStatus::Restricted as i32,
-                    newer: None,
-                    baseline: None,
+                    available_update: None,
+                    accepted: None,
                 }
             };
             loaded.response.resolved_links.insert(link.display_name, value);
@@ -241,13 +241,13 @@ struct StoredLink {
     target: ResolvedTable,
     id: i64,
     read: LinkRead,
-    baseline: Option<std::sync::Arc<LinkPosition>>,
+    accepted: Option<std::sync::Arc<LinkPosition>>,
     mode: LinkMode,
 }
 
-fn link_version(row: GetTableDataResponse, revision: i64) -> ResolvedTableLinkVersion {
-    ResolvedTableLinkVersion {
-        revision,
+fn link_values(row: GetTableDataResponse, source_revision: i64) -> ResolvedLinkValues {
+    ResolvedLinkValues {
+        source_revision,
         data: row.data,
         row_display_values: row.row_display_values,
         row_display_columns: row.row_display_columns,
@@ -331,7 +331,7 @@ impl NestedLinks<'_> {
 
     async fn captured(
         &self, parent: &TableReadPlan, position: &LinkPosition,
-    ) -> Result<HashMap<String, ResolvedTableLinkVersion>, Status> {
+    ) -> Result<HashMap<String, ResolvedLinkValues>, Status> {
         let mut links = HashMap::new();
         for link in &parent.link_columns {
             if !self.permitted(parent, link) { continue }
@@ -345,7 +345,7 @@ impl NestedLinks<'_> {
 
     async fn captured_row(
         &self, link: &LinkColumnPlan, position: &LinkPosition,
-    ) -> Result<ResolvedTableLinkVersion, Status> {
+    ) -> Result<ResolvedLinkValues, Status> {
         let labels = self.labels;
         let plan = labels.read_plans.load(position.table, || {
             load_table_read_plan(labels.db_pool, link.target.clone())
@@ -373,14 +373,14 @@ impl NestedLinks<'_> {
             ..Default::default()
         };
         apply_position(labels.db_pool, labels.profile_name, &mut row, position, &plan, labels.instants).await?;
-        let mut result = link_version(row, position.revision);
+        let mut result = link_values(row, position.revision);
         result.links = self.captured(&plan, position).await?;
         Ok(result)
     }
 
     async fn live_children(
         &mut self, parent: &TableReadPlan, row: &BatchedLinkRow,
-    ) -> Result<HashMap<String, ResolvedTableLinkVersion>, Status> {
+    ) -> Result<HashMap<String, ResolvedLinkValues>, Status> {
         let mut links = HashMap::new();
         let mut pending = HashMap::<i64, Vec<(&LinkColumnPlan, i64)>>::new();
         for link in &parent.link_columns {
@@ -411,7 +411,7 @@ impl NestedLinks<'_> {
             }
             for (link, id) in group {
                 if let Some(target) = self.live.get(&(table, id)).filter(|row| !row.current_deleted) {
-                    let mut live = link_version(target.saved.clone(), target.current_revision);
+                    let mut live = link_values(target.saved.clone(), target.current_revision);
                     live.live = true;
                     links.insert(link.display_name.clone(), live);
                 }
@@ -599,46 +599,47 @@ impl BatchedLinkRow {
     ) -> Result<ResolvedTableLink, Status> {
         let mut accepted = self.saved.clone();
         apply_position(db_pool, profile, &mut accepted, position, plan, InstantText::Canonical).await?;
-        let saved = link_version(accepted, position.revision);
-        Ok(self.resolve(position.id, saved.clone(), Some(saved), Review::RegistryOffer))
+        let accepted = link_values(accepted, position.revision);
+        Ok(self.resolve(position.id, accepted.clone(), Some(accepted), Review::RegistryOffer))
     }
 
     fn resolve(
         &self,
         id: i64,
-        saved: ResolvedTableLinkVersion,
-        baseline: Option<ResolvedTableLinkVersion>,
+        effective: ResolvedLinkValues,
+        accepted: Option<ResolvedLinkValues>,
         review: Review,
     ) -> ResolvedTableLink {
         let current = &self.saved;
-        let accepted = baseline.as_ref().unwrap_or(&saved);
-        let changed_fields = changed_link_fields(&accepted.data, &current.data);
+        // Without a remembered acceptance the values in use are compared.
+        let known = accepted.as_ref().unwrap_or(&effective);
+        let changed_fields = changed_link_fields(&known.data, &current.data);
         let offer = |fields| Some(ResolvedTableLinkUpdate {
-            revision: self.current_revision,
+            source_revision: self.current_revision,
             data: current.data.clone(),
             row_display_values: current.row_display_values.clone(),
             changed_fields: fields,
         });
-        let (status, newer) = if self.current_deleted {
+        let (status, available_update) = if self.current_deleted {
             (ResolvedTableLinkStatus::Deleted, None)
-        } else if matches!(review, Review::RegistryOffer) && self.current_revision != accepted.revision {
+        } else if matches!(review, Review::RegistryOffer) && self.current_revision != known.source_revision {
             // The provider may have returned to accepted facts after an
             // intervening change. Its new generation is still reviewable.
             (ResolvedTableLinkStatus::Superseded, offer(changed_fields))
-        } else if baseline.is_some() && self.only_movements(accepted, &changed_fields) {
+        } else if accepted.is_some() && self.only_movements(known, &changed_fields) {
             // Leave an explicit acceptance available without prompting for it.
             (ResolvedTableLinkStatus::Current, offer(Vec::new()))
-        } else if changed_fields.is_empty() && accepted.row_display_values == current.row_display_values
-            && (baseline.is_some() || self.current_revision == accepted.revision)
+        } else if changed_fields.is_empty() && known.row_display_values == current.row_display_values
+            && (accepted.is_some() || self.current_revision == known.source_revision)
         {
             (ResolvedTableLinkStatus::Current, None)
         } else {
             (ResolvedTableLinkStatus::Superseded, offer(changed_fields))
         };
-        ResolvedTableLink { id, saved: Some(saved), status: status as i32, newer, baseline }
+        ResolvedTableLink { id, effective: Some(effective), status: status as i32, available_update, accepted }
     }
 
-    fn only_movements(&self, accepted: &ResolvedTableLinkVersion, changed: &[String]) -> bool {
+    fn only_movements(&self, accepted: &ResolvedLinkValues, changed: &[String]) -> bool {
         let mut moved = changed.iter().filter(|name| self.ledger_columns.contains(*name))
             .cloned().collect::<HashSet<_>>();
         if moved.is_empty() {
@@ -1070,7 +1071,7 @@ async fn load_table_data_payload_with_plan(
                 read.position = None;
                 read.label = None;
             }
-            let baseline = if link.mode == LinkMode::Copied {
+            let accepted = if link.mode == LinkMode::Copied {
                 read.position.clone()
             } else {
                 baselines.as_ref().and_then(|all| all.get(&link.version_column))
@@ -1079,7 +1080,7 @@ async fn load_table_data_payload_with_plan(
                     .filter(|pin| pin.table == link.target.table_definition_id && pin.id == id)
             };
             links.push(StoredLink {
-                baseline,
+                accepted,
                 display_name: link.display_name.clone(),
                 target: link.target.clone(),
                 id,
@@ -1137,14 +1138,14 @@ async fn load_table_data_payload_with_plan(
 pub(crate) fn unavailable_link(id: i64) -> ResolvedTableLink {
     ResolvedTableLink {
         id,
-        saved: None,
+        effective: None,
         status: ResolvedTableLinkStatus::Unavailable as i32,
-        newer: None,
-        baseline: None,
+        available_update: None,
+        accepted: None,
     }
 }
 
-fn restricted_link_version(response: GetTableDataResponse) -> ResolvedTableLinkVersion {
+fn restricted_link_values(response: GetTableDataResponse) -> ResolvedLinkValues {
     let row_display_columns = response.row_display_columns;
     let display_columns = row_display_columns.iter().cloned().collect::<HashSet<_>>();
     let data = response
@@ -1152,8 +1153,8 @@ fn restricted_link_version(response: GetTableDataResponse) -> ResolvedTableLinkV
         .into_iter()
         .filter(|(column, _)| display_columns.contains(column))
         .collect();
-    ResolvedTableLinkVersion {
-        revision: 0,
+    ResolvedLinkValues {
+        source_revision: 0,
         data,
         row_display_values: response.row_display_values,
         row_display_columns,
@@ -1179,7 +1180,7 @@ fn changed_link_fields(
 
 #[cfg(test)]
 mod tests {
-    use super::{quote_identifier, restricted_link_version, unavailable_link};
+    use super::{quote_identifier, restricted_link_values, unavailable_link};
     use common::proto::kompress::tables_data::{GetTableDataResponse, ResolvedTableLinkStatus};
     use std::collections::HashMap;
 
@@ -1203,9 +1204,9 @@ mod tests {
             lookups_suspended: false,
         };
 
-        let restricted = restricted_link_version(response);
+        let restricted = restricted_link_values(response);
 
-        assert_eq!(restricted.revision, 0);
+        assert_eq!(restricted.source_revision, 0);
         assert_eq!(restricted.row_display_columns, ["name", "ico"]);
         assert_eq!(restricted.row_display_values, ["ACME", "12345678"]);
         assert_eq!(restricted.data.len(), 2);
@@ -1222,8 +1223,8 @@ mod tests {
 
         assert_eq!(link.id, 7);
         assert_eq!(link.status, ResolvedTableLinkStatus::Unavailable as i32);
-        assert!(link.saved.is_none());
-        assert!(link.newer.is_none());
+        assert!(link.effective.is_none());
+        assert!(link.available_update.is_none());
     }
 
     #[test]

@@ -341,8 +341,8 @@ async fn replacing_the_last_link_projection_cannot_relabel_an_older_acceptance(p
         profile_name: PROFILE.into(), table_name: "vat".into(), id: line,
     }).await.unwrap();
     let current_link = &current.resolved_links["goods"];
-    assert_eq!(current_link.saved.as_ref().unwrap().data["detail"], "New");
-    assert_eq!(current_link.baseline.as_ref().unwrap().data["detail"], "");
+    assert_eq!(current_link.effective.as_ref().unwrap().data["detail"], "New");
+    assert_eq!(current_link.accepted.as_ref().unwrap().data["detail"], "");
     let after = capture(&db, &vat, line).await;
     let original = before.members.iter().find(|m| m.table_name == "goods" && m.baseline).unwrap();
     assert!(original.relations.iter().any(|r| r.key == Some(old_id)));

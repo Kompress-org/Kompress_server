@@ -204,7 +204,7 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
     crate::tables_data::post_table_data(&db, data::PostTableDataRequest {
         profile_name: "company_test".into(), table_name: "orders".into(),
         data: HashMap::from([("Buyer".into(), CellWrite {
-            operation: Some(Operation::AcceptLink(AcceptLink { id: response.id, reviewed_revision: response.revision })),
+            operation: Some(Operation::AcceptLink(AcceptLink { id: response.id, reviewed_revision: response.record_revision })),
         })]),
     }, &rows.indexer_tx).await.unwrap();
     // A delayed provider response cannot replace a newer ARES observation.
@@ -236,11 +236,11 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
     assert_eq!(change.outcome(), CompanyCheckOutcome::Terminated);
     assert_eq!(change.source(), CompanySource::CzechAres);
     let link = change.link.as_ref().unwrap();
-    let baseline = link.baseline.as_ref().unwrap();
+    let baseline = link.accepted.as_ref().unwrap();
     assert_eq!(baseline.data["name"], original.name);
-    assert_eq!(baseline.revision, revision);
-    assert_eq!(link.saved.as_ref(), Some(baseline));
-    let newer = link.newer.as_ref().unwrap();
+    assert_eq!(baseline.source_revision, revision);
+    assert_eq!(link.effective.as_ref(), Some(baseline));
+    let newer = link.available_update.as_ref().unwrap();
     assert_eq!(newer.changed_fields, ["name", "status", "terminated_on", "vat_id"]);
     assert_eq!(newer.data["terminated_on"], "2026-10-10");
     assert_eq!(change.proposal.unwrap().proposed_revision, 2);

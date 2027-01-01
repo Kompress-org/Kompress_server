@@ -193,7 +193,7 @@ async fn payment_refusal_uses_only_readable_invoice_display_columns(pool: sqlx::
     let selected = get_table_data(&f.pool, GetTableDataRequest {
         profile_name: PROFILE.into(), table_name: "payments".into(), id: payment,
     }).await.unwrap();
-    let label = selected.resolved_links["Invoice"].saved.as_ref().unwrap().row_display_values.join(" ");
+    let label = selected.resolved_links["Invoice"].effective.as_ref().unwrap().row_display_values.join(" ");
     assert_eq!(label, "1508 Acme outgoing");
     let actor = editor(&f).await;
     let refusal = async || {
@@ -299,7 +299,7 @@ async fn copied_total_stays_on_its_edge_until_review(pool: sqlx::PgPool) {
     assert_eq!(row.data["copied"], "20");
     assert_eq!(row.data["due"], "22");
     assert_eq!(
-        row.resolved_links["orders"].saved.as_ref().unwrap().data["total"],
+        row.resolved_links["orders"].effective.as_ref().unwrap().data["total"],
         "20"
     );
     let actor = editor(&f).await;
@@ -728,23 +728,23 @@ async fn stale_nested_lookup_is_rejected_and_retries_do_not_replace_the_event_ba
         operation_id: Uuid::new_v4().to_string(), name: "Quote".into(),
         version_review_token: read(order).await.unwrap().version_review_token,
     };
-    let other = read(unrelated).await.unwrap().resolved_links["live"].baseline.clone();
-    let original = read(order).await.unwrap().resolved_links["live"].baseline.clone();
+    let other = read(unrelated).await.unwrap().resolved_links["live"].accepted.clone();
+    let original = read(order).await.unwrap().resolved_links["live"].accepted.clone();
     f.update("products", product, vec![("price", eur("15.00"))]).await;
     assert_eq!(request.expected_revision, f.revision("orders", order).await);
     let save = |input| record_versions::manual(&f.pool, actor, "accountant", input);
     assert_eq!(save(request.clone()).await.unwrap_err().code(), Code::FailedPrecondition);
     assert_eq!(f.history("orders", order).await, 0);
-    assert_eq!(read(order).await.unwrap().resolved_links["live"].baseline, original);
+    assert_eq!(read(order).await.unwrap().resolved_links["live"].accepted, original);
     request.version_review_token = read(order).await.unwrap().version_review_token;
     let first = save(request.clone()).await.unwrap();
     let price = async |expected: &str| {
         let row = read(order).await.unwrap();
-        let product = &row.resolved_links["live"].baseline.as_ref().unwrap().links["product"];
+        let product = &row.resolved_links["live"].accepted.as_ref().unwrap().links["product"];
         assert_eq!(product.data["price"], expected);
-        let frozen = &row.resolved_links["accepted"].saved.as_ref().unwrap().links["product"];
+        let frozen = &row.resolved_links["accepted"].effective.as_ref().unwrap().links["product"];
         assert_eq!(frozen.data["price"], "10.00");
-        assert_eq!(read(unrelated).await.unwrap().resolved_links["live"].baseline, other);
+        assert_eq!(read(unrelated).await.unwrap().resolved_links["live"].accepted, other);
     };
     price("15.00").await;
     f.update("products", product, vec![("price", eur("20.00"))]).await;

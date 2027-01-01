@@ -35,7 +35,7 @@ async fn cached_reads_and_navigation_only_visit_rows_owned_by_the_requested_prof
                     targets[index].inserted_id.to_string()
                 );
                 assert_eq!(
-                    row.resolved_links["Reference"].saved.as_ref().unwrap().data["Target label"],
+                    row.resolved_links["Reference"].effective.as_ref().unwrap().data["Target label"],
                     if index == 0 {
                         "First target"
                     } else {
@@ -1096,8 +1096,8 @@ async fn foreign_storage_links_cannot_expand_private_rows_or_block_their_owner(p
             link.status,
             data::ResolvedTableLinkStatus::Unavailable as i32
         );
-        assert!(link.saved.is_none());
-        assert!(link.newer.is_none());
+        assert!(link.effective.is_none());
+        assert!(link.available_update.is_none());
         assert!(
             row.data
                 .values()

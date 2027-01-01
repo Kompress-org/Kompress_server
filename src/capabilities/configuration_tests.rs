@@ -1278,7 +1278,7 @@ async fn conversion_columns_follow_module_selection_without_changing_stored_rows
         .unwrap();
         let link = &row.resolved_links["entry"];
         assert_eq!(
-            link.saved
+            link.effective
                 .as_ref()
                 .unwrap()
                 .data
@@ -1286,7 +1286,7 @@ async fn conversion_columns_follow_module_selection_without_changing_stored_rows
             enabled
         );
         assert_eq!(
-            link.newer
+            link.available_update
                 .as_ref()
                 .unwrap()
                 .data

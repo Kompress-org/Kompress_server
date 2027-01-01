@@ -1028,11 +1028,11 @@ async fn stock_moved_by_a_posting_reaches_the_results_that_read_it(pool: sqlx::P
     let _next = f.insert("movement", vec![("product", link(pen)), ("quantity", int(4))]).await;
     let row = reference().await.unwrap();
     let product = &row.resolved_links["product"];
-    assert_eq!(product.saved.as_ref().unwrap().data["worth"], "12");
-    assert_eq!(product.baseline.as_ref().unwrap().data["price"], "3");
+    assert_eq!(product.effective.as_ref().unwrap().data["worth"], "12");
+    assert_eq!(product.accepted.as_ref().unwrap().data["price"], "3");
     use common::proto::kompress::tables_data::ResolvedTableLinkStatus;
     assert_eq!(product.status(), ResolvedTableLinkStatus::Current);
-    let review = product.newer.as_ref().unwrap();
+    let review = product.available_update.as_ref().unwrap();
     assert!(review.changed_fields.is_empty());
     assert_eq!(review.data["stock"], "4");
     assert_eq!(review.data["worth"], "12");
@@ -1041,7 +1041,7 @@ async fn stock_moved_by_a_posting_reaches_the_results_that_read_it(pool: sqlx::P
     let row = reference().await.unwrap();
     let product = &row.resolved_links["product"];
     assert_eq!(product.status(), ResolvedTableLinkStatus::Superseded);
-    assert_eq!(product.newer.as_ref().unwrap().data["price"], "5");
+    assert_eq!(product.available_update.as_ref().unwrap().data["price"], "5");
 }
 
 /// Tables may read each other as long as their rows settle.

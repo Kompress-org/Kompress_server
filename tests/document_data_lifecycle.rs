@@ -2342,7 +2342,7 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
         )
         .await
         .unwrap();
-        assert_eq!(reference.resolved_links["Final document"].saved.as_ref().unwrap().data["issue_number"], "1");
+        assert_eq!(reference.resolved_links["Final document"].effective.as_ref().unwrap().data["issue_number"], "1");
         let copied = unique_profile_name();
         copy_profile(
             &pool,
@@ -3014,8 +3014,8 @@ async fn source_edits_preserve_issued_documents_and_copied_issue_numbers() {
             profile_name: profile.clone(), table_name: "references_to_documents".into(), id: row.inserted_id,
         }).await.unwrap();
         let link = &linked.resolved_links["Issued document"];
-        assert_eq!(link.saved.as_ref().unwrap().data["issue_number"], issue.to_string());
-        assert_eq!(link.newer.as_ref().map(|value| value.data["issue_number"].as_str()), (issue < 3).then_some("3"));
+        assert_eq!(link.effective.as_ref().unwrap().data["issue_number"], issue.to_string());
+        assert_eq!(link.available_update.as_ref().map(|value| value.data["issue_number"].as_str()), (issue < 3).then_some("3"));
     }
 
     let latest = register_document_template_revision(&pool, layout("Final {{invoice.number}}")).await.unwrap();
