@@ -27,7 +27,8 @@ mod write;
 pub(crate) use capability::XmlCapability;
 pub(crate) use data::{Writer, source_rows};
 pub(crate) use read::{
-    Conformance, MAX_DOCUMENT_BYTES, Namespaces, Rules, XmlElement, XmlError, parse, parse_with,
+    Conformance, Declarations, MAX_DOCUMENT_BYTES, Namespaces, Rules, XmlElement, XmlError, parse,
+    parse_with,
 };
 
 pub(crate) const ID: &str = "xml";

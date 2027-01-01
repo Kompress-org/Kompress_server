@@ -5,7 +5,9 @@ use tonic::Status;
 
 use super::model;
 use crate::column_types::money::{IsoMoney, money_to_proto};
-use crate::modules::xml::{Conformance, Namespaces, Rules, XmlElement, XmlError, parse_with};
+use crate::modules::xml::{
+    Conformance, Declarations, Namespaces, Rules, XmlElement, XmlError, parse_with,
+};
 
 pub(super) const PARSER_VERSION: &str = "camt053-v1";
 pub(super) const MAX_FILE_BYTES: usize = 8 * 1024 * 1024;
@@ -19,6 +21,7 @@ const RULES: Rules = Rules {
     max_depth: 64,
     max_elements: 200_000,
     namespaces: Namespaces::OneOf(&NAMESPACES),
+    declarations: Declarations::Checked,
     // A control character in a note or an undeclared `xsi:schemaLocation`
     // is no reason to refuse the statement of a bank.
     conformance: Conformance::Tolerant,
@@ -637,6 +640,49 @@ mod tests {
             .replace("<Document ", "<Document xsi:schemaLocation=\"urn:a a.xsd\" ");
         let statements = parse(xml.as_bytes()).unwrap();
         assert_eq!(statements[0].entries[0].description, "Invoice \u{1}\u{2}");
+    }
+
+    #[test]
+    fn a_broken_entity_in_a_namespace_declaration_refuses_a_statement() {
+        let valid = fixture("02");
+        for (value, detail) in [
+            ("http://bank.example/?a=1&b=2", "Cannot find ';' after '&'"),
+            ("&bank;", "unrecognized entity `bank`"),
+            ("&#0;", "invalid character reference"),
+        ] {
+            for element in ["BkToCstmrStmt", "Ntry"] {
+                let with = |attribute: &str| {
+                    valid.replace(
+                        &format!("<{element}>"),
+                        &format!("<{element} {attribute}=\"{value}\">"),
+                    )
+                };
+                let status = parse(with("xmlns:b").as_bytes()).unwrap_err();
+                assert_eq!(status.code(), tonic::Code::InvalidArgument);
+                assert_eq!(
+                    status.metadata().get("kompress-message-key").unwrap().to_str().unwrap(),
+                    "server-template-970c310ce9f3"
+                );
+                assert!(status.message().contains(detail), "{}", status.message());
+                // The same words as for the value of any other attribute.
+                assert_eq!(status.message(), refusal(with("note").as_bytes()));
+            }
+        }
+    }
+
+    #[test]
+    fn an_escaped_namespace_declaration_changes_nothing_in_a_statement() {
+        let valid = fixture("02");
+        let declared = valid
+            .replace(
+                "<BkToCstmrStmt>",
+                "<BkToCstmrStmt xmlns:b=\"http://bank.example/?a=1&amp;b=2\">",
+            )
+            .replace("<Ntry>", "<Ntry xmlns:c=\"http://bank.example/?a=1&#38;b=2\">");
+        assert_eq!(
+            parse(declared.as_bytes()).unwrap(),
+            parse(valid.as_bytes()).unwrap()
+        );
     }
 
     #[test]

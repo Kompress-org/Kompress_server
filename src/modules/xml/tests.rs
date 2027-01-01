@@ -478,6 +478,16 @@ fn refused_documents_say_what_is_wrong_with_them() {
     );
 }
 
+/// Only a consumer that asks for it has its declarations checked.
+#[test]
+fn the_value_of_a_namespace_declaration_is_not_looked_at() {
+    for value in ["http://a.example/?a=1&b=2", "&b;", "&#0;", "http://a.example/?a=1&amp;b=2"] {
+        let document = parse(&format!("<a xmlns:b='{value}' c='d'/>")).unwrap();
+        assert_eq!(document.attributes.len(), 1, "{value}");
+        assert_eq!(document.attributes[0].1, "d", "{value}");
+    }
+}
+
 #[test]
 fn mappings_that_cannot_work_are_rejected() {
     let mut wrong_table = invoice_mapping();

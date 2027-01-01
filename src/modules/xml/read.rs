@@ -28,6 +28,7 @@ pub(crate) struct Rules {
     pub max_depth: usize,
     pub max_elements: usize,
     pub namespaces: Namespaces,
+    pub declarations: Declarations,
     pub conformance: Conformance,
 }
 
@@ -38,6 +39,16 @@ pub(crate) enum Namespaces {
     /// The root is in one of these, and all other elements are in the same
     /// one as the root.
     OneOf(&'static [&'static str]),
+}
+
+/// What happens to the value of an `xmlns` declaration, which is only ever
+/// compared as it is written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Declarations {
+    /// It is not looked at, so a broken entity in it goes unnoticed.
+    Skipped,
+    /// It has to be readable like the value of any other attribute.
+    Checked,
 }
 
 /// What becomes of a document with a mistake it can still be read with.
@@ -65,6 +76,7 @@ const RULES: Rules = Rules {
     max_depth: MAX_DEPTH,
     max_elements: MAX_ELEMENTS,
     namespaces: Namespaces::Any,
+    declarations: Declarations::Skipped,
     conformance: Conformance::Strict,
 };
 
@@ -231,7 +243,7 @@ fn start(
     reader: &NsReader<&[u8]>,
     element_namespace: Option<String>,
     tag: &BytesStart<'_>,
-    conformance: Conformance,
+    rules: &Rules,
 ) -> Result<XmlElement, XmlError> {
     let prefix = tag
         .name()
@@ -250,16 +262,22 @@ fn start(
     for attribute in tag.attributes() {
         let attribute = attribute.map_err(syntax)?;
         let key = attribute.key;
-        if key.as_namespace_binding().is_some() {
+        let declaration = key.as_namespace_binding().is_some();
+        if declaration && rules.declarations == Declarations::Skipped {
             continue;
         }
         let (resolved, local) = reader.resolver().resolve_attribute(key);
         let value = attribute
             .unescape_value()
             .map_err(syntax)?;
-        conformance.carried(&value, "an attribute")?;
+        rules.conformance.carried(&value, "an attribute")?;
+        if declaration {
+            continue;
+        }
         let attribute_namespace = match namespace(resolved) {
-            Err(XmlError::UndeclaredPrefix(_)) if conformance == Conformance::Tolerant => continue,
+            Err(XmlError::UndeclaredPrefix(_)) if rules.conformance == Conformance::Tolerant => {
+                continue;
+            }
             resolved => resolved?,
         };
         element.attributes.push((
@@ -314,7 +332,7 @@ pub(crate) fn parse_with(input: &str, rules: &Rules) -> Result<XmlElement, XmlEr
                 if stack.len() >= rules.max_depth || count > rules.max_elements {
                     return Err(XmlError::TooComplex);
                 }
-                let element = start(&reader, element_namespace, tag, rules.conformance)?;
+                let element = start(&reader, element_namespace, tag, rules)?;
                 if matches!(event, Event::Empty(_)) {
                     append(&mut stack, &mut root, element)?;
                 } else {
