@@ -105,7 +105,7 @@ async fn live_ecb_response_matches_the_import_contract() {
 
     assert_eq!(
         parsed.source_payload_hash,
-        format!("{:x}", Sha256::digest(&payload))
+        data_encoding::HEXLOWER.encode(&Sha256::digest(&payload))
     );
     assert!(parsed.observations.len() >= 20);
     assert!(

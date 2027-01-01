@@ -195,6 +195,17 @@ mod tests {
         }
     }
     #[test]
+    fn stored_recovery_and_token_hashes_keep_their_value() {
+        assert_eq!(
+            HEXLOWER.encode(&recovery_hash(&["aaaaaaaa"; 4].join("-")).unwrap()),
+            "22a48051594c1949deed7040850c1f0f8764537f5191be56732d16a54c1d8153"
+        );
+        assert_eq!(
+            HEXLOWER.encode(&token_hash(&"0123456789abcdef".repeat(4)).unwrap()),
+            "a8ae6e6ee929abea3afcfc5258c8ccd6f85273e0d4626d26c7279f3250f77c8e"
+        );
+    }
+    #[test]
     fn window_and_input_are_bounded() {
         let secret = b"12345678901234567890";
         let code = authenticator(secret)
