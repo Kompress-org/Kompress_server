@@ -1,12 +1,11 @@
 use crate::column_types::money as amounts;
-use std::collections::HashMap;
 
 use common::proto::kompress::bank_reconciliation as api;
-use quick_xml::{NsReader, escape::resolve_xml_entity, events::Event, name::ResolveResult};
 use tonic::Status;
 
 use super::model;
 use crate::column_types::money::{IsoMoney, money_to_proto};
+use crate::modules::xml::{Conformance, Namespaces, Rules, XmlElement, XmlError, parse_with};
 
 pub(super) const PARSER_VERSION: &str = "camt053-v1";
 pub(super) const MAX_FILE_BYTES: usize = 8 * 1024 * 1024;
@@ -15,20 +14,39 @@ const NAMESPACES: [&str; 2] = [
     "urn:iso:std:iso:20022:tech:xsd:camt.053.001.08",
 ];
 
-#[derive(Default)]
-struct Node {
-    name: String,
-    text: String,
-    attributes: HashMap<String, String>,
-    children: Vec<Node>,
-}
+const RULES: Rules = Rules {
+    max_bytes: MAX_FILE_BYTES,
+    max_depth: 64,
+    max_elements: 200_000,
+    namespaces: Namespaces::OneOf(&NAMESPACES),
+    // A control character in a note or an undeclared `xsi:schemaLocation`
+    // is no reason to refuse the statement of a bank.
+    conformance: Conformance::Tolerant,
+};
 
-impl Node {
-    fn children<'a>(&'a self, name: &str) -> impl Iterator<Item = &'a Node> {
-        self.children.iter().filter(move |node| node.name == name)
+/// An element of the statement. All of them are in the one camt namespace,
+/// so the local name is enough to find it.
+#[derive(Clone, Copy)]
+struct Node<'a>(&'a XmlElement);
+
+impl<'a> Node<'a> {
+    fn children(self, name: &str) -> impl Iterator<Item = Self> {
+        self.0
+            .children
+            .iter()
+            .filter(move |child| child.name.local == name)
+            .map(Self)
     }
 
-    fn at(&self, path: &str) -> Option<&Node> {
+    fn attribute(self, name: &str) -> Option<&'a str> {
+        self.0
+            .attributes
+            .iter()
+            .find(|(attribute, _)| attribute.namespace.is_none() && attribute.local == name)
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn at(self, path: &str) -> Option<Self> {
         let mut node = self;
         for segment in path.split('/') {
             let mut children = node.children(segment);
@@ -40,11 +58,11 @@ impl Node {
         Some(node)
     }
 
-    fn text(&self, path: &str) -> &str {
-        self.at(path).map_or("", |node| node.text.trim())
+    fn text(self, path: &str) -> &'a str {
+        self.at(path).map_or("", |node| node.0.text.trim())
     }
 
-    fn required(&self, path: &str) -> Result<&str, Status> {
+    fn required(self, path: &str) -> Result<&'a str, Status> {
         let value = self.text(path);
         if value.is_empty() {
             Err(invalid(crate::i18n::text_args(
@@ -65,7 +83,31 @@ fn invalid(message: impl Into<String>) -> Status {
     )
 }
 
-fn xml(contents: &[u8]) -> Result<Node, Status> {
+/// Says why the shared parser refused the file in the words of this module.
+fn refused(error: XmlError) -> Status {
+    let key = match error {
+        XmlError::Syntax(_) | XmlError::Forbidden { .. } => return invalid(error.to_string()),
+        XmlError::TooLarge => "server-extra-62cc51d41bca",
+        XmlError::Empty | XmlError::NoRoot => "server-extra-00fab9544c99",
+        XmlError::TooComplex => "server-extra-d9e6eb8fe144",
+        XmlError::NameNotUtf8 => "server-extra-0a511f089778",
+        XmlError::NoNamespace | XmlError::UndeclaredPrefix(_) => "server-extra-c62a488193fd",
+        XmlError::UnacceptedNamespace(_) => "server-extra-07201b174a4b",
+        XmlError::MixedNamespaces => "server-extra-7fb1d378b78d",
+        XmlError::UnmatchedEnd => "server-extra-d97016cb42d0",
+        XmlError::TextOutsideRoot => "server-extra-59a300c83420",
+        XmlError::CdataOutsideRoot => "server-extra-b1ab4dec2e36",
+        XmlError::ReferenceOutsideRoot => "server-extra-cb6b09289709",
+        XmlError::UnknownEntity(_) => "server-extra-1b4cd00f9206",
+        XmlError::Doctype => "server-extra-60e4b9e320a3",
+        XmlError::NotUtf8 => "server-extra-807ae9a35b53",
+        XmlError::Unclosed => "server-extra-1744a8885cbf",
+        XmlError::TwoRoots => "server-extra-ac74cbe71939",
+    };
+    invalid(crate::i18n::text(key))
+}
+
+fn xml(contents: &[u8]) -> Result<XmlElement, Status> {
     if contents.is_empty() || contents.len() > MAX_FILE_BYTES {
         return Err(invalid(
             crate::i18n::text("server-extra-62cc51d41bca").as_str(),
@@ -73,141 +115,8 @@ fn xml(contents: &[u8]) -> Result<Node, Status> {
     }
     let input = std::str::from_utf8(contents)
         .map_err(|_| invalid(crate::i18n::text("server-extra-cc0fa65a8848").as_str()))?;
-    let mut reader = NsReader::from_str(input);
-    let mut stack: Vec<Node> = Vec::new();
-    let mut root = None;
-    let mut namespace = String::new();
-    let mut count = 0;
-    loop {
-        let (resolved, event) = reader
-            .read_resolved_event()
-            .map_err(|error| invalid(error.to_string()))?;
-        match event {
-            Event::Start(ref tag) | Event::Empty(ref tag) => {
-                let ResolveResult::Bound(ns) = resolved else {
-                    return Err(invalid(
-                        crate::i18n::text("server-extra-c62a488193fd").as_str(),
-                    ));
-                };
-                let ns = std::str::from_utf8(ns.as_ref()).map_err(|_| {
-                    invalid(crate::i18n::text("server-extra-f40b916ce7ea").as_str())
-                })?;
-                if namespace.is_empty() {
-                    if !NAMESPACES.contains(&ns) {
-                        return Err(invalid(
-                            crate::i18n::text("server-extra-07201b174a4b").as_str(),
-                        ));
-                    }
-                    namespace = ns.into();
-                }
-                if ns != namespace {
-                    return Err(invalid(
-                        crate::i18n::text("server-extra-7fb1d378b78d").as_str(),
-                    ));
-                }
-                count += 1;
-                if stack.len() >= 64 || count > 200_000 {
-                    return Err(invalid(
-                        crate::i18n::text("server-extra-d9e6eb8fe144").as_str(),
-                    ));
-                }
-                let mut node = Node {
-                    name: String::from_utf8(tag.local_name().as_ref().to_vec()).map_err(|_| {
-                        invalid(crate::i18n::text("server-extra-0a511f089778").as_str())
-                    })?,
-                    ..Default::default()
-                };
-                for attribute in tag.attributes() {
-                    let attribute = attribute.map_err(|error| invalid(error.to_string()))?;
-                    let key = std::str::from_utf8(attribute.key.as_ref()).map_err(|_| {
-                        invalid(crate::i18n::text("server-extra-3a31cd8a4371").as_str())
-                    })?;
-                    let value = attribute
-                        .unescape_value()
-                        .map_err(|error| invalid(error.to_string()))?;
-                    node.attributes.insert(key.into(), value.into_owned());
-                }
-                if matches!(event, Event::Empty(_)) {
-                    append(&mut stack, &mut root, node)?;
-                } else {
-                    stack.push(node);
-                }
-            }
-            Event::End(_) => {
-                let node = stack.pop().ok_or_else(|| {
-                    invalid(crate::i18n::text("server-extra-d97016cb42d0").as_str())
-                })?;
-                append(&mut stack, &mut root, node)?;
-            }
-            Event::Text(text) => {
-                let value = text
-                    .xml_content()
-                    .map_err(|error| invalid(error.to_string()))?;
-                if let Some(node) = stack.last_mut() {
-                    node.text.push_str(&value);
-                } else if !value.trim().is_empty() {
-                    return Err(invalid(
-                        crate::i18n::text("server-extra-59a300c83420").as_str(),
-                    ));
-                }
-            }
-            Event::CData(text) => {
-                let node = stack.last_mut().ok_or_else(|| {
-                    invalid(crate::i18n::text("server-extra-b1ab4dec2e36").as_str())
-                })?;
-                node.text.push_str(
-                    &text
-                        .xml_content()
-                        .map_err(|error| invalid(error.to_string()))?,
-                );
-            }
-            Event::GeneralRef(reference) => {
-                let node = stack.last_mut().ok_or_else(|| {
-                    invalid(crate::i18n::text("server-extra-cb6b09289709").as_str())
-                })?;
-                if let Some(ch) = reference
-                    .resolve_char_ref()
-                    .map_err(|error| invalid(error.to_string()))?
-                {
-                    node.text.push(ch);
-                } else {
-                    let name = reference
-                        .decode()
-                        .map_err(|error| invalid(error.to_string()))?;
-                    node.text.push_str(resolve_xml_entity(&name).ok_or_else(|| {
-                        invalid(crate::i18n::text("server-extra-1b4cd00f9206").as_str())
-                    })?);
-                }
-            }
-            Event::DocType(_) => {
-                return Err(invalid(
-                    crate::i18n::text("server-extra-60e4b9e320a3").as_str(),
-                ));
-            }
-            Event::Decl(decl) => {
-                if let Some(encoding) = decl.encoding() {
-                    if !encoding
-                        .map_err(|error| invalid(error.to_string()))?
-                        .eq_ignore_ascii_case(b"UTF-8")
-                    {
-                        return Err(invalid(
-                            crate::i18n::text("server-extra-807ae9a35b53").as_str(),
-                        ));
-                    }
-                }
-            }
-            Event::Eof => break,
-            Event::Comment(_) | Event::PI(_) => {}
-        }
-    }
-    if !stack.is_empty() {
-        return Err(invalid(
-            crate::i18n::text("server-extra-1744a8885cbf").as_str(),
-        ));
-    }
-    let root =
-        root.ok_or_else(|| invalid(crate::i18n::text("server-extra-00fab9544c99").as_str()))?;
-    if root.name != "Document" {
+    let root = parse_with(input, &RULES).map_err(refused)?;
+    if root.name.local != "Document" {
         return Err(invalid(
             crate::i18n::text("server-extra-54869ae55930").as_str(),
         ));
@@ -215,24 +124,13 @@ fn xml(contents: &[u8]) -> Result<Node, Status> {
     Ok(root)
 }
 
-fn append(stack: &mut [Node], root: &mut Option<Node>, node: Node) -> Result<(), Status> {
-    if let Some(parent) = stack.last_mut() {
-        parent.children.push(node);
-    } else if root.replace(node).is_some() {
-        return Err(invalid(
-            crate::i18n::text("server-extra-ac74cbe71939").as_str(),
-        ));
-    }
-    Ok(())
-}
-
-fn amount(node: &Node, currency: &str) -> Result<IsoMoney, Status> {
-    if node.attributes.get("Ccy").map(String::as_str) != Some(currency) {
+fn amount(node: Node<'_>, currency: &str) -> Result<IsoMoney, Status> {
+    if node.attribute("Ccy") != Some(currency) {
         return Err(invalid(
             crate::i18n::text("server-extra-336bd04466be").as_str(),
         ));
     }
-    let value = amounts::money(node.text.trim(), currency)?;
+    let value = amounts::money(node.0.text.trim(), currency)?;
     if value.is_negative() {
         return Err(invalid(
             crate::i18n::text("server-extra-72e14a84cdbb").as_str(),
@@ -241,7 +139,7 @@ fn amount(node: &Node, currency: &str) -> Result<IsoMoney, Status> {
     Ok(value)
 }
 
-fn direction(node: &Node, amount: IsoMoney) -> Result<IsoMoney, Status> {
+fn direction(node: Node<'_>, amount: IsoMoney) -> Result<IsoMoney, Status> {
     match node.required("CdtDbtInd")? {
         "CRDT" => Ok(amount),
         "DBIT" => Ok(-amount),
@@ -251,7 +149,7 @@ fn direction(node: &Node, amount: IsoMoney) -> Result<IsoMoney, Status> {
     }
 }
 
-fn calendar(node: &Node, path: &str) -> Result<String, Status> {
+fn calendar(node: Node<'_>, path: &str) -> Result<String, Status> {
     let date = node.text(&format!("{path}/Dt"));
     let value = if date.is_empty() {
         let timestamp = node.required(&format!("{path}/DtTm"))?;
@@ -269,7 +167,7 @@ fn calendar(node: &Node, path: &str) -> Result<String, Status> {
     Ok(model::date(value)?.to_string())
 }
 
-fn balance(statement: &Node, code: &str, currency: &str) -> Result<(IsoMoney, String), Status> {
+fn balance(statement: Node<'_>, code: &str, currency: &str) -> Result<(IsoMoney, String), Status> {
     let mut balances = statement
         .children("Bal")
         .filter(|node| node.text("Tp/CdOrPrtry/Cd") == code);
@@ -294,7 +192,7 @@ fn balance(statement: &Node, code: &str, currency: &str) -> Result<(IsoMoney, St
     Ok((direction(balance, value)?, calendar(balance, "Dt")?))
 }
 
-fn reference(node: &Node) -> String {
+fn reference(node: Node<'_>) -> String {
     let structured = node.text("RmtInf/Strd/CdtrRefInf/Ref");
     if !structured.is_empty() {
         return structured.into();
@@ -305,7 +203,7 @@ fn reference(node: &Node) -> String {
     }
     node.children("RmtInf")
         .flat_map(|rmt| rmt.children("Ustrd"))
-        .map(|text| text.text.trim())
+        .map(|text| text.0.text.trim())
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -356,7 +254,7 @@ fn period_dates(from: &str, to: &str) -> Result<(String, String, bool), Status> 
 
 pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Status> {
     let root = xml(contents)?;
-    let message = root
+    let message = Node(&root)
         .at("BkToCstmrStmt")
         .ok_or_else(|| invalid(crate::i18n::text("server-extra-c8c7eba3ce9b").as_str()))?;
     let mut result = Vec::new();
@@ -444,7 +342,7 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
                 .collect();
             let mut normalized = Vec::new();
             let mut normalized_total = amounts::zero(currency)?;
-            let items: Vec<Option<&Node>> = if details.is_empty() {
+            let items: Vec<Option<Node>> = if details.is_empty() {
                 vec![None]
             } else {
                 details.into_iter().map(Some).collect()
@@ -499,7 +397,7 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
                 let mut description = node
                     .children("RmtInf")
                     .flat_map(|rmt| rmt.children("Ustrd"))
-                    .map(|text| text.text.trim())
+                    .map(|text| text.0.text.trim())
                     .collect::<Vec<_>>()
                     .join(" ");
                 if !entry.text("AddtlNtryInf").is_empty() {
@@ -645,6 +543,100 @@ mod tests {
         ] {
             assert!(parse(invalid.as_bytes()).is_err());
         }
+    }
+
+    fn refusal(contents: &[u8]) -> String {
+        parse(contents).unwrap_err().message().to_owned()
+    }
+
+    #[test]
+    fn refusals_keep_their_localized_reason() {
+        let valid = fixture("02");
+        let camt = r#"<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02">"#;
+        for (contents, key) in [
+            (String::new(), "server-extra-62cc51d41bca"),
+            (" ".repeat(MAX_FILE_BYTES + 1), "server-extra-62cc51d41bca"),
+            (" \n".into(), "server-extra-00fab9544c99"),
+            ("<Document/>".into(), "server-extra-c62a488193fd"),
+            ("<x:Document/>".into(), "server-extra-c62a488193fd"),
+            (fixture("99"), "server-extra-07201b174a4b"),
+            (
+                valid.replace("<BkToCstmrStmt>", "<BkToCstmrStmt xmlns=\"urn:other\">"),
+                "server-extra-7fb1d378b78d",
+            ),
+            (
+                valid.replace("<Document ", "<!DOCTYPE Document><Document "),
+                "server-extra-60e4b9e320a3",
+            ),
+            (valid.replace("A &amp; B", "&external;"), "server-extra-1b4cd00f9206"),
+            (valid.replace("UTF-8", "ISO-8859-1"), "server-extra-807ae9a35b53"),
+            (format!("{valid}text"), "server-extra-59a300c83420"),
+            (format!("{valid}<![CDATA[x]]>"), "server-extra-b1ab4dec2e36"),
+            (format!("{valid}&amp;"), "server-extra-cb6b09289709"),
+            (format!("{camt}</Document>{camt}</Document>"), "server-extra-ac74cbe71939"),
+            (camt.into(), "server-extra-1744a8885cbf"),
+            (
+                valid.replace("<Document ", "<Other ").replace("</Document>", "</Other>"),
+                "server-extra-54869ae55930",
+            ),
+        ] {
+            assert_eq!(
+                refusal(contents.as_bytes()),
+                invalid(crate::i18n::text(key)).message(),
+            );
+        }
+        assert_eq!(
+            refusal(b"\xff"),
+            invalid(crate::i18n::text("server-extra-cc0fa65a8848")).message(),
+        );
+    }
+
+    #[test]
+    fn statements_keep_their_own_depth_and_element_limits() {
+        let too_complex = invalid(crate::i18n::text("server-extra-d9e6eb8fe144"));
+        let valid = fixture("02");
+        let nested = |levels: usize| {
+            let inside = format!("{}{}", "<X>".repeat(levels), "</X>".repeat(levels));
+            valid.replace("</Stmt>", &format!("{inside}</Stmt>"))
+        };
+        // Document, BkToCstmrStmt and Stmt are the first three levels.
+        assert!(parse(nested(61).as_bytes()).is_ok());
+        assert_eq!(refusal(nested(62).as_bytes()), too_complex.message());
+
+        let used = valid.matches('<').count() - valid.matches("</").count() - 1;
+        let filled = |elements: usize| {
+            valid.replace("</Stmt>", &format!("{}</Stmt>", "<X/>".repeat(elements - used)))
+        };
+        assert!(parse(filled(200_000).as_bytes()).is_ok());
+        assert_eq!(refusal(filled(200_001).as_bytes()), too_complex.message());
+    }
+
+    #[test]
+    fn a_prefix_for_the_namespace_reads_the_same_and_a_prefixed_currency_does_not_count() {
+        let plain = fixture("02");
+        let (declaration, document) = plain.split_once('\n').unwrap();
+        let prefixed = document
+            .replace('<', "<c:")
+            .replace("<c:/", "</c:")
+            .replace("xmlns=", "xmlns:c=");
+        let prefixed = format!("{declaration}\n{prefixed}");
+        assert_eq!(
+            parse(prefixed.as_bytes()).unwrap(),
+            parse(plain.as_bytes()).unwrap()
+        );
+        assert_eq!(
+            refusal(prefixed.replace(" Ccy=", " c:Ccy=").as_bytes()),
+            invalid(crate::i18n::text("server-extra-336bd04466be")).message()
+        );
+    }
+
+    #[test]
+    fn control_characters_and_undeclared_attribute_prefixes_do_not_refuse_a_statement() {
+        let xml = fixture("02")
+            .replace("Invoice &#49;", "Invoice \u{1}&#2;")
+            .replace("<Document ", "<Document xsi:schemaLocation=\"urn:a a.xsd\" ");
+        let statements = parse(xml.as_bytes()).unwrap();
+        assert_eq!(statements[0].entries[0].description, "Invoice \u{1}\u{2}");
     }
 
     #[test]
