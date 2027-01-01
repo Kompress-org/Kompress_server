@@ -1,8 +1,6 @@
--- Add migration script here
 CREATE TABLE table_accounting_definitions (
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
-    FOREIGN KEY (table_definition_id, schema_id) REFERENCES table_definitions(id, schema_id) ON DELETE CASCADE,
-    table_definition_id BIGINT PRIMARY KEY REFERENCES table_definitions(id) ON DELETE CASCADE,
+    table_definition_id BIGINT PRIMARY KEY,
     name_physical_column TEXT NOT NULL,
     account_physical_column TEXT NOT NULL,
     tax_point_date_physical_column TEXT NOT NULL,
@@ -10,6 +8,7 @@ CREATE TABLE table_accounting_definitions (
     debit_physical_column TEXT NOT NULL,
     credit_physical_column TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (table_definition_id, schema_id) REFERENCES table_definitions(id, schema_id) ON DELETE CASCADE,
     CHECK (
         name_physical_column <> debit_physical_column
         AND name_physical_column <> credit_physical_column

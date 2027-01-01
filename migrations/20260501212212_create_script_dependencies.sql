@@ -1,7 +1,4 @@
--- migrations/20260501212212_create_script_dependencies.sql
-
--- This table stores the dependency graph for table scripts
--- More efficient design with better indexing
+-- This table stores the dependency graph for table scripts.
 --
 -- Created after table_definition_columns, since a dependency names the link it
 -- travels and a link is a column.
@@ -52,18 +49,3 @@ CREATE INDEX idx_script_deps_source_target ON script_dependencies (source_table_
 CREATE INDEX idx_script_deps_by_script ON script_dependencies (script_id);
 CREATE INDEX idx_script_deps_by_target ON script_dependencies (target_table_id);
 CREATE INDEX idx_script_deps_by_link_column ON script_dependencies (link_column_id);
-
--- View for easy dependency analysis
-CREATE VIEW dependency_graph AS
-SELECT
-    sd.source_table_id,
-    sd.target_table_id,
-    st.table_name AS source_table,
-    tt.table_name AS target_table,
-    sd.dependency_type,
-    sd.context_info,
-    s.name AS schema_name
-FROM script_dependencies sd
-JOIN table_definitions st ON sd.source_table_id = st.id
-JOIN table_definitions tt ON sd.target_table_id = tt.id
-JOIN schemas s ON st.schema_id = s.id;

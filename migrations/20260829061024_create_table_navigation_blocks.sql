@@ -11,9 +11,6 @@ CREATE TABLE table_navigation_blocks (
     PRIMARY KEY (table_definition_id, block_number, stripe)
 );
 
-CREATE INDEX idx_table_navigation_blocks_lookup
-    ON table_navigation_blocks (table_definition_id, block_number);
-
 CREATE FUNCTION public.track_table_navigation_visibility()
 RETURNS TRIGGER
 LANGUAGE plpgsql

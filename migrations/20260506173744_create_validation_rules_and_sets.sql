@@ -55,19 +55,10 @@ CREATE TABLE validation_set_rules (
         )
 );
 
-CREATE INDEX idx_validation_rule_definitions_schema
-    ON validation_rule_definitions (schema_id);
-
 CREATE UNIQUE INDEX validation_rule_definitions_global_name_key
     ON validation_rule_definitions (name)
     WHERE schema_id IS NULL;
 
-CREATE INDEX idx_validation_sets_schema
-    ON validation_sets (schema_id);
-
 CREATE UNIQUE INDEX validation_sets_global_name_key
     ON validation_sets (name)
     WHERE schema_id IS NULL;
-
-CREATE INDEX idx_validation_set_rules_set
-    ON validation_set_rules (set_id, position);

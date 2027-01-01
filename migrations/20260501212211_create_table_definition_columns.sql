@@ -49,9 +49,6 @@ CREATE TABLE table_definition_columns (
     UNIQUE NULLS NOT DISTINCT (table_definition_id, scope_schema_id, canonical_display_name)
 );
 
-CREATE INDEX idx_table_definition_columns_table_definition_id
-    ON table_definition_columns (table_definition_id);
-
 CREATE UNIQUE INDEX table_definition_columns_one_column_per_generated_role
     ON table_definition_columns (
         table_definition_id, generated_from_physical_column, generated_role

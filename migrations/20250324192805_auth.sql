@@ -43,18 +43,6 @@ CREATE TABLE role_permissions (
     PRIMARY KEY (role, object, action)
 );
 
-CREATE INDEX idx_role_permissions_role ON role_permissions(role);
-
--- A single counter bumped on every role or grant change. Tokens carry the
--- version they were minted under, so a permission change invalidates every
--- token issued before it and the next request forces a fresh login.
-CREATE TABLE rbac_policy_version (
-    singleton BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
-    version BIGINT NOT NULL DEFAULT 1
-);
-
-INSERT INTO rbac_policy_version (singleton) VALUES (TRUE);
-
 CREATE TABLE users (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     username VARCHAR(255) NOT NULL UNIQUE,
@@ -75,20 +63,3 @@ CREATE TABLE users (
 INSERT INTO users (username, email, password_hash, role, timezone, phone_country) VALUES
     ('superadmin', NULL, NULL, 'superadmin', 'UTC', 'SK'),
     ('admin', NULL, NULL, 'admin', 'UTC', 'SK');
-
--- Add an index for faster lookups
-CREATE INDEX idx_users_email_username ON users(email, username);
-
--- Create JWT sessions table
-CREATE TABLE user_sessions (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    jwt_token TEXT NOT NULL UNIQUE,
-    expires_at TIMESTAMPTZ NOT NULL,
-    revoked BOOLEAN NOT NULL DEFAULT false,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-
--- Add indexes
-CREATE INDEX idx_sessions_user ON user_sessions(user_id);
-CREATE INDEX idx_sessions_expires ON user_sessions(expires_at);

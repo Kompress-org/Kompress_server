@@ -21,9 +21,6 @@ CREATE TABLE table_definition_carry_rules (
         (table_definition_id, destination, link_column_id, target_column_id)
 );
 
-CREATE INDEX idx_table_definition_carry_rules_table
-    ON table_definition_carry_rules (table_definition_id);
-
 -- A user's own carry rules for a table, which apply to that user instead of
 -- the defaults above. A set without rules means the user keeps no rules.
 CREATE TABLE user_carry_rule_sets (
@@ -48,5 +45,3 @@ CREATE TABLE user_carry_rules (
     CONSTRAINT user_carry_rules_one_rule_per_field UNIQUE NULLS NOT DISTINCT
         (set_id, seen_default, destination, link_column_id, target_column_id)
 );
-
-CREATE INDEX idx_user_carry_rules_set ON user_carry_rules (set_id);

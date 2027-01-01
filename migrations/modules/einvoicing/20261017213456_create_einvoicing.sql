@@ -34,7 +34,17 @@ CREATE TABLE einvoicing_channels (
     participant_id TEXT NOT NULL DEFAULT '',
     disabled BOOLEAN NOT NULL DEFAULT FALSE,
     sandbox BOOLEAN,
+    -- Keep both provider cursors durable across restarts.
     inbox_cursor TEXT,
+    outgoing_cursor TEXT,
+    -- What stops the automatic work on this connection, since when and why.
+    -- NULL after its last success.
+    receiving_problem JSONB,
+    following_problem JSONB,
+    -- The sandbox account of this connection sends for real now.
+    activated BOOLEAN NOT NULL DEFAULT FALSE,
+    -- Where the same account goes on. Only that connection can still ask about it.
+    continued_by BIGINT REFERENCES einvoicing_channels(id) ON DELETE SET NULL,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -96,6 +106,8 @@ CREATE TABLE einvoicing_deliveries (
     xml TEXT NOT NULL DEFAULT '',
     archive_id BIGINT,
     seal_pending BOOLEAN NOT NULL DEFAULT FALSE,
+    -- A change reported by the provider, kept until it is verified.
+    pending_change BYTEA,
     sandbox BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -130,6 +142,15 @@ CREATE UNIQUE INDEX einvoicing_send_idx
 CREATE INDEX einvoicing_pending_archive_idx ON einvoicing_deliveries (schema_id, id)
     WHERE status = 'accepted' AND archive_id IS NULL;
 
+CREATE INDEX einvoicing_outgoing_id_idx
+    ON einvoicing_deliveries (channel_id, provider_document_id)
+    WHERE NOT retried AND provider_document_id <> '';
+
+-- The account card uses the most recent reported balance for this connection.
+CREATE INDEX einvoicing_deliveries_reported_balance_idx
+    ON einvoicing_deliveries (schema_id, channel_id, id DESC)
+    WHERE route->'billing'->>'balance' IS NOT NULL AND route->'billing'->>'replayed' = 'false';
+
 -- Submission acceptance, transport and recipient confirmation are independent.
 -- Keep successive provider reports and the exact receipt bytes with the delivery.
 CREATE TABLE einvoicing_tracking (
@@ -151,8 +172,17 @@ CREATE TABLE e_inbox (
     provider_approval INTEGER,
     provider_updated_at TIMESTAMPTZ,
     metadata JSONB NOT NULL,
+    -- FALSE: the postman lists it, but the document itself could not be
+    -- fetched. import_error says why and xml stays empty.
+    fetched BOOLEAN NOT NULL DEFAULT TRUE,
     xml TEXT NOT NULL,
     xml_sha256 TEXT NOT NULL,
+    -- Small receipt fields keep attachments out of paged inbox reads.
+    -- NULL until the document is fetched.
+    xml_bytes BIGINT,
+    supplier_name TEXT,
+    invoice_total NUMERIC,
+    invoice_currency TEXT,
     invoice_number TEXT,
     receiver TEXT NOT NULL,
     import_id BIGINT REFERENCES xml_imports(id) ON DELETE SET NULL,
@@ -161,10 +191,15 @@ CREATE TABLE e_inbox (
     archive_id BIGINT,
     received_by UUID NOT NULL,
     received_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    settled_at TIMESTAMPTZ
+    settled_at TIMESTAMPTZ,
+    -- When to ask the postman for the warnings of this document again. It adds
+    -- some only after listing it. NULL: they are not asked for by themselves.
+    warnings_due TIMESTAMPTZ
 );
 
 -- Two receives running at once must not keep a document twice.
 CREATE UNIQUE INDEX einvoicing_received_document_key ON e_inbox (channel_id, provider_document_id);
 CREATE INDEX einvoicing_received_channel_idx ON e_inbox (channel_id, id DESC);
 CREATE INDEX einvoicing_received_schema_idx ON e_inbox (schema_id, id DESC);
+CREATE INDEX einvoicing_received_import_idx ON e_inbox (schema_id, import_id);
+CREATE INDEX einvoicing_warnings_due_idx ON e_inbox (channel_id, warnings_due) WHERE warnings_due IS NOT NULL;

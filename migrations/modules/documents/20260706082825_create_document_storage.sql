@@ -36,12 +36,6 @@ CREATE UNIQUE INDEX idx_document_template_versions_number
         version
     );
 
-CREATE INDEX idx_document_template_versions_latest
-    ON doc_versions (
-        template_id,
-        version DESC
-    );
-
 CREATE FUNCTION reject_document_template_mutation()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -87,6 +81,3 @@ CREATE TABLE doc_template_releases (
 CREATE TRIGGER reject_document_template_release_update
 BEFORE UPDATE OR DELETE ON doc_template_releases
 FOR EACH ROW EXECUTE FUNCTION reject_document_template_mutation();
-
-CREATE SEQUENCE document_run_ids;
-CREATE SEQUENCE document_snapshot_ids;

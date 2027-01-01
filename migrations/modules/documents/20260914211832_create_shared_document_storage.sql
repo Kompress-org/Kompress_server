@@ -105,7 +105,7 @@ BEFORE INSERT OR UPDATE OR DELETE ON active_templates
 FOR EACH ROW EXECUTE FUNCTION protect_shared_enabled_document_template();
 
 CREATE TABLE doc_runs (
-    id BIGINT PRIMARY KEY DEFAULT nextval('document_run_ids'),
+    id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE RESTRICT,
     issue_number BIGINT NOT NULL DEFAULT 0,
     created_by UUID REFERENCES users(id),
@@ -155,7 +155,7 @@ FOR EACH ROW
 EXECUTE FUNCTION reject_finalized_document_run_mutation();
 
 CREATE TABLE doc_snapshots (
-    id BIGINT PRIMARY KEY DEFAULT nextval('document_snapshot_ids'),
+    id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE RESTRICT,
     document_run_id BIGINT NOT NULL,
     template_version_id BIGINT NOT NULL REFERENCES doc_versions(id) ON DELETE RESTRICT,
@@ -242,8 +242,7 @@ CREATE TABLE doc_bindings (
     ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
     table_definition_id BIGINT NOT NULL
         REFERENCES table_definitions(id) ON DELETE CASCADE,
-    column_definition_id BIGINT NOT NULL
-        REFERENCES table_definition_columns(id) ON DELETE CASCADE,
+    column_definition_id BIGINT NOT NULL,
     source_table_definition_id BIGINT,
     source_column_definition_id BIGINT,
     -- A longer name goes on through these columns, each one in the table that the previous one links to.
@@ -264,6 +263,3 @@ CREATE TABLE doc_bindings (
     UNIQUE (schema_id, template_version_id, field_path),
     UNIQUE (schema_id, template_version_id, ordinal)
 );
-
-CREATE INDEX document_template_bindings_template
-    ON doc_bindings (schema_id, template_version_id);
