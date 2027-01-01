@@ -56,12 +56,15 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, atomic::AtomicBool};
 use tokio::sync::mpsc;
-#[cfg(feature = "tantivy")]
 use tokio::time::{Duration, sleep};
+use tokio_util::sync::CancellationToken;
 
 const TABLES_DATA_MAX_DECODING_MESSAGE_SIZE: usize = 128 * 1024 * 1024;
 #[cfg(feature = "tantivy")]
 const SEARCH_INITIALIZATION_RETRY_DELAY: Duration = Duration::from_secs(5);
+/// How long the open calls and the search indexer may take together to end.
+/// The port is free before that, so another server may already run on it.
+const SHUTDOWN_LIMIT: Duration = Duration::from_secs(30);
 
 pub async fn run_server(
     db_pool: sqlx::PgPool,
@@ -70,6 +73,7 @@ pub async fn run_server(
     database_mode: DatabaseMode,
 ) -> Result<(), Box<dyn std::error::Error>> {
     super::install_exchange_rate_sources()?;
+    let shutdown = CancellationToken::new();
     let database = crate::db::DatabaseContext::new(db_pool.clone());
     let background = crate::db::background_pool(db_config);
     let data_pool = crate::data_db::connect(db_config)?;
@@ -98,13 +102,13 @@ pub async fn run_server(
     let (indexer_tx, indexer_rx) = mpsc::channel::<IndexCommand>(100); // Buffer of 100 messages
     let search_ready = Arc::new(AtomicBool::new(false));
     #[cfg(feature = "tantivy")]
-    let (search_backend, indexer_worker) =
+    let (search_backend, mut indexer_worker) =
         start_search_indexer(&db_pool, background.clone(), indexer_rx, search_ready.clone());
     #[cfg(not(feature = "tantivy"))]
     drop(indexer_rx);
-    let _session_cleanup =
+    let session_cleanup =
         crate::connection_management::maintenance::start_cleanup(background.clone());
-    let _post_idempotency_cleanup = spawn_post_idempotency_cleanup(background.clone());
+    let post_idempotency_cleanup = spawn_post_idempotency_cleanup(background.clone());
 
     let reflection_service = ReflectionBuilder::configure()
         .register_encoded_file_descriptor_set(FILE_DESCRIPTOR_SET)
@@ -147,7 +151,7 @@ pub async fn run_server(
         db_pool: db_pool.clone(),
     };
     let companies_service =
-        crate::modules::companies::grpc::CompaniesService::new(database.clone(), data_pool.clone(), indexer_tx.clone())?;
+        crate::modules::companies::grpc::CompaniesService::new(database.clone(), data_pool.clone(), indexer_tx.clone(), shutdown.clone())?;
     let pricing_service = crate::modules::pricing::grpc::PricingService {
         db_pool: database.clone(),
         indexer_tx: indexer_tx.clone(),
@@ -276,7 +280,9 @@ pub async fn run_server(
                     worker: crate::modules::eshop::worker::SyncWorker::start(
                         database.on(background),
                         indexer_tx.clone(),
+                        &shutdown,
                     ),
+                    shutdown: shutdown.clone(),
                 },
             )
             .max_decoding_message_size(11 * 1024 * 1024)
@@ -286,9 +292,11 @@ pub async fn run_server(
     #[cfg(feature = "tantivy")]
     let server = server.add_service(auth_layer.wrap(SearcherServer::new(search_service)));
     let stop = || {
-        database.shutdown.begin();
-        invoice_tracking.abort();
-        company_updates.abort();
+        shutdown.cancel();
+        database.record_changes.stop();
+        for job in [&session_cleanup, &post_idempotency_cleanup, &invoice_tracking, &company_updates] {
+            job.abort();
+        }
         for job in [&ecb_importer, &cz_company_sync, &sk_company_sync].into_iter().flatten() {
             job.abort();
         }
@@ -306,19 +314,35 @@ pub async fn run_server(
             // The port is free from now on, so another server may already do this work.
             stop();
         });
-    let server_result = database.shutdown.finish(serving).await.unwrap_or_else(|| {
-        tracing::warn!("Some calls are still open; stopping without them");
-        Ok(())
-    });
+    let time_is_up = async {
+        shutdown.cancelled().await;
+        sleep(SHUTDOWN_LIMIT).await;
+    };
+    tokio::pin!(time_is_up);
+    let served = tokio::select! {
+        result = serving => Some(result),
+        () = &mut time_is_up => None,
+    };
 
     stop();
     drop(indexer_tx);
+    let Some(server_result) = served else {
+        tracing::warn!("Some calls are still open; stopping without them");
+        // They can also send to the indexer, so it would not end by itself.
+        #[cfg(feature = "tantivy")]
+        indexer_worker.abort();
+        return Ok(());
+    };
     #[cfg(feature = "tantivy")]
-    match database.shutdown.finish(indexer_worker).await {
-        Some(Ok(())) => {}
-        Some(Err(error)) => tracing::error!(%error, "Search indexer task failed during shutdown"),
-        // What it has not written stays marked in the database for the next start.
-        None => tracing::warn!("Search indexer was still busy at the end of the shutdown"),
+    tokio::select! {
+        result = &mut indexer_worker => if let Err(error) = result {
+            tracing::error!(%error, "Search indexer task failed during shutdown");
+        },
+        () = &mut time_is_up => {
+            // What it has not written stays marked in the database for the next start.
+            tracing::warn!("Search indexer was still busy at the end of the shutdown");
+            indexer_worker.abort();
+        }
     }
     server_result?;
 

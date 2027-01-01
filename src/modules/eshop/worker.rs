@@ -17,6 +17,7 @@ use tokio::{
     sync::{broadcast, mpsc},
     time::{Instant, sleep_until},
 };
+use tokio_util::sync::CancellationToken;
 
 use super::{storage, sync};
 use crate::{
@@ -39,7 +40,13 @@ pub struct SyncWorker {
 }
 
 impl SyncWorker {
-    pub fn start(db: DatabaseContext, indexer: mpsc::Sender<IndexCommand>) -> Arc<Self> {
+    /// Runs until `shutdown`, which may also end a pass halfway. A request is
+    /// saved before it is sent, so the next start sends it again unchanged.
+    pub fn start(
+        db: DatabaseContext,
+        indexer: mpsc::Sender<IndexCommand>,
+        shutdown: &CancellationToken,
+    ) -> Arc<Self> {
         let (wake, wake_rx) = mpsc::unbounded_channel();
         let (events, _) = broadcast::channel(64);
         let worker = Arc::new(Self {
@@ -47,8 +54,10 @@ impl SyncWorker {
             events,
             retries: Mutex::default(),
         });
-        db.shutdown.spawn(listen(db.clone(), Arc::clone(&worker)));
-        tokio::spawn(run(db, indexer, Arc::clone(&worker), wake_rx));
+        let listening = listen(db.clone(), Arc::clone(&worker));
+        tokio::spawn(shutdown.clone().run_until_cancelled_owned(listening));
+        let sending = run(db, indexer, Arc::clone(&worker), wake_rx);
+        tokio::spawn(shutdown.clone().run_until_cancelled_owned(sending));
         worker
     }
 
@@ -124,8 +133,6 @@ async fn run(
         let next = due.values().map(|(_, at)| *at).min();
         let mut ready = BTreeSet::new();
         tokio::select! {
-            // A pass that already runs ends first, so the shop and the outbox agree.
-            () = db.shutdown.begun() => return,
             woken = wake_rx.recv() => {
                 let Some(schema) = woken else { return };
                 ready.insert(schema);
@@ -312,8 +319,7 @@ mod tests {
             events: broadcast::channel(1).0,
             retries: Mutex::default(),
         });
-        let db = DatabaseContext::uncached(pool.clone());
-        let listening = db.shutdown.spawn(listen(db.clone(), worker));
+        let listening = tokio::spawn(listen(DatabaseContext::uncached(pool.clone()), worker));
         assert_eq!(timeout(SOON, woken.recv()).await.unwrap(), Some(first));
 
         let second = mark_silently(&pool, "second_shop").await;
@@ -332,10 +338,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(timeout(SOON, woken.recv()).await.unwrap(), Some(first));
-
-        db.shutdown.begin();
-        timeout(SOON, listening).await.unwrap().unwrap();
-        assert_eq!(woken.recv().await, None);
+        listening.abort();
     }
 
     /// The server waits for the search indexer, which ends only when nobody
@@ -343,11 +346,11 @@ mod tests {
     #[sqlx::test(migrations = false)]
     async fn the_sender_lets_go_of_the_indexer_when_the_server_stops(pool: PgPool) {
         crate::db::migrate(&pool).await.unwrap();
-        let db = DatabaseContext::uncached(pool);
+        let shutdown = CancellationToken::new();
         let (indexer, mut commands) = mpsc::channel(1);
-        let _worker = SyncWorker::start(db.clone(), indexer);
+        let _worker = SyncWorker::start(DatabaseContext::uncached(pool), indexer, &shutdown);
         assert!(timeout(Duration::from_millis(300), commands.recv()).await.is_err());
-        db.shutdown.begin();
+        shutdown.cancel();
         assert!(timeout(SOON, commands.recv()).await.unwrap().is_none());
     }
 
@@ -369,11 +372,13 @@ mod tests {
             ..Default::default()
         };
         set_configuration(&db, configuration).await.unwrap();
+        let shutdown = CancellationToken::new();
         let (indexer, _commands) = mpsc::channel(1);
         let service = EshopService {
             db_pool: db.clone(),
             indexer_tx: indexer.clone(),
-            worker: SyncWorker::start(db.clone(), indexer),
+            worker: SyncWorker::start(db, indexer, &shutdown),
+            shutdown: shutdown.clone(),
         };
         let mut request = tonic::Request::new(api::WorkspaceRequest {
             profile_name: "shop".into(),
@@ -386,7 +391,7 @@ mod tests {
         });
         let mut statuses = service.watch_sync(request).await.unwrap().into_inner();
         assert!(timeout(Duration::from_millis(300), statuses.next()).await.is_err());
-        db.shutdown.begin();
+        shutdown.cancel();
         assert!(timeout(SOON, statuses.next()).await.unwrap().is_none());
     }
 }

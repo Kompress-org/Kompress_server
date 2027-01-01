@@ -12,7 +12,6 @@ pub struct DatabaseContext {
     pool: PgPool,
     pub(crate) read_plans: Arc<DatabaseReadPlans>,
     pub(crate) record_changes: Arc<crate::tables_data::record_sync::RecordChanges>,
-    pub(crate) shutdown: crate::app::shutdown::Shutdown,
 }
 
 impl DatabaseContext {
@@ -21,7 +20,6 @@ impl DatabaseContext {
             pool,
             record_changes: Arc::default(),
             read_plans: Arc::new(DatabaseReadPlans::new(true)),
-            shutdown: Default::default(),
         }
     }
 
@@ -31,7 +29,6 @@ impl DatabaseContext {
             pool,
             record_changes: Arc::default(),
             read_plans: Arc::new(DatabaseReadPlans::new(false)),
-            shutdown: Default::default(),
         }
     }
 

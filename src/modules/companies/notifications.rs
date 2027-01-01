@@ -134,7 +134,7 @@ pub(crate) async fn watch(
     sender
         .try_send(Ok(previous.clone()))
         .map_err(crate::error::internal)?;
-    service.pool.shutdown.spawn(async move {
+    tokio::spawn(service.shutdown.clone().run_until_cancelled_owned(async move {
         loop {
             tokio::select! {
                 _ = sender.closed() => break,
@@ -160,6 +160,6 @@ pub(crate) async fn watch(
                 previous = next;
             }
         }
-    });
+    }));
     Ok(ReceiverStream::new(receiver))
 }

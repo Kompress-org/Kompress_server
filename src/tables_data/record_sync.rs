@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::time::Duration;
 use tokio::sync::{Mutex, broadcast, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
+use tokio_util::sync::CancellationToken;
 use tonic::{Request, Status};
 use uuid::Uuid;
 
@@ -66,11 +67,20 @@ fn parse(channel: &str, payload: &str) -> Option<Notice> {
 }
 
 #[derive(Default)]
-pub(crate) struct RecordChanges(Mutex<Option<broadcast::WeakSender<Notice>>>);
+pub(crate) struct RecordChanges {
+    sender: Mutex<Option<broadcast::WeakSender<Notice>>>,
+    stopped: CancellationToken,
+}
 
 impl RecordChanges {
+    /// Ends every stream. A client can follow changes for as long as it likes,
+    /// and the server could not stop until it leaves.
+    pub(crate) fn stop(&self) {
+        self.stopped.cancel();
+    }
+
     async fn subscribe(&self, db: &PgPool) -> Result<broadcast::Receiver<Notice>, Status> {
-        let mut current = self.0.lock().await;
+        let mut current = self.sender.lock().await;
         if let Some(sender) = current.as_ref().and_then(broadcast::WeakSender::upgrade) {
             return Ok(sender.subscribe());
         }
@@ -316,7 +326,8 @@ pub(super) async fn watch(
     let mut changes = db.record_changes.subscribe(db.pool()).await?;
     let pool = db.pool().clone();
     let (sender, receiver) = mpsc::channel(16);
-    db.shutdown.spawn(async move {
+    let stopped = db.record_changes.stopped.clone();
+    tokio::spawn(stopped.run_until_cancelled_owned(async move {
         if sender.send(Ok(resync())).await.is_err() {
             return;
         }
@@ -343,7 +354,7 @@ pub(super) async fn watch(
                 }
             }
         }
-    });
+    }));
     Ok(ReceiverStream::new(receiver))
 }
 
@@ -389,11 +400,11 @@ mod tests {
         );
         let incoming = TcpIncoming::bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let address = incoming.local_addr().unwrap();
-        let shutdown = db.shutdown.clone();
+        let stopped = db.record_changes.stopped.clone();
         let server = tokio::spawn(
             Server::builder()
                 .add_service(service)
-                .serve_with_incoming_shutdown(incoming, async move { shutdown.begun().await }),
+                .serve_with_incoming_shutdown(incoming, stopped.cancelled_owned()),
         );
         let mut client = TablesDataClient::connect(format!("http://{address}")).await.unwrap();
         let request = WatchRecordChangesRequest { profile_name: "global".into() };
@@ -401,7 +412,7 @@ mod tests {
         let first = timeout(SOON, stream.message()).await.unwrap().unwrap().unwrap();
         assert_eq!(first.kind(), RecordChangeKind::Resync);
 
-        db.shutdown.begin();
+        db.record_changes.stop();
         assert!(timeout(SOON, stream.message()).await.unwrap().unwrap().is_none());
         timeout(SOON, server).await.unwrap().unwrap().unwrap();
     }

@@ -35,12 +35,13 @@ async fn an_open_update_stream_ends_when_the_server_stops(pool: PgPool) {
         .fetch_one(&pool).await.unwrap();
     let db = crate::db::DatabaseContext::uncached(pool.clone());
     let (indexer, _commands) = tokio::sync::mpsc::channel(1);
-    let service = CompaniesService::new(db.clone(), pool, indexer).unwrap();
+    let shutdown = CancellationToken::new();
+    let service = CompaniesService::new(db, pool, indexer, shutdown.clone()).unwrap();
     let mut updates = service.watch_company_updates(authenticated(actor, WatchCompanyUpdatesRequest {}))
         .await.unwrap().into_inner();
     assert!(futures::StreamExt::next(&mut updates).await.unwrap().unwrap().groups.is_empty());
 
-    db.shutdown.begin();
+    shutdown.cancel();
     let ended = tokio::time::timeout(Duration::from_secs(10), futures::StreamExt::next(&mut updates));
     assert!(ended.await.unwrap().is_none());
 }
@@ -126,7 +127,7 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
         },
         payload: payload.clone(),
     };
-    let service = CompaniesService::new(db.clone(), pool.clone(), tokio::sync::mpsc::channel(16).0).unwrap();
+    let service = CompaniesService::new(db.clone(), pool.clone(), tokio::sync::mpsc::channel(16).0, CancellationToken::new()).unwrap();
     service
         .recent
         .lock()

@@ -56,6 +56,7 @@ subtle = "2.6.1"
 totp-rs = { version = "6.0.0", default-features = false, features = ["std", "gen_secret", "qr", "zeroize"] }
 sqlx = { version = "0.9.1", features = ["postgres", "runtime-tokio", "rust_decimal", "uuid"] }
 tokio = { version = "1.55.1", features = ["full", "macros"] }
+tokio-util = { version = "0.7.20", default-features = false }
 tonic = "0.14.11"
 tonic-reflection = "0.14.11"
 trait-variant = "0.1.3"

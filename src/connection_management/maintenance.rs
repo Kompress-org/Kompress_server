@@ -3,15 +3,8 @@ use sqlx::PgPool;
 use tonic::Status;
 use uuid::Uuid;
 
-pub struct Cleanup(tokio::task::JoinHandle<()>);
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
-pub fn start_cleanup(pool: PgPool) -> Cleanup {
-    Cleanup(tokio::spawn(async move {
+pub fn start_cleanup(pool: PgPool) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(3600));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -41,7 +34,7 @@ pub fn start_cleanup(pool: PgPool) -> Cleanup {
                 tracing::error!(%error, "Authenticator challenge cleanup failed");
             }
         }
-    }))
+    })
 }
 
 /// Explicit operation for a restored clone. Reusing the old identity is reserved

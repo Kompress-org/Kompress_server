@@ -20,6 +20,7 @@ use reqwest::Method;
 use sqlx::Row;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
+use tokio_util::sync::CancellationToken;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
@@ -191,6 +192,8 @@ pub struct EshopService {
     pub db_pool: DatabaseContext,
     pub indexer_tx: mpsc::Sender<IndexCommand>,
     pub worker: Arc<SyncWorker>,
+    /// Ends the streams of [`Eshop::watch_sync`].
+    pub shutdown: CancellationToken,
 }
 
 impl EshopService {
@@ -880,7 +883,7 @@ impl Eshop for EshopService {
         storage::scope(&self.db_pool, &profile).await?;
         let mut events = self.worker.subscribe();
         let (sender, receiver) = mpsc::channel(16);
-        self.db_pool.shutdown.spawn(async move {
+        tokio::spawn(self.shutdown.clone().run_until_cancelled_owned(async move {
             loop {
                 match events.recv().await {
                     Ok(status) if status.profile_name == profile => {
@@ -895,7 +898,7 @@ impl Eshop for EshopService {
                     return;
                 }
             }
-        });
+        }));
         Ok(Response::new(ReceiverStream::new(receiver)))
     }
 }
