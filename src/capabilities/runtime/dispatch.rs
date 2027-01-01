@@ -618,7 +618,23 @@ impl Module {
         match self {
             Self::SingleEntryAccounting(_) => "se",
             Self::Documents(_) => "doc",
-            _ => self.migration_id(),
+            Self::Accounting(_)
+            | Self::ExchangeRates(_)
+            | Self::FinancialReports(_)
+            | Self::Eshop(_)
+            | Self::BankReconciliation(_)
+            | Self::Sales(_)
+            | Self::Companies(_)
+            | Self::CompanyDirectory(_)
+            | Self::InventoryValuation(_)
+            | Self::Pricing(_)
+            | Self::Einvoicing(_)
+            | Self::ConnectTables(_)
+            | Self::Xml(_)
+            | Self::LegalArchive(_)
+            | Self::PostingTemplates(_)
+            | Self::CarryManual(_)
+            | Self::CarryAccounts(_) => self.migration_id(),
         }
     }
 
