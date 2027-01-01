@@ -28,7 +28,7 @@ anyhow = { workspace = true }
 prost = "0.14.6"
 prost-types = { workspace = true }
 csv = "1.4.0"
-quick-xml = "0.43.0"
+quick-xml = { version = "0.43.0", features = ["serialize"] }
 dotenvy = "0.15.7"
 jiff = { version = "1.2.0", default-features = false, features = ["std", "serde", "tzdb-bundle-always"] }
 jiff-sqlx = { version = "1.0.1", features = ["postgres"] }
