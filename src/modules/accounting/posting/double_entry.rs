@@ -13,33 +13,26 @@ use crate::column_types::money::IsoMoney;
 const MAX_LINE_DESCRIPTION_LENGTH: usize = 1_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(strum::EnumString, strum::IntoStaticStr, strum::VariantNames)]
+#[strum(parse_err_ty = String, parse_err_fn = unknown_side)]
 pub enum AccountSide {
+    #[strum(serialize = "debit")]
     Debit,
+    #[strum(serialize = "credit")]
     Credit,
 }
 
 impl AccountSide {
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Debit => "debit",
-            Self::Credit => "credit",
-        }
+        self.into()
     }
 }
 
-impl std::str::FromStr for AccountSide {
-    type Err = String;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "debit" => Ok(Self::Debit),
-            "credit" => Ok(Self::Credit),
-            _ => Err(crate::i18n::text_args(
-                "server-extra-8b87f14f2bac",
-                &[("v0", format!("{}", value))],
-            )),
-        }
-    }
+fn unknown_side(value: &str) -> String {
+    crate::i18n::text_args(
+        "server-extra-8b87f14f2bac",
+        &[("v0", format!("{}", value))],
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

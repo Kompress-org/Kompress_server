@@ -23,31 +23,25 @@ pub(crate) const ID: &str = "legal_archive";
 pub(crate) const TABLE: &str = "legal_archive";
 
 /// What produced a record.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::EnumString, strum::IntoStaticStr)]
 pub(crate) enum EntryKind {
+    #[strum(serialize = "file")]
     File,
+    #[strum(serialize = "document")]
     Document,
+    #[strum(serialize = "xml")]
     Xml,
 }
 
 impl EntryKind {
     pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::File => "file",
-            Self::Document => "document",
-            Self::Xml => "xml",
-        }
+        self.into()
     }
 
     pub(crate) fn parse(value: &str) -> Result<Self, Status> {
-        match value {
-            "file" => Ok(Self::File),
-            "document" => Ok(Self::Document),
-            "xml" => Ok(Self::Xml),
-            other => Err(crate::error::data_loss(format!(
-                "unknown legal archive kind '{other}'"
-            ))),
-        }
+        value
+            .parse()
+            .map_err(|_| crate::error::data_loss(format!("unknown legal archive kind '{value}'")))
     }
 
     /// `None` for unspecified, which filters nothing.

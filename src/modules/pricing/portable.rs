@@ -86,10 +86,11 @@ impl ColumnRef {
 macro_rules! column_roles {
     ($name:ident { $($variant:ident => $field:literal),+ $(,)? }) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-        pub(super) enum $name { $(#[serde(rename = $field)] $variant),+ }
+        #[derive(strum::IntoStaticStr)]
+        pub(super) enum $name { $(#[serde(rename = $field)] #[strum(serialize = $field)] $variant),+ }
         impl $name {
             pub(super) const ALL: &'static [Self] = &[$(Self::$variant),+];
-            pub(super) fn field(self) -> &'static str { match self { $(Self::$variant => $field),+ } }
+            pub(super) fn field(self) -> &'static str { self.into() }
         }
     };
 }

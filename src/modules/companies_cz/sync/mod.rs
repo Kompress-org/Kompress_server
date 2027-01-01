@@ -13,43 +13,35 @@ use std::time::{Duration, Instant};
 const CHECK_EVERY: Duration = Duration::from_secs(300);
 const SYNC_EVERY: Duration = Duration::from_secs(3600);
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, strum::IntoStaticStr)]
 enum Feed {
+    #[strum(serialize = "file")]
     File,
+    #[strum(serialize = "changes")]
     Changes,
+    #[strum(serialize = "legal_forms")]
     LegalForms,
 }
 impl Feed {
     fn as_str(self) -> &'static str {
-        match self {
-            Self::File => "file",
-            Self::Changes => "changes",
-            Self::LegalForms => "legal_forms",
-        }
+        self.into()
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::EnumString, strum::IntoStaticStr)]
+#[strum(parse_err_ty = anyhow::Error, parse_err_fn = unknown_step)]
 pub(super) enum SyncStep {
+    #[strum(serialize = "cz_file")]
     CzFile,
+    #[strum(serialize = "cz_changes")]
     CzChanges,
 }
 impl SyncStep {
     pub(super) fn as_str(self) -> &'static str {
-        match self {
-            Self::CzFile => "cz_file",
-            Self::CzChanges => "cz_changes",
-        }
+        self.into()
     }
 }
-impl std::str::FromStr for SyncStep {
-    type Err = anyhow::Error;
-    fn from_str(text: &str) -> Result<Self> {
-        match text {
-            "cz_file" => Ok(Self::CzFile),
-            "cz_changes" => Ok(Self::CzChanges),
-            _ => anyhow::bail!("Unknown Czech company sync step: {text}"),
-        }
-    }
+fn unknown_step(text: &str) -> anyhow::Error {
+    anyhow::anyhow!("Unknown Czech company sync step: {text}")
 }
 async fn progress(pool: &PgPool, feed: Feed, step: SyncStep, done: i32, total: i32) {
     if let Err(error) = sqlx::query("INSERT INTO cz_sync (feed, progress_step, progress_done, progress_total, progress_at) VALUES ($1, $2, $3, $4, now()) ON CONFLICT (feed) DO UPDATE SET progress_step = EXCLUDED.progress_step, progress_done = EXCLUDED.progress_done, progress_total = EXCLUDED.progress_total, progress_at = now()")
@@ -184,4 +176,18 @@ async fn success(connection: &mut PgConnection, feed: Feed) -> Result<()> {
 async fn json<T: serde::de::DeserializeOwned>(request: reqwest::RequestBuilder) -> Result<T> {
     let response = request.send().await?.error_for_status()?;
     Ok(serde_json::from_slice(&response.bytes().await?)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_step_text_round_trip() {
+        for step in [SyncStep::CzFile, SyncStep::CzChanges] {
+            assert_eq!(step.as_str().parse::<SyncStep>().unwrap(), step);
+        }
+        let error = "unknown".parse::<SyncStep>().unwrap_err();
+        assert_eq!(error.to_string(), "Unknown Czech company sync step: unknown");
+    }
 }

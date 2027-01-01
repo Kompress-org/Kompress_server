@@ -174,17 +174,9 @@ fn stale(detail: &str) -> Status {
 }
 
 fn state(value: &str) -> Result<CalculationState, Status> {
-    match value {
-        "preparing" => Ok(CalculationState::Preparing),
-        "ready" => Ok(CalculationState::Ready),
-        "active" => Ok(CalculationState::Active),
-        "superseded" => Ok(CalculationState::Superseded),
-        "failed" => Ok(CalculationState::Failed),
-        _ => Err(crate::i18n::status(
-            tonic::Code::DataLoss,
-            "server-c7d358e9b563",
-        )),
-    }
+    value
+        .parse()
+        .map_err(|_| crate::i18n::status(tonic::Code::DataLoss, "server-c7d358e9b563"))
 }
 
 async fn pool_version(

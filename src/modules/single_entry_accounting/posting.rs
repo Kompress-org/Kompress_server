@@ -270,15 +270,20 @@ impl Plan {
 }
 
 /// The engine operation a posting is, the counterpart of `api::PostingKind`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::EnumString, strum::IntoStaticStr)]
 pub(super) enum Kind {
+    #[strum(serialize = "ordinary")]
     Ordinary,
     /// The opening state of a book item in the initial period.
+    #[strum(serialize = "opening")]
     Opening,
     /// A change of books or categories on the closing date, without money.
+    #[strum(serialize = "closing")]
     Closing,
     /// The accounting value of a foreign item at the closing rate.
+    #[strum(serialize = "revaluation")]
     Revaluation,
+    #[strum(serialize = "reversal")]
     Reversal,
 }
 
@@ -307,29 +312,13 @@ impl Kind {
     }
 
     pub(super) fn storage(self) -> &'static str {
-        match self {
-            Self::Ordinary => "ordinary",
-            Self::Opening => "opening",
-            Self::Closing => "closing",
-            Self::Revaluation => "revaluation",
-            Self::Reversal => "reversal",
-        }
+        self.into()
     }
 
     pub(super) fn from_storage(value: &str) -> Result<Self, Status> {
-        Ok(match value {
-            "ordinary" => Self::Ordinary,
-            "opening" => Self::Opening,
-            "closing" => Self::Closing,
-            "revaluation" => Self::Revaluation,
-            "reversal" => Self::Reversal,
-            _ => {
-                return Err(crate::i18n::status(
-                    tonic::Code::DataLoss,
-                    "server-c5c2d69c5f42",
-                ));
-            }
-        })
+        value
+            .parse()
+            .map_err(|_| crate::i18n::status(tonic::Code::DataLoss, "server-c5c2d69c5f42"))
     }
 }
 

@@ -10,45 +10,41 @@ use crate::catalog::shared::table_source::{load, quote};
 pub(super) const ACCOUNTS: &str = "rounding_accounts";
 pub(super) const RULES: &str = "rounding_rules";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::EnumString, strum::VariantNames)]
 pub(super) enum PaymentMethod {
+    #[strum(serialize = "cash")]
     Cash,
+    #[strum(serialize = "card")]
     Card,
+    #[strum(serialize = "bank_transfer")]
     BankTransfer,
+    #[strum(serialize = "other")]
     Other,
 }
 
 impl PaymentMethod {
-    pub const VALUES: &'static [&'static str] = &["cash", "card", "bank_transfer", "other"];
+    pub const VALUES: &'static [&'static str] = <Self as strum::VariantNames>::VARIANTS;
 
     fn parse(value: &str) -> Result<Self, Status> {
-        match value {
-            "cash" => Ok(Self::Cash),
-            "card" => Ok(Self::Card),
-            "bank_transfer" => Ok(Self::BankTransfer),
-            "other" => Ok(Self::Other),
-            _ => Err(crate::i18n::status(
-                tonic::Code::InvalidArgument,
-                "server-01d6548557d0",
-            )),
-        }
+        value
+            .parse()
+            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-01d6548557d0"))
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, strum::IntoStaticStr)]
 pub(super) enum SourceComponent {
+    #[strum(serialize = "primary")]
     Primary,
+    #[strum(serialize = "rounding_settlement")]
     RoundingSettlement,
+    #[strum(serialize = "rounding_result")]
     RoundingResult,
 }
 
 impl SourceComponent {
     pub fn storage(self) -> &'static str {
-        match self {
-            Self::Primary => "primary",
-            Self::RoundingSettlement => "rounding_settlement",
-            Self::RoundingResult => "rounding_result",
-        }
+        self.into()
     }
 }
 

@@ -13,11 +13,14 @@ pub(super) enum WhatAccount {
     Number(String),
     Type(StatementClass),
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, strum::EnumString)]
 pub(super) enum Action {
+    #[strum(serialize = "include")]
     Include,
+    #[strum(serialize = "leave_out")]
     LeaveOut,
     /// Closed and opened without 702/701; the selected accounts balance each other.
+    #[strum(serialize = "carry_direct")]
     CarryDirect,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,17 +100,10 @@ pub(super) async fn load(
                     ));
                 }
             };
-            let action = match row.action.as_str() {
-                "include" => Action::Include,
-                "leave_out" => Action::LeaveOut,
-                "carry_direct" => Action::CarryDirect,
-                _ => {
-                    return Err(crate::i18n::status(
-                        tonic::Code::InvalidArgument,
-                        "server-295e01f0b85f",
-                    ));
-                }
-            };
+            let action: Action = row
+                .action
+                .parse()
+                .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-295e01f0b85f"))?;
             Ok(Rule { id: row.id, what, action })
         })
         .collect()

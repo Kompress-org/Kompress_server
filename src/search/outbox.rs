@@ -34,8 +34,9 @@ fn current_search_index_priority() -> SearchIndexPriority {
         .unwrap_or(SearchIndexPriority::Interactive)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, sqlx::Type)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, sqlx::Type, strum::IntoStaticStr)]
 #[sqlx(type_name = "text", rename_all = "snake_case", no_pg_array)]
+#[strum(serialize_all = "snake_case")]
 pub enum SearchIndexOperation {
     Upsert,
     Delete,
@@ -43,22 +44,7 @@ pub enum SearchIndexOperation {
 
 impl SearchIndexOperation {
     pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Upsert => "upsert",
-            Self::Delete => "delete",
-        }
-    }
-}
-
-impl TryFrom<String> for SearchIndexOperation {
-    type Error = anyhow::Error;
-
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        match value.as_str() {
-            "upsert" => Ok(Self::Upsert),
-            "delete" => Ok(Self::Delete),
-            _ => Err(anyhow::anyhow!("Unknown search-index operation '{value}'")),
-        }
+        self.into()
     }
 }
 

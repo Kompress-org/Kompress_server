@@ -769,3 +769,31 @@ async fn finality_only_acceptance_preserves_provisional_history_without_monetary
         0
     );
 }
+
+#[test]
+fn operation_names_match_their_snapshots() {
+    for (kind, name) in [
+        (OperationKind::AdoptPool, "adopt_pool"),
+        (OperationKind::PostMovements, "post_movements"),
+        (OperationKind::Opening, "opening"),
+        (OperationKind::AcceptCosts, "accept_costs"),
+        (OperationKind::CorrectMovements, "correct_movements"),
+    ] {
+        assert_eq!(kind.storage(), name);
+        assert_eq!(serde_json::to_value(kind).unwrap(), name);
+    }
+    for name in ["preparing", "ready", "applied", "cancelled"] {
+        let state = OperationState::parse(name).unwrap();
+        assert_eq!(serde_json::to_value(state).unwrap(), name);
+    }
+    assert_eq!(OperationState::parse("Applied").unwrap_err().code(), tonic::Code::DataLoss);
+    for name in ["preparing", "ready", "active", "superseded", "failed"] {
+        let state: CalculationState = name.parse().unwrap();
+        assert_eq!(serde_json::to_value(state).unwrap(), name);
+    }
+    for name in ["create_quantity", "attach_existing_quantity"] {
+        let mode: OpeningMode = name.parse().unwrap();
+        assert_eq!(<&str>::from(mode), name);
+        assert_eq!(serde_json::to_value(mode).unwrap(), name);
+    }
+}
