@@ -33,7 +33,8 @@ impl EcbImporter {
         // The ECB data service intermittently terminates large HTTP/2
         // responses mid-stream. Its HTTP/1.1 response for the same range
         // is complete, so keep imports on that transport.
-        let client = common::http_client::http1_builder()
+        let client = common::http_client::builder()
+            .http1_only()
             .timeout(Duration::from_secs(60))
             .user_agent("kompress-ecb-reference-rate-importer")
             .build()
