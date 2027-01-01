@@ -13,12 +13,15 @@ use std::sync::Arc;
 use datafusion::arrow::datatypes::{Schema, SchemaRef};
 use datafusion::arrow::record_batch::{RecordBatch, RecordBatchOptions};
 use datafusion::catalog::{Session, TableProvider};
+use datafusion::common::tree_node::TreeNodeRecursion;
 use datafusion::common::{DataFusionError, Result, Statistics};
 use datafusion::execution::TaskContext;
 use datafusion::logical_expr::{Expr, TableProviderFilterPushDown, TableType};
+use datafusion::physical_expr::PhysicalExpr;
 use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
 use datafusion::physical_plan::{
-    DisplayAs, DisplayFormatType, ExecutionPlan, PlanProperties, SendableRecordBatchStream,
+    ChildStats, DisplayAs, DisplayFormatType, ExecutionPlan, PlanProperties,
+    SendableRecordBatchStream, StatisticsArgs,
 };
 use futures::StreamExt;
 
@@ -82,7 +85,7 @@ impl TableProvider for LabelledTable {
     async fn scan(
         &self,
         state: &dyn Session,
-        projection: Option<&Vec<usize>>,
+        projection: Option<&[usize]>,
         filters: &[Expr],
         limit: Option<usize>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
@@ -137,6 +140,13 @@ impl ExecutionPlan for LabelledScan {
         vec![&self.input]
     }
 
+    fn apply_expressions(
+        &self,
+        _: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> Result<TreeNodeRecursion>,
+    ) -> Result<TreeNodeRecursion> {
+        Ok(TreeNodeRecursion::Continue)
+    }
+
     fn with_new_children(
         self: Arc<Self>,
         mut children: Vec<Arc<dyn ExecutionPlan>>,
@@ -170,7 +180,91 @@ impl ExecutionPlan for LabelledScan {
         Ok(Box::pin(RecordBatchStreamAdapter::new(schema, batches)))
     }
 
-    fn partition_statistics(&self, partition: Option<usize>) -> Result<Arc<Statistics>> {
-        self.input.partition_statistics(partition)
+    fn child_stats_requests(&self, partition: Option<usize>) -> Vec<ChildStats> {
+        vec![ChildStats::At(partition)]
+    }
+
+    fn statistics_from_inputs(
+        &self,
+        input_stats: &[Arc<Statistics>],
+        _: &StatisticsArgs,
+    ) -> Result<Arc<Statistics>> {
+        Ok(Arc::clone(&input_stats[0]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LabelledTable;
+    use datafusion::arrow::array::{ArrayRef, Int64Array};
+    use datafusion::arrow::datatypes::{DataType, Field, Schema};
+    use datafusion::arrow::record_batch::RecordBatch;
+    use datafusion::catalog::TableProvider;
+    use datafusion::common::stats::Precision;
+    use datafusion::datasource::MemTable;
+    use datafusion::physical_plan::{
+        ChildrenPropertiesMode, ExecutionPlan, ReplaceChildrenOptions, StatisticsArgs,
+        StatisticsContext, collect,
+    };
+    use datafusion::prelude::SessionContext;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    /// A scan of the labelled second column of three rows.
+    async fn scan(context: &SessionContext) -> Arc<dyn ExecutionPlan> {
+        let column = |name: &str| Field::new(name, DataType::Int64, false);
+        let schema = Arc::new(Schema::new(vec![column("id"), column("weight")]));
+        let batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![
+                Arc::new(Int64Array::from(vec![1, 2, 3])) as ArrayRef,
+                Arc::new(Int64Array::from(vec![10, 20, 30])) as ArrayRef,
+            ],
+        )
+        .unwrap();
+        let unit = HashMap::from([("unit".to_string(), "kg".to_string())]);
+        let table = LabelledTable::new(
+            Arc::new(MemTable::try_new(schema, vec![vec![batch]]).unwrap()),
+            HashMap::from([("weight".to_string(), unit)]),
+        );
+        table
+            .scan(&context.state(), Some(&[1]), &[], None)
+            .await
+            .unwrap()
+    }
+
+    fn unit(schema: &Schema) -> Option<&str> {
+        schema.field(0).metadata().get("unit").map(String::as_str)
+    }
+
+    #[tokio::test]
+    async fn a_projected_scan_labels_its_batches() {
+        let context = SessionContext::new();
+        let plan = scan(&context).await;
+        assert_eq!(unit(&plan.schema()), Some("kg"));
+        let batches = collect(plan, context.task_ctx()).await.unwrap();
+        assert_eq!(batches[0].num_columns(), 1);
+        assert_eq!(unit(&batches[0].schema()), Some("kg"));
+    }
+
+    #[tokio::test]
+    async fn a_scan_reports_the_row_count_of_its_input() {
+        let plan = scan(&SessionContext::new()).await;
+        let statistics = StatisticsContext::new()
+            .compute(plan.as_ref(), &StatisticsArgs::new())
+            .unwrap();
+        assert_eq!(statistics.num_rows, Precision::Exact(3));
+    }
+
+    #[tokio::test]
+    async fn a_scan_keeps_its_labels_when_its_input_is_replaced() {
+        let plan = scan(&SessionContext::new()).await;
+        let input = Arc::clone(plan.children()[0]);
+        for mode in [ChildrenPropertiesMode::Keep, ChildrenPropertiesMode::Recompute] {
+            let replaced = Arc::clone(&plan)
+                .replace_children(vec![Arc::clone(&input)], ReplaceChildrenOptions::new(mode))
+                .unwrap();
+            assert_eq!(unit(&replaced.schema()), Some("kg"));
+        }
     }
 }

@@ -251,7 +251,7 @@ impl<'a> Store<'a> {
         Self {
             db,
             role,
-            today: jiff::Zoned::now().date(),
+            today: jiff::ZonedDateTime::now().date(),
             relations,
             links: HashMap::new(),
             required: HashMap::new(),

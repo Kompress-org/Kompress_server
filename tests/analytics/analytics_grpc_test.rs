@@ -449,6 +449,72 @@ async fn analytics_grpc_preserves_money_currency_and_rejects_mixed_union() {
     harness.stop().await;
 }
 
+/// PostgreSQL keeps every place of `10 / 3`, more than a query result can hold.
+#[tokio::test]
+#[parallel(db)]
+async fn analytics_grpc_rounds_decimals_with_more_than_twenty_places() {
+    let mut harness = AnalyticsHarness::start().await;
+    let _ = rbac::init_rbac(&harness.pool).await;
+    let mappings =
+        load_display_to_physical_map(&harness.pool, &harness.profile_name, &harness.table_name)
+            .await;
+    let update_sql = format!(
+        "UPDATE \"{}\".\"{}\" SET \"{}\" = $1 WHERE \"{}\" = 'beta'",
+        harness.profile_name, harness.table_name, mappings["invoice_total"], mappings["customer"]
+    );
+    sqlx::query(sqlx::AssertSqlSafe(update_sql))
+        .bind(Decimal::TEN / Decimal::from(3))
+        .execute(&harness.pool)
+        .await
+        .expect("Analytics decimal update failed");
+
+    for condition in ["customer = 'beta'", "invoice_total > 3 AND invoice_total < 4"] {
+        let batches = harness
+            .query(
+                format!("SELECT invoice_total FROM \"{}\" WHERE {condition}", harness.table_name),
+                10,
+            )
+            .await
+            .expect("A long decimal must not fail the query");
+        let rows = batches.iter().flat_map(|batch| &batch.rows).collect::<Vec<_>>();
+        assert_eq!(rows.len(), 1, "{condition}");
+        assert_eq!(
+            decimal_value(&rows[0].values[0]),
+            Decimal::from_str("3.33333333333333333333").unwrap(),
+            "{condition}"
+        );
+    }
+
+    let batches = harness
+        .query(
+            format!(
+                "SELECT invoice_total FROM \"{}\" ORDER BY invoice_total DESC",
+                harness.table_name
+            ),
+            10,
+        )
+        .await
+        .expect("A long decimal must not fail the sort");
+    let totals = batches
+        .iter()
+        .flat_map(|batch| &batch.rows)
+        .map(|row| decimal_value(&row.values[0]))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        totals,
+        ["20.75", "10.25", "3.33333333333333333333"].map(|total| Decimal::from_str(total).unwrap())
+    );
+
+    let batches = harness
+        .query(format!("SELECT COUNT(*) FROM \"{}\"", harness.table_name), 10)
+        .await
+        .expect("Counting reads no column");
+    let rows = batches.iter().flat_map(|batch| &batch.rows).collect::<Vec<_>>();
+    assert_eq!(int64_value(&rows[0].values[0]), 3);
+
+    harness.stop().await;
+}
+
 #[tokio::test]
 #[parallel(db)]
 async fn select_into_is_rejected_as_non_read_only_sql() {

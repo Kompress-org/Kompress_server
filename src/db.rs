@@ -1,6 +1,7 @@
 pub use sqlx::postgres::PgPool;
 mod context;
 mod migrations;
+pub(crate) mod notices;
 mod profile_migrations;
 pub use context::DatabaseContext;
 pub use migrations::migrate_modules;

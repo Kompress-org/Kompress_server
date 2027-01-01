@@ -3245,7 +3245,9 @@ pub(super) mod database {
 
         // The test service lists sample documents by their invoice numbers
         // but hands them over by ids its seeding helper gives out.
-        let seeded = reqwest::Client::new()
+        let seeded = common::http_client::builder()
+            .build()
+            .unwrap()
             .post("https://www.sapi-sk.sk/api/seed-demo")
             .send()
             .await
@@ -3257,8 +3259,12 @@ pub(super) mod database {
         let id = seeded["documents"]["ids"][0].as_str().unwrap().to_string();
         let credentials = provider.test_credentials.clone().into_iter().collect();
         let headers = std::collections::BTreeMap::new();
-        let sapi =
-            digital_postman::Provider::sapi(&provider.endpoint, &credentials, &headers);
+        let sapi = digital_postman::Provider::sapi(
+            crate::modules::einvoicing::postman::http_client(),
+            &provider.endpoint,
+            &credentials,
+            &headers,
+        );
         let (metadata, xml) = sapi
             .fetch(&provider.test_participant_id, &id)
             .await

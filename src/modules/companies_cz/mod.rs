@@ -174,7 +174,7 @@ async fn feeds_status(
         health.push(FeedHealth { succeeded, failed, activity });
         feeds.push(status);
     }
-    let now = jiff::Zoned::now();
+    let now = jiff::ZonedDateTime::now();
     let error = health
         .iter()
         .zip(&feeds)

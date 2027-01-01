@@ -271,7 +271,7 @@ async fn test_update_with_various_valid_timestamp_formats(
 
         let expected_timestamp = timestamp_str.parse::<jiff::civil::DateTime>()
             .unwrap()
-            .to_zoned(jiff::tz::TimeZone::UTC)
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
             .unwrap()
             .timestamp();
         assert_eq!(stored_timestamp.to_jiff(), expected_timestamp);

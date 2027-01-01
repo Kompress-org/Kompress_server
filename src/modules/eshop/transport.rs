@@ -49,7 +49,7 @@ impl Shop {
             ));
         }
         endpoint.set_path("/api/erp/v2/");
-        let client = Client::builder()
+        let client = common::http_client::builder()
             .timeout(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())

@@ -64,3 +64,6 @@ pub fn validate_session_token(token: &str) -> Result<SessionClaims, AuthError> {
 pub fn validate_token(token: &str) -> Result<Claims, AuthError> {
     validate_session_token(token).map(|session| session.claims)
 }
+
+#[cfg(test)]
+mod tests;

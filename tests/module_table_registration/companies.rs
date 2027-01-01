@@ -2,6 +2,7 @@ use super::*;
 use common::cell_input::value_writes;
 use common::proto::kompress::companies::{companies_server::Companies, *};
 use server::modules::companies::grpc::CompaniesService;
+use tokio_util::sync::CancellationToken;
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
@@ -46,14 +47,14 @@ async fn company_sources_follow_modules_enabled_later_and_manual_scope_is_separa
     set_modules(&db, actor, "directories", &["companies"])
         .await.unwrap();
     let (indexer, _receiver) = tokio::sync::mpsc::channel(16);
-    let disabled_service = CompaniesService::new(db.clone(), pool.clone(), indexer.clone()).unwrap();
+    let disabled_service = CompaniesService::new(db.clone(), pool.clone(), indexer.clone(), CancellationToken::new()).unwrap();
     assert_eq!(disabled_service.list_company_sources(request(actor, ListCompanySourcesRequest {
         profile_name: "directories".into(),
     })).await.unwrap_err().code(), Code::FailedPrecondition);
     set_modules(&db, actor, "directories", &["company_directory"])
         .await
         .unwrap();
-    let service = CompaniesService::new(db.clone(), pool.clone(), indexer.clone()).unwrap();
+    let service = CompaniesService::new(db.clone(), pool.clone(), indexer.clone(), CancellationToken::new()).unwrap();
     let list = || ListCompanySourcesRequest { profile_name: "directories".into() };
     assert_eq!(
         service.list_company_sources(request(actor, list())).await.unwrap().into_inner().directories,
@@ -217,7 +218,7 @@ async fn companies_verify_manual_sources_isolate_profiles_and_reuse_directory_ro
     .await
     .unwrap()
     .inserted_id;
-    let service = CompaniesService::new(db.clone(), pool.clone(), indexer.clone()).unwrap();
+    let service = CompaniesService::new(db.clone(), pool.clone(), indexer.clone(), CancellationToken::new()).unwrap();
     let search = |profile: &str| SearchCompaniesRequest {
         profile_name: profile.into(),
         query: "Manual".into(),
@@ -521,7 +522,7 @@ async fn global_tables_link_to_the_global_company_directory(pool: PgPool) {
     )
     .await
     .unwrap();
-    let service = CompaniesService::new(db.clone(), pool.clone(), indexer.clone()).unwrap();
+    let service = CompaniesService::new(db.clone(), pool.clone(), indexer.clone(), CancellationToken::new()).unwrap();
     let found = service
         .search_companies(request(actor, SearchCompaniesRequest {
             profile_name: "global".into(),
@@ -733,7 +734,7 @@ async fn registry_refresh_keeps_accepted_values_and_advances_only_approved_links
         ..Default::default()
     }).await.unwrap();
     let (indexer, _receiver) = tokio::sync::mpsc::channel(16);
-    let service = CompaniesService::new(db.clone(), pool.clone(), indexer.clone()).unwrap();
+    let service = CompaniesService::new(db.clone(), pool.clone(), indexer.clone(), CancellationToken::new()).unwrap();
     let original = service.select_company(request(actor, SelectCompanyRequest {
         profile_name: "global".into(), directory: CompanyDirectory::Sk.into(),
         key: Some(CompanyKey { source: CompanySource::SlovakRpo.into(), id: "42".into() }),
@@ -835,7 +836,7 @@ async fn registry_refresh_keeps_accepted_values_and_advances_only_approved_links
     // Restart with no access to the mirror. Both notifications and decisions use the local versions.
     let unavailable = sqlx::postgres::PgPoolOptions::new().connect_lazy_with(sqlx::postgres::PgConnectOptions::new());
     unavailable.close().await;
-    let offline = CompaniesService::new(db.clone(), unavailable, indexer.clone()).unwrap();
+    let offline = CompaniesService::new(db.clone(), unavailable, indexer.clone(), CancellationToken::new()).unwrap();
     let changes = offline.list_company_updates(check(0, 0)).await.unwrap().into_inner().updates;
     offline.reconcile().await.unwrap();
     let mut updates = offline.watch_company_updates(request(actor, WatchCompanyUpdatesRequest {}))
@@ -1043,7 +1044,7 @@ async fn review_company_acceptance(pool: PgPool, scripted_supplier: bool) {
     }, &indexer).await.unwrap();
 
     let actor = crate::test_support::data_writer(&pool, "first").await;
-    let service = CompaniesService::new(db.clone(), pool.clone(), indexer).unwrap();
+    let service = CompaniesService::new(db.clone(), pool.clone(), indexer, CancellationToken::new()).unwrap();
     let target = CompanyLinkTarget {
         profile_name: "first".into(), table_name: "orders".into(), link_column: "Supplier".into(),
     };

@@ -13,14 +13,20 @@ use std::{
 };
 
 use common::proto::kompress::eshop as api;
-use sqlx::postgres::{PgListener, PgPoolOptions};
 use tokio::{
     sync::{broadcast, mpsc},
     time::{Instant, sleep, sleep_until},
 };
+use tokio_util::sync::CancellationToken;
 
 use super::{storage, sync};
-use crate::{db::DatabaseContext, search::IndexCommand};
+use crate::{
+    db::{
+        DatabaseContext,
+        notices::{self, Notices},
+    },
+    search::IndexCommand,
+};
 
 const RETRY_AFTER: [Duration; 3] = [
     Duration::from_secs(60),
@@ -37,7 +43,13 @@ pub struct SyncWorker {
 }
 
 impl SyncWorker {
-    pub fn start(db: DatabaseContext, indexer: mpsc::Sender<IndexCommand>) -> Arc<Self> {
+    /// Runs until `shutdown`, which may also end a pass halfway. A request is
+    /// saved before it is sent, so the next start sends it again unchanged.
+    pub fn start(
+        db: DatabaseContext,
+        indexer: mpsc::Sender<IndexCommand>,
+        shutdown: &CancellationToken,
+    ) -> Arc<Self> {
         let (wake, wake_rx) = mpsc::unbounded_channel();
         let (events, _) = broadcast::channel(64);
         let worker = Arc::new(Self {
@@ -45,8 +57,10 @@ impl SyncWorker {
             events,
             retries: Mutex::default(),
         });
-        tokio::spawn(listen(db.clone(), Arc::clone(&worker)));
-        tokio::spawn(run(db, indexer, Arc::clone(&worker), wake_rx));
+        let listening = listen(db.clone(), Arc::clone(&worker));
+        tokio::spawn(shutdown.clone().run_until_cancelled_owned(listening));
+        let sending = run(db, indexer, Arc::clone(&worker), wake_rx);
+        tokio::spawn(shutdown.clone().run_until_cancelled_owned(sending));
         worker
     }
 
@@ -82,40 +96,34 @@ impl SyncWorker {
     }
 }
 
-/// Profiles with marked rows.
-async fn sweep(db: &DatabaseContext) -> Result<Vec<i64>, sqlx::Error> {
-    sqlx::query_scalar("SELECT DISTINCT schema_id FROM eshop_outbox WHERE state = 'pending'")
-        .fetch_all(db.pool())
-        .await
+/// Profiles with marked rows. Tries until the database answers.
+async fn sweep(db: &DatabaseContext) -> Vec<i64> {
+    loop {
+        let schemas =
+            sqlx::query_scalar("SELECT DISTINCT schema_id FROM eshop_outbox WHERE state = 'pending'")
+                .fetch_all(db.pool())
+                .await;
+        match schemas {
+            Ok(schemas) => return schemas,
+            Err(error) => tracing::warn!(%error, "Cannot read what waits for the shop; trying again"),
+        }
+        sleep(notices::PAUSE).await;
+    }
 }
 
 /// Forward commit notices to the sender. A dropped connection is reopened, and
 /// everything is swept once so notices sent meanwhile are not lost.
 async fn listen(db: DatabaseContext, worker: Arc<SyncWorker>) {
-    // LISTEN holds a connection for its lifetime, so it stays out of the application pool.
-    let connections = PgPoolOptions::new()
-        .max_connections(1)
-        .connect_lazy_with((*db.connect_options()).clone());
+    let mut notices = Notices::new(db.pool(), &[CHANNEL]);
     loop {
-        let result = async {
-            let mut listener = PgListener::connect_with(&connections).await?;
-            listener.listen(CHANNEL).await?;
-            for schema in sweep(&db).await? {
+        notices.reconnect().await;
+        for schema in sweep(&db).await {
+            worker.wake(schema);
+        }
+        while let Some(notice) = notices.next().await {
+            if let Ok(schema) = notice.payload().parse::<i64>() {
                 worker.wake(schema);
             }
-            loop {
-                let notice = listener.recv().await?;
-                if let Ok(schema) = notice.payload().parse::<i64>() {
-                    worker.wake(schema);
-                }
-            }
-            #[allow(unreachable_code)]
-            Ok::<(), sqlx::Error>(())
-        }
-        .await;
-        if let Err(error) = result {
-            tracing::warn!(%error, "Eshop sender lost its database notices; reconnecting");
-            sleep(Duration::from_secs(5)).await;
         }
     }
 }
@@ -266,4 +274,131 @@ async fn attempt(
         attention: report.attention,
         ..Default::default()
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capabilities::runtime::configuration::set_configuration;
+    use crate::db::notices::break_listeners;
+    use crate::modules::eshop::grpc::EshopService;
+    use common::proto::kompress::eshop::eshop_server::Eshop;
+    use common::proto::kompress::table_definition::{
+        ModuleScope, SetModuleConfigurationRequest, module_scope,
+    };
+    use sqlx::PgPool;
+    use tokio::time::timeout;
+    use tokio_stream::StreamExt;
+
+    const SOON: Duration = Duration::from_secs(10);
+
+    /// A marked row, without the notice that `sync::mark` sends with it.
+    async fn mark_silently(pool: &PgPool, profile: &str) -> i64 {
+        let schema: i64 = sqlx::query_scalar("INSERT INTO schemas (name) VALUES ($1) RETURNING id")
+            .bind(profile)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        let table: i64 = sqlx::query_scalar(
+            "INSERT INTO table_definitions (schema_id, table_name, columns, indexes)
+             VALUES ($1, 'products', '[]', '[]') RETURNING id",
+        )
+        .bind(schema)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO eshop_outbox (schema_id, table_id, row_id, resource) VALUES ($1, $2, 1, 'products')")
+            .bind(schema)
+            .bind(table)
+            .execute(pool)
+            .await
+            .unwrap();
+        schema
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn a_row_saved_while_disconnected_is_sent_after_the_reconnect(pool: PgPool) {
+        crate::db::migrate(&pool).await.unwrap();
+        let first = mark_silently(&pool, "first_shop").await;
+        let (wake, mut woken) = mpsc::unbounded_channel();
+        let worker = Arc::new(SyncWorker {
+            wake,
+            events: broadcast::channel(1).0,
+            retries: Mutex::default(),
+        });
+        let listening = tokio::spawn(listen(DatabaseContext::uncached(pool.clone()), worker));
+        assert_eq!(timeout(SOON, woken.recv()).await.unwrap(), Some(first));
+
+        let second = mark_silently(&pool, "second_shop").await;
+        assert!(timeout(Duration::from_millis(300), woken.recv()).await.is_err());
+        break_listeners(&pool).await;
+        let mut swept = BTreeSet::new();
+        while swept.len() < 2 {
+            swept.insert(timeout(SOON, woken.recv()).await.unwrap().unwrap());
+        }
+        assert_eq!(swept, BTreeSet::from([first, second]));
+
+        sqlx::query("SELECT pg_notify($1, $2)")
+            .bind(CHANNEL)
+            .bind(first.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(timeout(SOON, woken.recv()).await.unwrap(), Some(first));
+        listening.abort();
+    }
+
+    /// The server waits for the search indexer, which ends only when nobody
+    /// can send it anything any more.
+    #[sqlx::test(migrations = false)]
+    async fn the_sender_lets_go_of_the_indexer_when_the_server_stops(pool: PgPool) {
+        crate::db::migrate(&pool).await.unwrap();
+        let shutdown = CancellationToken::new();
+        let (indexer, mut commands) = mpsc::channel(1);
+        let _worker = SyncWorker::start(DatabaseContext::uncached(pool), indexer, &shutdown);
+        assert!(timeout(Duration::from_millis(300), commands.recv()).await.is_err());
+        shutdown.cancel();
+        assert!(timeout(SOON, commands.recv()).await.unwrap().is_none());
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn an_open_status_stream_ends_when_the_server_stops(pool: PgPool) {
+        crate::db::migrate(&pool).await.unwrap();
+        sqlx::query("INSERT INTO schemas (name) VALUES ('shop')").execute(&pool).await.unwrap();
+        let actor: uuid::Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let db = DatabaseContext::uncached(pool);
+        let scope = ModuleScope {
+            target: Some(module_scope::Target::ProfileName("shop".into())),
+        };
+        let configuration = SetModuleConfigurationRequest {
+            scope: Some(scope),
+            enabled_modules: vec![crate::modules::eshop::ID.into()],
+            ..Default::default()
+        };
+        set_configuration(&db, configuration).await.unwrap();
+        let shutdown = CancellationToken::new();
+        let (indexer, _commands) = mpsc::channel(1);
+        let service = EshopService {
+            db_pool: db.clone(),
+            indexer_tx: indexer.clone(),
+            worker: SyncWorker::start(db, indexer, &shutdown),
+            shutdown: shutdown.clone(),
+        };
+        let mut request = tonic::Request::new(api::WorkspaceRequest {
+            profile_name: "shop".into(),
+        });
+        request.extensions_mut().insert(crate::auth::jwt::Claims {
+            sub: actor,
+            exp: i64::MAX,
+            iat: 0,
+            epoch: 0,
+        });
+        let mut statuses = service.watch_sync(request).await.unwrap().into_inner();
+        assert!(timeout(Duration::from_millis(300), statuses.next()).await.is_err());
+        shutdown.cancel();
+        assert!(timeout(SOON, statuses.next()).await.unwrap().is_none());
+    }
 }

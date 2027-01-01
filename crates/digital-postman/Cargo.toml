@@ -9,12 +9,15 @@ description = "Typed SAPI-SK and iPoštár transports for Peppol UBL documents"
 test-transport = []
 
 [dependencies]
-jiff = { version = "0.2.46", default-features = false, features = ["std", "serde"] }
-reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls"] }
+data-encoding = "2.12.0"
+jiff = { version = "1.2.0", default-features = false, features = ["std", "serde"] }
+reqwest = { version = "0.13.6", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
-sha2 = "0.10.9"
+sha2 = "0.11.3"
 tokio = { version = "1.55.1", features = ["sync", "time"] }
 
 [dev-dependencies]
+reqwest = { version = "0.13.6", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 tokio = { workspace = true, features = ["test-util"] }

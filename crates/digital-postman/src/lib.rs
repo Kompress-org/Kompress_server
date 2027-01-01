@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-pub use http::{Failure, FailureKind};
+pub use http::{Failure, FailureKind, client};
 pub use ipostar::IPOSTAR_ENDPOINT;
 pub use ipostar::answers;
 pub use ipostar::services::*;
@@ -210,19 +210,21 @@ pub struct Provider<'a>(Connector<'a>);
 
 impl<'a> Provider<'a> {
     pub fn sapi(
+        client: &'a reqwest::Client,
         endpoint: &'a str,
         credentials: &'a BTreeMap<String, String>,
         headers: &'a BTreeMap<String, String>,
     ) -> Self {
         Self(Connector::Sapi(sapi::Sapi::new(
+            client,
             endpoint,
             credentials,
             headers,
         )))
     }
 
-    pub fn ipostar(api_key: &'a str) -> Result<Self, Failure> {
-        Ok(Self(Connector::Ipostar(ipostar::Ipostar::new(api_key)?)))
+    pub fn ipostar(client: &'a reqwest::Client, api_key: &'a str) -> Result<Self, Failure> {
+        Ok(Self(Connector::Ipostar(ipostar::Ipostar::new(client, api_key)?)))
     }
 
     pub fn kind(&self) -> Kind {

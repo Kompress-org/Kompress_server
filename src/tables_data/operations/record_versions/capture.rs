@@ -259,7 +259,7 @@ async fn review(
         }
         hash.update(bytes);
     }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(data_encoding::HEXLOWER.encode(&hash.finalize()))
 }
 
 pub(crate) struct FormReview {

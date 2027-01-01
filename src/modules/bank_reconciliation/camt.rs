@@ -517,6 +517,16 @@ mod tests {
     }
 
     #[test]
+    fn reads_text_from_cdata_references_and_line_breaks() {
+        let xml = fixture("02")
+            .replace("A &amp; B", "<![CDATA[A & B]]> &lt;s.r.o.&gt;")
+            .replace("Invoice &#49;", "Invoice\r\n&#x31;");
+        let statements = parse(xml.as_bytes()).unwrap();
+        assert_eq!(statements[0].entries[0].counterparty, "A & B <s.r.o.>");
+        assert_eq!(statements[0].entries[0].description, "Invoice\n1");
+    }
+
+    #[test]
     fn rejects_inconsistent_or_unsafe_documents() {
         let valid = fixture("02");
         for invalid in [
@@ -533,6 +543,8 @@ mod tests {
             valid.replace("A &amp; B", "&external;"),
             fixture("99"),
             valid.replace("2026-09-01T00:00:00", "ééééééééééé"),
+            valid.replace("Ccy=\"EUR\">12.50", "Ccy=\"EUR\" Ccy=\"EUR\">12.50"),
+            valid.replace("encoding=\"UTF-8\"", "encoding=\"windows-1250\""),
         ] {
             assert!(parse(invalid.as_bytes()).is_err());
         }

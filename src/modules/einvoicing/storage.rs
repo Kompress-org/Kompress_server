@@ -263,7 +263,8 @@ pub(super) fn proposed_channel(channel: &api::Channel, stored: Option<&Channel>)
         })
         .collect::<BTreeMap<_, _>>();
     if protocol == Protocol::Ipostar && !credentials["api_key"].is_empty() {
-        digital_postman::Provider::ipostar(&credentials["api_key"]).map_err(|_| super::postman::invalid_key())?;
+        digital_postman::Provider::ipostar(super::postman::http_client(), &credentials["api_key"])
+            .map_err(|_| super::postman::invalid_key())?;
     }
     Ok(Channel {
         id: stored.map_or(0, |old| old.id),

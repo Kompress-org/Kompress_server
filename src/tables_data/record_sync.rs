@@ -5,18 +5,18 @@ use common::proto::kompress::tables_data::{
     RecordChange, RecordChangeKind, WatchRecordChangesRequest,
 };
 use sqlx::PgPool;
-use sqlx::postgres::{PgListener, PgPoolOptions};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::time::Duration;
 use tokio::sync::{Mutex, broadcast, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
+use tokio_util::sync::CancellationToken;
 use tonic::{Request, Status};
 use uuid::Uuid;
 
 use super::data_menu;
 use crate::auth::{middleware, rbac};
 use crate::catalog::shared::table_resolution::require_data_scope;
-use crate::db::DatabaseContext;
+use crate::db::{DatabaseContext, notices::Notices};
 use crate::error::internal;
 
 const CHANNEL: &str = "kompress_record_change";
@@ -24,6 +24,9 @@ const CHANNEL: &str = "kompress_record_change";
 /// sends nothing when searches are ready after a start.
 pub(crate) const SEARCH_CHANNEL: &str = "kompress_search_index";
 const CAPACITY: usize = 512;
+/// How long it tries to listen again. Then the streams end, which shows the
+/// clients that they are disconnected.
+const RECONNECT_LIMIT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Notice {
@@ -64,44 +67,50 @@ fn parse(channel: &str, payload: &str) -> Option<Notice> {
 }
 
 #[derive(Default)]
-pub(crate) struct RecordChanges(Mutex<Option<broadcast::WeakSender<Notice>>>);
+pub(crate) struct RecordChanges {
+    sender: Mutex<Option<broadcast::WeakSender<Notice>>>,
+    stopped: CancellationToken,
+}
 
 impl RecordChanges {
+    /// Ends every stream. A client can follow changes for as long as it likes,
+    /// and the server could not stop until it leaves.
+    pub(crate) fn stop(&self) {
+        self.stopped.cancel();
+    }
+
     async fn subscribe(&self, db: &PgPool) -> Result<broadcast::Receiver<Notice>, Status> {
-        let mut current = self.0.lock().await;
+        let mut current = self.sender.lock().await;
         if let Some(sender) = current.as_ref().and_then(broadcast::WeakSender::upgrade) {
             return Ok(sender.subscribe());
         }
-        // LISTEN holds a connection for its lifetime. Keep even a single-slot
-        // application pool available to service the reads that notices trigger.
-        let pool = PgPoolOptions::new()
-            .max_connections(1)
-            .connect_lazy_with((*db.connect_options()).clone());
-        let mut listener = PgListener::connect_with(&pool).await.map_err(internal)?;
-        listener.listen(CHANNEL).await.map_err(internal)?;
-        listener.listen(data_menu::CHANNEL).await.map_err(internal)?;
-        listener.listen(SEARCH_CHANNEL).await.map_err(internal)?;
+        let mut notices = Notices::new(db, &[CHANNEL, data_menu::CHANNEL, SEARCH_CHANNEL]);
+        notices.connect().await.map_err(internal)?;
         let (sender, receiver) = broadcast::channel(CAPACITY);
         *current = Some(sender.downgrade());
         let closed = db.close_event();
         tokio::spawn(async move {
             tokio::pin!(closed);
             loop {
+                let next = async {
+                    match notices.next().await {
+                        Some(event) => Ok(parse(event.channel(), event.payload())),
+                        // Listen again before reporting the gap.
+                        None => tokio::time::timeout(RECONNECT_LIMIT, notices.reconnect())
+                            .await
+                            .map(|()| Some(Notice::Resync)),
+                    }
+                };
                 let result = tokio::select! {
                     _ = &mut closed => break,
                     _ = sender.closed() => break,
-                    result = listener.try_recv() => result,
+                    result = next => result,
                 };
-                let notice = match result {
-                    Ok(Some(event)) => parse(event.channel(), event.payload()),
-                    // PgListener re-LISTENs before reporting the gap.
-                    Ok(None) => Some(Notice::Resync),
-                    Err(error) => {
-                        // Closing the broadcast ends all streams. A reconnect
-                        // creates a new listener before sending its first resync.
-                        tracing::warn!(%error, "Lost record change listener");
-                        break;
-                    }
+                let Ok(notice) = result else {
+                    // Closing the broadcast ends all streams. A reconnect
+                    // creates a new listener before sending its first resync.
+                    tracing::warn!("Record changes are not followed until a client asks again");
+                    break;
                 };
                 if let Some(notice) = notice {
                     let _ = sender.send(notice);
@@ -317,7 +326,8 @@ pub(super) async fn watch(
     let mut changes = db.record_changes.subscribe(db.pool()).await?;
     let pool = db.pool().clone();
     let (sender, receiver) = mpsc::channel(16);
-    tokio::spawn(async move {
+    let stopped = db.record_changes.stopped.clone();
+    tokio::spawn(stopped.run_until_cancelled_owned(async move {
         if sender.send(Ok(resync())).await.is_err() {
             return;
         }
@@ -344,13 +354,68 @@ pub(super) async fn watch(
                 }
             }
         }
-    });
+    }));
     Ok(ReceiverStream::new(receiver))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::jwt::Claims;
+    use crate::db::notices::break_listeners;
+    use crate::tables_data::grpc::TablesDataService;
+    use common::proto::kompress::tables_data::{
+        tables_data_client::TablesDataClient, tables_data_server::TablesDataServer,
+    };
+    use tokio::time::timeout;
+    use tonic::transport::{Server, server::TcpIncoming};
+
+    const SOON: Duration = Duration::from_secs(10);
+
+    #[sqlx::test(migrations = false)]
+    async fn watchers_start_over_after_the_listener_reconnects(pool: PgPool) {
+        let changes = RecordChanges::default();
+        let mut watcher = changes.subscribe(&pool).await.unwrap();
+        break_listeners(&pool).await;
+        assert_eq!(timeout(SOON, watcher.recv()).await.unwrap(), Ok(Notice::Resync));
+
+        sqlx::query("SELECT pg_notify($1, '2:0')").bind(CHANNEL).execute(&pool).await.unwrap();
+        let change = Notice::Records { table: 2, scope: ChangeScope::Table };
+        assert_eq!(timeout(SOON, watcher.recv()).await.unwrap(), Ok(change));
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn an_open_stream_ends_and_lets_the_server_stop(pool: PgPool) {
+        crate::db::migrate(&pool).await.unwrap();
+        let actor: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+            .fetch_one(&pool).await.unwrap();
+        let db = DatabaseContext::uncached(pool);
+        let (indexer_tx, _commands) = mpsc::channel(1);
+        let service = TablesDataServer::with_interceptor(
+            TablesDataService { db_pool: db.clone(), indexer_tx },
+            move |mut request: Request<()>| -> Result<Request<()>, Status> {
+                request.extensions_mut().insert(Claims { sub: actor, exp: i64::MAX, iat: 0, epoch: 0 });
+                Ok(request)
+            },
+        );
+        let incoming = TcpIncoming::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = incoming.local_addr().unwrap();
+        let stopped = db.record_changes.stopped.clone();
+        let server = tokio::spawn(
+            Server::builder()
+                .add_service(service)
+                .serve_with_incoming_shutdown(incoming, stopped.cancelled_owned()),
+        );
+        let mut client = TablesDataClient::connect(format!("http://{address}")).await.unwrap();
+        let request = WatchRecordChangesRequest { profile_name: "global".into() };
+        let mut stream = client.watch_record_changes(request).await.unwrap().into_inner();
+        let first = timeout(SOON, stream.message()).await.unwrap().unwrap().unwrap();
+        assert_eq!(first.kind(), RecordChangeKind::Resync);
+
+        db.record_changes.stop();
+        assert!(timeout(SOON, stream.message()).await.unwrap().unwrap().is_none());
+        timeout(SOON, server).await.unwrap().unwrap().unwrap();
+    }
 
     #[test]
     fn only_valid_invalidation_ids_cross_the_channel() {

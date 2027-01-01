@@ -905,7 +905,7 @@ async fn exchange(pool: sqlx::PgPool) {
         .execute(&pool)
         .await
         .unwrap();
-    let worker = super::worker::SyncWorker::start(db.clone(), indexer.clone());
+    let worker = super::worker::SyncWorker::start(db.clone(), indexer.clone(), &tokio_util::sync::CancellationToken::new());
     let mut events = worker.subscribe();
     erp_edit(&db, &indexer, "variants", variant_row, "Label", "Carton").await;
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);

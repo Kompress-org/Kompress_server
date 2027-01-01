@@ -9,6 +9,7 @@ use common::company_registry::{
 use common::proto::kompress::companies::{companies_server::Companies, *};
 use jiff_sqlx::ToSqlx;
 use sqlx::{PgPool, QueryBuilder, Row};
+use tokio_util::sync::CancellationToken;
 
 use super::search::CompanySearch;
 use crate::modules::{companies_cz, companies_sk};
@@ -35,6 +36,8 @@ pub struct CompaniesService {
     review_wake: Arc<tokio::sync::Notify>,
     recent: Arc<Mutex<VecDeque<(Instant, RegistryRecord)>>>,
     requests: Arc<tokio::sync::Semaphore>,
+    /// Ends the streams of company updates.
+    shutdown: CancellationToken,
 }
 
 impl CompaniesService {
@@ -42,6 +45,7 @@ impl CompaniesService {
         pool: crate::db::DatabaseContext,
         data: PgPool,
         indexer: tokio::sync::mpsc::Sender<crate::search::IndexCommand>,
+        shutdown: CancellationToken,
     ) -> Result<Self, Status> {
         Ok(Self {
             pool,
@@ -53,6 +57,7 @@ impl CompaniesService {
             review_wake: Arc::new(tokio::sync::Notify::new()),
             recent: Arc::new(Mutex::new(VecDeque::new())),
             requests: Arc::new(tokio::sync::Semaphore::new(8)),
+            shutdown,
         })
     }
 

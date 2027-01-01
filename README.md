@@ -46,7 +46,7 @@ Run `server --help` for all subcommands. Core operations:
 
 ## Key environment variables
 
-- `JWT_SECRET` — required; JWT signing secret
+- `JWT_SECRET` — required, not empty; JWT signing secret
 - `ERP_TOTP_ENCRYPTION_KEY` — 64-char lowercase hex AES-256-GCM key (required for TOTP 2FA)
 - `RUST_DB_MODE` — `external` (default) or `embedded` (default in embedded builds)
 - `RUST_DB_USER`, `RUST_DB_PASSWORD`, `RUST_DB_HOST`, `RUST_DB_PORT`, `RUST_DB_NAME` — required in `external` mode; defaulted in `embedded` mode

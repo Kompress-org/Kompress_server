@@ -1,4 +1,3 @@
-use std::sync::OnceLock;
 use std::time::Duration;
 
 use reqwest::StatusCode;
@@ -6,17 +5,27 @@ use serde_json::Value;
 
 pub(crate) const MAX_CONTROL_RESPONSE: usize = 1024 * 1024;
 
-// Even a same-origin redirect could replay credentials or an invoice.
-pub(crate) fn client() -> &'static reqwest::Client {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(30))
-            .timeout(Duration::from_secs(600))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .expect("the document transport client builds")
-    })
+/// The client every [`Provider`](crate::Provider) is given. The caller sets up
+/// TLS in the builder and keeps the client, so that connections are reused.
+pub fn client(builder: reqwest::ClientBuilder) -> reqwest::Client {
+    builder
+        .connect_timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(600))
+        // Even a same-origin redirect could replay credentials or an invoice.
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("the document transport client builds")
+}
+
+#[cfg(test)]
+pub(crate) fn test_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+        #[allow(deprecated)]
+        let provider = rustls::crypto::ring::default_provider();
+        provider.install_default().unwrap();
+        client(reqwest::Client::builder())
+    });
+    &CLIENT
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

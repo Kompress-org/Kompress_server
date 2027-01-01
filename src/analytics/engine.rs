@@ -1,19 +1,20 @@
 use crate::analytics::catalog::AnalyticsTableMetadata;
 use crate::analytics::error::AnalyticsError;
+use crate::analytics::postgres_provider::PostgresProvider;
 use crate::db::DatabaseConfig;
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::catalog::TableProvider;
 use datafusion::catalog::memory::{MemoryCatalogProvider, MemorySchemaProvider};
 use datafusion::catalog::{CatalogProvider, SchemaProvider};
+use datafusion::common::TableReference;
 use datafusion::execution::memory_pool::FairSpillPool;
 use datafusion::execution::runtime_env::{RuntimeEnv, RuntimeEnvBuilder};
 use datafusion::physical_plan::SendableRecordBatchStream;
 use datafusion::prelude::{SessionConfig, SessionContext, col, lit, when};
-use datafusion::sql::TableReference;
 use datafusion::sql::parser::{DFParser, Statement};
 use datafusion::sql::sqlparser::ast::{Query, Select, Statement as SqlStatement, Visit, Visitor};
 use datafusion::sql::sqlparser::dialect::PostgreSqlDialect;
-use datafusion_table_providers::postgres::PostgresTableFactory;
+use datafusion_table_providers::postgres::DynPostgresConnectionPool;
 use datafusion_table_providers::sql::db_connection_pool::postgrespool::PostgresConnectionPool;
 use datafusion_table_providers::util::secrets::to_secret_map;
 use futures::StreamExt;
@@ -48,7 +49,7 @@ pub struct ViewDateFilter {
 /// profile metadata before delegating to the engine.
 #[derive(Clone)]
 pub struct AnalyticsEngine {
-    table_factory: Arc<PostgresTableFactory>,
+    connection_pool: Arc<DynPostgresConnectionPool>,
     runtime: Arc<RuntimeEnv>,
     concurrency: Arc<Semaphore>,
 }
@@ -176,7 +177,7 @@ impl AnalyticsEngine {
             .build_arc()?;
 
         Ok(Self {
-            table_factory: Arc::new(PostgresTableFactory::new(connection_pool)),
+            connection_pool,
             runtime,
             concurrency: Arc::new(Semaphore::new(QUERY_CONCURRENCY)),
         })
@@ -255,7 +256,7 @@ impl AnalyticsEngine {
         let dataframe = dataframe
             .with_param_values(parameters)
             .map_err(map_query_error)?;
-        super::money::reject_mixed_currency_unions(dataframe.logical_plan())?;
+        let dataframe = super::money::settle_union_currencies(dataframe)?;
         let columns = dataframe
             .schema()
             .fields()
@@ -336,6 +337,7 @@ impl AnalyticsEngine {
             .set_str("datafusion.sql_parser.dialect", "PostgreSQL");
         let context = SessionContext::new_with_config_rt(config, Arc::clone(&self.runtime));
         super::money::register_currency_keeping_aggregates(&context)?;
+        super::money::register_currency_dropping_functions(&context)?;
         let schema = Arc::new(MemorySchemaProvider::new());
 
         for table in tables {
@@ -343,18 +345,17 @@ impl AnalyticsEngine {
                 .source
                 .as_ref()
                 .and_then(|source| source.storage.as_ref());
-            let provider = self
-                .table_factory
-                .table_provider(TableReference::partial(
-                    storage.map_or_else(
-                        || table.physical_schema.clone(),
-                        |storage| storage.schema.clone(),
-                    ),
-                    storage.map_or_else(
-                        || table.table_name.clone(),
-                        |storage| storage.relation.clone(),
-                    ),
-                ))
+            let relation = TableReference::partial(
+                storage.map_or_else(
+                    || table.physical_schema.clone(),
+                    |storage| storage.schema.clone(),
+                ),
+                storage.map_or_else(
+                    || table.table_name.clone(),
+                    |storage| storage.relation.clone(),
+                ),
+            );
+            let provider = PostgresProvider::open(&self.connection_pool, relation)
                 .await
                 .map_err(|error| {
                     AnalyticsError::FailedPrecondition(crate::i18n::text_args(
@@ -365,8 +366,7 @@ impl AnalyticsEngine {
                         ],
                     ))
                 })?;
-            let provider = Arc::new(super::postgres_provider::PostgresProvider(provider));
-            let view = alias_view(&context, provider, table)?;
+            let view = alias_view(&context, Arc::new(provider), table)?;
             let view = match date_filter.filter(|filter| filter.table == table.table_name) {
                 Some(filter) => date_filtered_view(&context, view, filter)?,
                 None => view,
@@ -395,7 +395,7 @@ async fn describe_in_context(
     let dataframe = dataframe
         .with_param_values(parameters)
         .map_err(map_query_error)?;
-    super::money::reject_mixed_currency_unions(dataframe.logical_plan())?;
+    let dataframe = super::money::settle_union_currencies(dataframe)?;
     Ok(dataframe.schema().inner().clone())
 }
 
@@ -852,7 +852,7 @@ mod tests {
         async fn scan(
             &self,
             _state: &dyn datafusion::catalog::Session,
-            _projection: Option<&Vec<usize>>,
+            _projection: Option<&[usize]>,
             _filters: &[datafusion::logical_expr::Expr],
             _limit: Option<usize>,
         ) -> datafusion::common::Result<Arc<dyn datafusion::physical_plan::ExecutionPlan>> {

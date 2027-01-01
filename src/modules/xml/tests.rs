@@ -438,6 +438,27 @@ fn line_breaks_in_attributes_and_text_are_kept_as_written() {
 }
 
 #[test]
+fn line_breaks_and_quotes_survive_an_export_and_an_import() {
+    let mut mapping = invoice_mapping();
+    mapping.nodes.push(node("cbc:TypeCode/@name", value(1, "7")));
+    let template = Template::compile(&mapping).unwrap();
+    let (number, name) = ("FA\r\n1 ]]>", "one\ntwo\tthree\r\n\"four\" & 'five' <six>");
+    let mut record = invoice_record();
+    record.values.extend(values(&[("1", number), ("7", name)]));
+    let xml = render(&template, &record).unwrap();
+    // A reader may turn a plain line break or tab in an attribute into a space, and a plain \r into \n.
+    for written in [
+        "<cbc:ID>FA&#13;\n1 ]]&gt;</cbc:ID>",
+        r#"<cbc:TypeCode name="one&#10;two&#9;three&#13;&#10;&quot;four&quot; &amp; &apos;five&apos; &lt;six&gt;">380</cbc:TypeCode>"#,
+    ] {
+        assert!(xml.contains(written), "{xml}");
+    }
+    let record = extract(&template, &parse(&xml).unwrap()).unwrap().record;
+    assert_eq!(record.values["1"], number);
+    assert_eq!(record.values["7"], name);
+}
+
+#[test]
 fn an_element_that_floods_the_reader_with_namespaces_is_refused() {
     let document = |count: usize| {
         let namespaces: String = (0..count)

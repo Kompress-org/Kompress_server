@@ -2,16 +2,15 @@ use std::time::Duration;
 
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use sqlx::PgPool;
-use sqlx::postgres::{PgListener, PgPoolOptions};
 use tokio::{sync::Notify, task::JoinHandle};
 
 use super::{EcbImporter, ExchangeRateError};
+use crate::db::notices::Notices;
 use crate::modules::exchange_rates::application::settings::RATES_REQUESTED;
 
 const BRATISLAVA_TIME_ZONE: &str = "Europe/Bratislava";
 const IMPORT_HOUR: i8 = 17;
 const RETRY_DELAYS_SECONDS: [u64; 3] = [60, 300, 900];
-const RECONNECT_DELAY: Duration = Duration::from_secs(5);
 
 pub fn latest_verifiable_date() -> Result<Date, ExchangeRateError> {
     latest_verifiable_date_at(Timestamp::now())
@@ -54,35 +53,24 @@ async fn import(importer: &EcbImporter, pool: &PgPool, requested: &Notify) {
 /// A new connection counts as a request too, because a notice may have been
 /// missed before it. An import with nothing to do ends at once.
 async fn listen(pool: &PgPool, requested: &Notify) {
-    // LISTEN holds a connection for its lifetime, so it stays out of the application pool.
-    let connections = PgPoolOptions::new()
-        .max_connections(1)
-        .connect_lazy_with((*pool.connect_options()).clone());
+    let mut notices = Notices::new(pool, &[RATES_REQUESTED]);
     loop {
-        if let Err(error) = forward_requests(&connections, requested).await {
-            tracing::warn!(%error, "ECB importer lost its database notices; reconnecting");
-        }
-        tokio::time::sleep(RECONNECT_DELAY).await;
-    }
-}
-
-async fn forward_requests(connections: &PgPool, requested: &Notify) -> Result<(), sqlx::Error> {
-    let mut listener = PgListener::connect_with(connections).await?;
-    listener.listen(RATES_REQUESTED).await?;
-    loop {
+        notices.reconnect().await;
         requested.notify_one();
-        listener.try_recv().await?;
+        while notices.next().await.is_some() {
+            requested.notify_one();
+        }
     }
 }
 
 fn latest_verifiable_date_at(now: Timestamp) -> Result<Date, ExchangeRateError> {
     let time_zone = TimeZone::get(BRATISLAVA_TIME_ZONE)
         .map_err(|error| ExchangeRateError::Scheduling(error.to_string()))?;
-    let zoned_now = now.to_zoned(time_zone.clone());
+    let zoned_now = now.to_zoned_datetime(time_zone.clone());
     let local_date = zoned_now.date();
     let cutoff = local_date
         .at(IMPORT_HOUR, 0, 0, 0)
-        .to_zoned(time_zone)
+        .to_zoned_datetime(time_zone)
         .map_err(|error| ExchangeRateError::Scheduling(error.to_string()))?;
     let verifiable = if zoned_now >= cutoff {
         local_date
@@ -97,11 +85,11 @@ fn latest_verifiable_date_at(now: Timestamp) -> Result<Date, ExchangeRateError> 
 fn duration_until_next_import(now: Timestamp) -> Result<Duration, ExchangeRateError> {
     let time_zone = TimeZone::get(BRATISLAVA_TIME_ZONE)
         .map_err(|error| ExchangeRateError::Scheduling(error.to_string()))?;
-    let zoned_now = now.to_zoned(time_zone.clone());
+    let zoned_now = now.to_zoned_datetime(time_zone.clone());
     let local_date = zoned_now.date();
     let today_cutoff = local_date
         .at(IMPORT_HOUR, 0, 0, 0)
-        .to_zoned(time_zone.clone())
+        .to_zoned_datetime(time_zone.clone())
         .map_err(|error| ExchangeRateError::Scheduling(error.to_string()))?;
     let next = if zoned_now < today_cutoff {
         today_cutoff
@@ -110,7 +98,7 @@ fn duration_until_next_import(now: Timestamp) -> Result<Duration, ExchangeRateEr
             .tomorrow()
             .map_err(|error| ExchangeRateError::Scheduling(error.to_string()))?
             .at(IMPORT_HOUR, 0, 0, 0)
-            .to_zoned(time_zone)
+            .to_zoned_datetime(time_zone)
             .map_err(|error| ExchangeRateError::Scheduling(error.to_string()))?
     };
     Ok(next.timestamp().duration_since(now).unsigned_abs())
@@ -198,6 +186,11 @@ mod tests {
             assert!(!woken(Duration::from_millis(300)).await, "nothing is asked for before the commit");
             tx.commit().await.unwrap();
             assert!(woken(soon).await, "adding a currency");
+
+            crate::db::notices::break_listeners(&pool).await;
+            assert!(woken(soon).await, "a new connection looks for requests missed before it");
+            sqlx::query("SELECT pg_notify($1, '')").bind(RATES_REQUESTED).execute(&pool).await.unwrap();
+            assert!(woken(soon).await, "the new connection listens");
         };
         tokio::select! {
             _ = listen(&pool, &requested) => unreachable!(),
@@ -214,5 +207,20 @@ mod tests {
             date(2026, 7, 17)
         );
         assert_eq!(latest_verifiable_date_at(after).unwrap(), date(2026, 7, 18));
+    }
+
+    /// Clocks go forward in the night to 29 March 2026 and back in the night to
+    /// 25 October 2026. The import stays at 17:00 in Bratislava.
+    #[test]
+    fn the_next_import_keeps_its_hour_over_a_clock_change() {
+        for (now, next) in [
+            ("2026-03-28T15:59:59Z", "2026-03-28T16:00:00Z"),
+            ("2026-03-28T16:00:00Z", "2026-03-29T15:00:00Z"),
+            ("2026-10-24T15:00:00Z", "2026-10-25T16:00:00Z"),
+        ] {
+            let now: Timestamp = now.parse().unwrap();
+            let wait = duration_until_next_import(now).unwrap();
+            assert_eq!((now + wait).to_string(), next);
+        }
     }
 }

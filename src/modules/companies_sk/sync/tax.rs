@@ -1,4 +1,4 @@
-use super::{Feed, SyncStep, progress, response_file};
+use super::{Feed, SyncStep, progress, push_reference, response_file};
 use anyhow::{Context, Result, anyhow, bail};
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
@@ -186,9 +186,8 @@ fn parse_xml(
     let mut date = None;
     let mut depth = 0usize;
     let mut root_seen = false;
-    let field = |fields: &mut Map<String, Value>, name: &[u8], value: String| -> Result<()> {
-        let name = std::str::from_utf8(name)?.to_owned();
-        if fields.insert(name.clone(), Value::String(value)).is_some() {
+    let field = |fields: &mut Map<String, Value>, name: &str, value: String| -> Result<()> {
+        if fields.insert(name.to_owned(), Value::String(value)).is_some() {
             bail!("Tax item repeats field {name}");
         }
         Ok(())
@@ -209,7 +208,7 @@ fn parse_xml(
                         bail!("Unexpected nested element in tax item")
                     }
                     Some(_) => {}
-                    None if e.local_name().as_ref() == b"ITEM" => item = Some((depth, Map::new())),
+                    None if e.local_name().as_ref() == "ITEM" => item = Some((depth, Map::new())),
                     None => {}
                 }
             }
@@ -218,12 +217,9 @@ fn parse_xml(
                     field(fields, e.local_name().as_ref(), String::new())?;
                 }
             }
-            Event::Text(e) => text.push_str(&e.xml11_content()?),
-            Event::GeneralRef(e) => {
-                let escaped = format!("&{};", e.decode()?);
-                text.push_str(&quick_xml::escape::unescape(&escaped)?);
-            }
-            Event::CData(e) => text.push_str(&e.decode()?),
+            Event::Text(e) => text.push_str(&e.xml11_content()),
+            Event::GeneralRef(e) => push_reference(&mut text, &e)?,
+            Event::CData(e) => text.push_str(&e),
             Event::End(e) => {
                 let name = e.local_name();
                 match item.take() {
@@ -252,7 +248,7 @@ fn parse_xml(
                         field(&mut fields, name.as_ref(), text.trim().to_owned())?;
                         item = Some((item_depth, fields));
                     }
-                    None if name.as_ref() == b"DatumAktualizacieZoznamu" => {
+                    None if name.as_ref() == "DatumAktualizacieZoznamu" => {
                         date = Some(Date::strptime("%d%m%Y", text.trim())?);
                     }
                     None => {}
@@ -296,6 +292,20 @@ mod tests {
         assert_eq!(result.rows["00123456"], "1020000135");
         assert_eq!(result.invalid, 2);
         assert_eq!(result.ambiguous, 1);
+    }
+    #[test]
+    fn tax_items_keep_references_cdata_and_empty_fields() {
+        let xml = |name: &[u8]| {
+            let before: &[u8] = b"<Root><DatumAktualizacieZoznamu>10112026</DatumAktualizacieZoznamu><ITEM><ICO>00123456</ICO><DIC>1020000135</DIC><NAZOV>";
+            [before, name, b"</NAZOV><OBEC/></ITEM></Root>"].concat()
+        };
+        let mut items = Vec::new();
+        parse_xml(&xml(b"&#381;ilina<![CDATA[<s.r.o.>]]>")[..], Feed::Tax, |item| Ok(items.push(item))).unwrap();
+        assert_eq!(
+            items,
+            [serde_json::json!({"ICO": "00123456", "DIC": "1020000135", "NAZOV": "Žilina<s.r.o.>", "OBEC": ""})]
+        );
+        assert!(parse_xml(&xml(b"\xffilina")[..], Feed::Tax, |_| Ok(())).is_err());
     }
     #[test]
     fn vat_requires_sk_and_ten_digits() {

@@ -6,7 +6,7 @@ use serde_json::Value;
 use super::{Ipostar, PACER, REQUEST_TIMEOUT, Request, object, sync};
 use crate::{
     Direction, Failure, Provider,
-    http::{bounded_bytes, client, contains_nul},
+    http::{bounded_bytes, contains_nul},
 };
 
 pub(super) mod account;
@@ -164,7 +164,8 @@ impl Ipostar<'_> {
             HeaderValue::from_str(self.api_key).map_err(|_| Failure::account_mismatch())?;
         secret.set_sensitive(true);
         let _slot = PACER.admit().await?;
-        let response = client()
+        let response = self
+            .client
             .get(url)
             .header("X-API-Key", secret)
             .timeout(REQUEST_TIMEOUT)
