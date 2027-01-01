@@ -1,5 +1,6 @@
 use crate::analytics::catalog::AnalyticsTableMetadata;
 use crate::analytics::error::AnalyticsError;
+use crate::analytics::postgres_provider::PostgresProvider;
 use crate::db::DatabaseConfig;
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::catalog::TableProvider;
@@ -13,7 +14,7 @@ use datafusion::prelude::{SessionConfig, SessionContext, col, lit, when};
 use datafusion::sql::parser::{DFParser, Statement};
 use datafusion::sql::sqlparser::ast::{Query, Select, Statement as SqlStatement, Visit, Visitor};
 use datafusion::sql::sqlparser::dialect::PostgreSqlDialect;
-use datafusion_table_providers::postgres::PostgresTableFactory;
+use datafusion_table_providers::postgres::DynPostgresConnectionPool;
 use datafusion_table_providers::sql::db_connection_pool::postgrespool::PostgresConnectionPool;
 use datafusion_table_providers::util::secrets::to_secret_map;
 use futures::StreamExt;
@@ -48,7 +49,7 @@ pub struct ViewDateFilter {
 /// profile metadata before delegating to the engine.
 #[derive(Clone)]
 pub struct AnalyticsEngine {
-    table_factory: Arc<PostgresTableFactory>,
+    connection_pool: Arc<DynPostgresConnectionPool>,
     runtime: Arc<RuntimeEnv>,
     concurrency: Arc<Semaphore>,
 }
@@ -176,7 +177,7 @@ impl AnalyticsEngine {
             .build_arc()?;
 
         Ok(Self {
-            table_factory: Arc::new(PostgresTableFactory::new(connection_pool)),
+            connection_pool,
             runtime,
             concurrency: Arc::new(Semaphore::new(QUERY_CONCURRENCY)),
         })
@@ -344,18 +345,17 @@ impl AnalyticsEngine {
                 .source
                 .as_ref()
                 .and_then(|source| source.storage.as_ref());
-            let provider = self
-                .table_factory
-                .table_provider(TableReference::partial(
-                    storage.map_or_else(
-                        || table.physical_schema.clone(),
-                        |storage| storage.schema.clone(),
-                    ),
-                    storage.map_or_else(
-                        || table.table_name.clone(),
-                        |storage| storage.relation.clone(),
-                    ),
-                ))
+            let relation = TableReference::partial(
+                storage.map_or_else(
+                    || table.physical_schema.clone(),
+                    |storage| storage.schema.clone(),
+                ),
+                storage.map_or_else(
+                    || table.table_name.clone(),
+                    |storage| storage.relation.clone(),
+                ),
+            );
+            let provider = PostgresProvider::open(&self.connection_pool, relation)
                 .await
                 .map_err(|error| {
                     AnalyticsError::FailedPrecondition(crate::i18n::text_args(
@@ -366,8 +366,7 @@ impl AnalyticsEngine {
                         ],
                     ))
                 })?;
-            let provider = Arc::new(super::postgres_provider::PostgresProvider(provider));
-            let view = alias_view(&context, provider, table)?;
+            let view = alias_view(&context, Arc::new(provider), table)?;
             let view = match date_filter.filter(|filter| filter.table == table.table_name) {
                 Some(filter) => date_filtered_view(&context, view, filter)?,
                 None => view,
