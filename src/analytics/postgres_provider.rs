@@ -1,104 +1,86 @@
+//! Reads the tables of the database for the analytics engine.
+//!
+//! The provider crate has its own scan, `SqlExec`, but it does not work with
+//! the rounding that decimals need, see [`Select::sql`]. It sorts by adding
+//! `ORDER BY "1"` to the text of its query, where PostgreSQL takes `"1"` for
+//! the rounded output column and no index helps. Here a query stays a value
+//! until all its parts are known, and only then becomes SQL.
+
 use std::fmt;
 use std::sync::Arc;
 
-use datafusion::arrow::datatypes::{DataType, Schema, SchemaRef};
+use datafusion::arrow::datatypes::{DataType, SchemaRef};
 use datafusion::catalog::{Session, TableProvider};
-use datafusion::common::{Result, TableReference};
+use datafusion::common::tree_node::TreeNodeRecursion;
+use datafusion::common::{Column, Result, TableReference};
+use datafusion::execution::TaskContext;
 use datafusion::logical_expr::logical_plan::builder::LogicalTableSource;
-use datafusion::logical_expr::{Expr, LogicalPlanBuilder, TableProviderFilterPushDown, TableType};
-use datafusion::physical_expr::PhysicalExpr;
-use datafusion::physical_plan::ExecutionPlan;
-use datafusion::physical_plan::projection::ProjectionExec;
-use datafusion::sql::sqlparser::ast;
+use datafusion::logical_expr::{
+    Expr, LogicalPlan, LogicalPlanBuilder, Sort, SortExpr, TableProviderFilterPushDown, TableType,
+    cast,
+};
+use datafusion::physical_expr::expressions::Column as OutputColumn;
+use datafusion::physical_expr::{EquivalenceProperties, PhysicalExpr, PhysicalSortExpr};
+use datafusion::physical_plan::execution_plan::{Boundedness, EmissionType};
+use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
+use datafusion::physical_plan::{
+    DisplayAs, DisplayFormatType, ExecutionPlan, Partitioning, PlanProperties,
+    SendableRecordBatchStream, SortOrderPushdownResult,
+};
 use datafusion::sql::unparser::Unparser;
 use datafusion::sql::unparser::dialect::PostgreSqlDialect;
-use datafusion_table_providers::sql::db_connection_pool::DbConnectionPool;
-use datafusion_table_providers::sql::sql_provider_datafusion::{self, SqlExec, SqlTable};
+use datafusion_table_providers::postgres::DynPostgresConnectionPool;
+use datafusion_table_providers::sql::sql_provider_datafusion::{
+    self, SqlTable, default_filter_pushdown, get_stream,
+};
+use futures::TryStreamExt;
 
-pub(super) struct PostgresProvider<T: 'static, P: 'static>(SqlTable<T, P>);
+const DIALECT: PostgreSqlDialect = PostgreSqlDialect {};
 
-impl<T, P> PostgresProvider<T, P> {
+pub(super) struct PostgresProvider {
+    pool: Arc<DynPostgresConnectionPool>,
+    table: TableReference,
+    schema: SchemaRef,
+}
+
+impl PostgresProvider {
     /// Reads the columns of `table` from the database.
     pub(super) async fn open(
-        pool: &Arc<dyn DbConnectionPool<T, P> + Send + Sync>,
+        pool: &Arc<DynPostgresConnectionPool>,
         table: TableReference,
     ) -> sql_provider_datafusion::Result<Self> {
-        let table = SqlTable::new("postgres", pool, table).await?;
-        Ok(Self(table.with_dialect(Arc::new(PostgreSqlDialect {}))))
-    }
-
-    fn scan_sql(
-        &self,
-        projection: &[usize],
-        filters: &[Expr],
-        limit: Option<usize>,
-    ) -> Result<String> {
-        let schema = self.0.schema();
-        let plan = LogicalPlanBuilder::scan_with_filters(
-            self.0.table_reference.clone(),
-            Arc::new(LogicalTableSource::new(Arc::clone(&schema))),
-            Some(projection.to_vec()),
-            filters.to_vec(),
-        )?
-        .limit(0, limit)?
-        .build()?;
-        let mut statement = Unparser::new(&PostgreSqlDialect {}).plan_to_sql(&plan)?;
-        round_decimals(&mut statement, &schema.project(projection)?);
-        Ok(statement.to_string())
+        let columns = SqlTable::new("postgres", pool, table.clone()).await?;
+        Ok(Self {
+            pool: Arc::clone(pool),
+            table,
+            schema: columns.schema(),
+        })
     }
 }
 
-/// Lets PostgreSQL round the decimals a scan reads. A `NUMERIC` column has no
-/// scale of its own, so the SQL provider reads it with a fixed one, and a
-/// single row with more places, such as `10 / 3`, would fail the whole query.
-fn round_decimals(statement: &mut ast::Statement, columns: &Schema) {
-    let ast::Statement::Query(query) = statement else {
-        return;
-    };
-    let ast::SetExpr::Select(select) = query.body.as_mut() else {
-        return;
-    };
-    for (item, column) in select.projection.iter_mut().zip(columns.fields()) {
-        let DataType::Decimal128(precision, scale) = column.data_type() else {
-            continue;
-        };
-        let ast::SelectItem::UnnamedExpr(value) = item else {
-            continue;
-        };
-        let places = ast::ExactNumberInfo::PrecisionAndScale((*precision).into(), (*scale).into());
-        *item = ast::SelectItem::ExprWithAlias {
-            expr: ast::Expr::Cast {
-                kind: ast::CastKind::Cast,
-                expr: Box::new(value.clone()),
-                data_type: ast::DataType::Numeric(places),
-                format: None,
-            },
-            alias: ast::Ident::with_quote('"', column.name()),
-        };
-    }
-}
-
-impl<T, P> fmt::Debug for PostgresProvider<T, P> {
+impl fmt::Debug for PostgresProvider {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("PostgresProvider").field(&self.0).finish()
+        f.debug_struct("PostgresProvider")
+            .field("table", &self.table)
+            .finish_non_exhaustive()
     }
 }
 
 #[tonic::async_trait]
-impl<T, P> TableProvider for PostgresProvider<T, P> {
+impl TableProvider for PostgresProvider {
     fn schema(&self) -> SchemaRef {
-        self.0.schema()
+        Arc::clone(&self.schema)
     }
 
     fn table_type(&self) -> TableType {
-        self.0.table_type()
+        TableType::Base
     }
 
     fn supports_filters_pushdown(
         &self,
         filters: &[&Expr],
     ) -> Result<Vec<TableProviderFilterPushDown>> {
-        self.0.supports_filters_pushdown(filters)
+        Ok(default_filter_pushdown(filters, &DIALECT))
     }
 
     async fn scan(
@@ -108,83 +90,295 @@ impl<T, P> TableProvider for PostgresProvider<T, P> {
         filters: &[Expr],
         limit: Option<usize>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
-        let schema = self.0.schema();
-        let projection = match projection {
-            Some(columns) => columns.to_vec(),
-            None => (0..schema.fields().len()).collect(),
+        let select = Select {
+            table: self.table.clone(),
+            schema: Arc::clone(&self.schema),
+            columns: match projection {
+                Some(columns) => columns.to_vec(),
+                None => (0..self.schema.fields().len()).collect(),
+            },
+            filters: filters.to_vec(),
+            order: Vec::new(),
+            limit,
         };
-        let plan = Arc::new(SqlExec::new(
-            Some(&projection),
-            &schema,
-            self.0.clone_pool(),
-            self.scan_sql(&projection, filters, limit)?,
-            self.0.dialect_arc(),
-        )?);
-        if projection.is_empty() {
-            // The SQL provider uses SELECT 1 for an empty projection. Remove
-            // its placeholder while preserving row counts, including empty batches.
-            let expressions = Vec::<(Arc<dyn PhysicalExpr>, String)>::new();
-            return Ok(Arc::new(ProjectionExec::try_new(expressions, plan)?));
+        let scan = PostgresScan::try_new(Arc::clone(&self.pool), select, Vec::new())?;
+        Ok(Arc::new(scan))
+    }
+}
+
+/// The query of one scan.
+#[derive(Clone, Debug)]
+struct Select {
+    table: TableReference,
+    /// All columns of the table.
+    schema: SchemaRef,
+    /// The columns to read, as positions in `schema`.
+    columns: Vec<usize>,
+    filters: Vec<Expr>,
+    order: Vec<SortExpr>,
+    limit: Option<usize>,
+}
+
+impl Select {
+    /// The column as the table stores it. In `ORDER BY` its name alone would
+    /// mean the output column.
+    fn stored(&self, name: &str) -> Expr {
+        Expr::Column(Column::new(Some(self.table.clone()), name))
+    }
+
+    /// Writes the query. PostgreSQL rounds the decimals: a `NUMERIC` column has
+    /// no scale of its own, so the provider crate reads it with a fixed one, and
+    /// a single value with more places, such as `10 / 3`, would fail the whole
+    /// query. Filters and sorts use the stored value.
+    fn sql(&self) -> Result<String> {
+        let columns = self.columns.iter().map(|index| {
+            let field = self.schema.field(*index);
+            let stored = self.stored(field.name());
+            match field.data_type() {
+                decimal @ DataType::Decimal128(_, _) => {
+                    cast(stored, decimal.clone()).alias(field.name())
+                }
+                _ => stored,
+            }
+        });
+        let mut plan = LogicalPlanBuilder::scan_with_filters(
+            self.table.clone(),
+            Arc::new(LogicalTableSource::new(Arc::clone(&self.schema))),
+            None,
+            self.filters.clone(),
+        )?
+        .project(columns)?
+        .build()?;
+        if !self.order.is_empty() {
+            // The builder would sort by the output columns or add the stored
+            // ones to the result, so the sort is put on top as it is.
+            plan = LogicalPlan::Sort(Sort {
+                expr: self.order.clone(),
+                input: Arc::new(plan),
+                fetch: None,
+            });
         }
-        Ok(plan)
+        let plan = LogicalPlanBuilder::from(plan).limit(0, self.limit)?.build()?;
+        Ok(Unparser::new(&DIALECT).plan_to_sql(&plan)?.to_string())
+    }
+
+    /// The same query sorted by `order`, or `None` when its rows have to be
+    /// sorted after they are read.
+    fn sorted(&self, order: &[PhysicalSortExpr]) -> Option<Self> {
+        // A limited query has already chosen its rows.
+        if order.is_empty() || self.limit.is_some() {
+            return None;
+        }
+        let keys = order.iter().enumerate().map(|(index, key)| {
+            let name = key.expr.downcast_ref::<OutputColumn>()?.name();
+            let field = self.schema.field_with_name(name).ok()?;
+            // Different stored values can round to the same number. The next
+            // key would then not be in order among the rows that look equal.
+            let rounded = matches!(field.data_type(), DataType::Decimal128(_, _));
+            if rounded && index + 1 < order.len() {
+                return None;
+            }
+            Some(SortExpr::new(
+                self.stored(name),
+                !key.options.descending,
+                key.options.nulls_first,
+            ))
+        });
+        Some(Self {
+            order: keys.collect::<Option<_>>()?,
+            ..self.clone()
+        })
+    }
+}
+
+/// Runs a [`Select`] and streams its rows.
+struct PostgresScan {
+    pool: Arc<DynPostgresConnectionPool>,
+    select: Select,
+    sql: String,
+    properties: Arc<PlanProperties>,
+}
+
+impl PostgresScan {
+    /// `order` is the order of the result of `select`, empty when it has none.
+    fn try_new(
+        pool: Arc<DynPostgresConnectionPool>,
+        select: Select,
+        order: Vec<PhysicalSortExpr>,
+    ) -> Result<Self> {
+        let schema = Arc::new(select.schema.project(&select.columns)?);
+        let properties = PlanProperties::new(
+            EquivalenceProperties::new_with_orderings(schema, [order]),
+            Partitioning::UnknownPartitioning(1),
+            EmissionType::Incremental,
+            Boundedness::Bounded,
+        );
+        Ok(Self {
+            pool,
+            sql: select.sql()?,
+            select,
+            properties: Arc::new(properties),
+        })
+    }
+}
+
+impl fmt::Debug for PostgresScan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "PostgresScan sql={}", self.sql)
+    }
+}
+
+impl DisplayAs for PostgresScan {
+    fn fmt_as(&self, _: DisplayFormatType, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "PostgresScan sql={}", self.sql)
+    }
+}
+
+impl ExecutionPlan for PostgresScan {
+    fn name(&self) -> &str {
+        "PostgresScan"
+    }
+
+    fn properties(&self) -> &Arc<PlanProperties> {
+        &self.properties
+    }
+
+    fn children(&self) -> Vec<&Arc<dyn ExecutionPlan>> {
+        Vec::new()
+    }
+
+    fn apply_expressions(
+        &self,
+        _: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> Result<TreeNodeRecursion>,
+    ) -> Result<TreeNodeRecursion> {
+        Ok(TreeNodeRecursion::Continue)
+    }
+
+    fn with_new_children(
+        self: Arc<Self>,
+        _: Vec<Arc<dyn ExecutionPlan>>,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
+        Ok(self)
+    }
+
+    /// The sort above stays and only passes the rows on, because it also holds
+    /// the limit of the query.
+    fn try_pushdown_sort(
+        &self,
+        order: &[PhysicalSortExpr],
+    ) -> Result<SortOrderPushdownResult<Arc<dyn ExecutionPlan>>> {
+        let Some(select) = self.select.sorted(order) else {
+            return Ok(SortOrderPushdownResult::Unsupported);
+        };
+        let sorted = Self::try_new(Arc::clone(&self.pool), select, order.to_vec())?;
+        Ok(SortOrderPushdownResult::Inexact {
+            inner: Arc::new(sorted),
+        })
+    }
+
+    fn execute(&self, _: usize, _: Arc<TaskContext>) -> Result<SendableRecordBatchStream> {
+        let schema = self.schema();
+        let rows = get_stream(
+            Arc::clone(&self.pool),
+            self.sql.clone(),
+            Arc::clone(&schema),
+        );
+        let rows = futures::stream::once(rows).try_flatten();
+        Ok(Box::pin(RecordBatchStreamAdapter::new(schema, rows)))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::PostgresProvider;
+    use super::Select;
+    use datafusion::arrow::compute::SortOptions;
     use datafusion::arrow::datatypes::{DataType, Field, Schema};
     use datafusion::common::TableReference;
+    use datafusion::physical_expr::PhysicalSortExpr;
+    use datafusion::physical_expr::expressions::{Column, NotExpr};
     use datafusion::prelude::{col, lit};
-    use datafusion::sql::unparser::dialect::PostgreSqlDialect;
-    use datafusion_table_providers::sql::db_connection_pool::dbconnection::DbConnection;
-    use datafusion_table_providers::sql::db_connection_pool::{DbConnectionPool, JoinPushDown};
-    use datafusion_table_providers::sql::sql_provider_datafusion::SqlTable;
     use std::sync::Arc;
 
-    struct NoConnections;
+    const ID: usize = 0;
+    const AMOUNT: usize = 1;
+    const NAME: usize = 2;
 
-    #[tonic::async_trait]
-    impl DbConnectionPool<(), ()> for NoConnections {
-        async fn connect(
-            &self,
-        ) -> Result<Box<dyn DbConnection<(), ()>>, Box<dyn std::error::Error + Send + Sync>> {
-            Err("Building a query must not connect".into())
-        }
-
-        fn join_push_down(&self) -> JoinPushDown {
-            JoinPushDown::Disallow
+    fn invoices(columns: &[usize]) -> Select {
+        Select {
+            table: TableReference::partial("billing", "invoices"),
+            schema: Arc::new(Schema::new(vec![
+                Field::new("id", DataType::Int64, false),
+                Field::new("1", DataType::Decimal128(38, 20), true),
+                Field::new("2", DataType::Utf8, true),
+            ])),
+            columns: columns.to_vec(),
+            filters: Vec::new(),
+            order: Vec::new(),
+            limit: None,
         }
     }
 
-    fn invoices() -> PostgresProvider<(), ()> {
-        let schema = Arc::new(Schema::new(vec![
-            Field::new("id", DataType::Int64, false),
-            Field::new("1", DataType::Decimal128(38, 20), true),
-            Field::new("2", DataType::Utf8, true),
-        ]));
-        let pool: Arc<dyn DbConnectionPool<(), ()> + Send + Sync> = Arc::new(NoConnections);
-        let table = TableReference::partial("billing", "invoices");
-        PostgresProvider(
-            SqlTable::new_with_schema("postgres", &pool, schema, table)
-                .with_dialect(Arc::new(PostgreSqlDialect {})),
-        )
+    fn descending(name: &str, index: usize) -> PhysicalSortExpr {
+        let options = SortOptions {
+            descending: true,
+            nulls_first: false,
+        };
+        PhysicalSortExpr::new(Arc::new(Column::new(name, index)), options)
     }
 
     #[test]
     fn only_decimals_are_rounded_and_keep_their_name() {
-        let sql = invoices().scan_sql(&[1, 2, 0], &[], None).unwrap();
-        assert!(sql.contains(r#""1" AS NUMERIC(38,20)) AS "1","#), "{sql}");
-        assert_eq!(sql.matches("CAST(").count(), 1, "{sql}");
+        assert_eq!(
+            invoices(&[AMOUNT, NAME, ID]).sql().unwrap(),
+            r#"SELECT CAST("invoices"."1" AS DECIMAL(38,20)) AS "1", "invoices"."2", "invoices"."id" FROM "billing"."invoices""#
+        );
     }
 
     #[test]
-    fn filters_compare_the_stored_value_and_the_limit_stays_last() {
-        let filters = [col("1").gt(lit(3_i64))];
-        let sql = invoices().scan_sql(&[1], &filters, Some(5)).unwrap();
-        let (columns, condition) = sql.split_once(" WHERE ").unwrap();
-        assert!(columns.contains("CAST("), "{sql}");
-        assert!(!condition.contains("CAST("), "{sql}");
-        assert!(condition.ends_with(" LIMIT 5"), "{sql}");
+    fn a_scan_of_no_columns_still_returns_every_row() {
+        assert_eq!(
+            invoices(&[]).sql().unwrap(),
+            r#"SELECT FROM "billing"."invoices""#
+        );
+    }
+
+    #[test]
+    fn filters_compare_the_stored_value() {
+        let select = Select {
+            filters: vec![col("1").gt(lit(3_i64)), col("2").eq(lit("a LIMIT b"))],
+            limit: Some(5),
+            ..invoices(&[AMOUNT])
+        };
+        assert_eq!(
+            select.sql().unwrap(),
+            r#"SELECT CAST("invoices"."1" AS DECIMAL(38,20)) AS "1" FROM "billing"."invoices" WHERE (("invoices"."1" > 3) AND ("invoices"."2" = 'a LIMIT b')) LIMIT 5"#
+        );
+    }
+
+    #[test]
+    fn sorting_uses_the_stored_value_and_not_the_rounded_column() {
+        let order = [descending("2", 0), descending("1", 1)];
+        let select = invoices(&[NAME, AMOUNT]).sorted(&order).unwrap();
+        assert_eq!(
+            select.sql().unwrap(),
+            r#"SELECT "invoices"."2", CAST("invoices"."1" AS DECIMAL(38,20)) AS "1" FROM "billing"."invoices" ORDER BY "invoices"."2" DESC NULLS LAST, "invoices"."1" DESC NULLS LAST"#
+        );
+    }
+
+    #[test]
+    fn rows_that_postgres_cannot_put_in_order_are_sorted_after_reading() {
+        let select = invoices(&[ID, AMOUNT, NAME]);
+        let limited = Select {
+            limit: Some(5),
+            ..select.clone()
+        };
+        assert!(limited.sorted(&[descending("id", ID)]).is_none());
+        // Two amounts can be equal only after rounding.
+        let amount_first = [descending("1", AMOUNT), descending("id", ID)];
+        assert!(select.sorted(&amount_first).is_none());
+        let computed = PhysicalSortExpr::new_default(Arc::new(NotExpr::new(Arc::new(
+            Column::new("id", ID),
+        ))));
+        assert!(select.sorted(&[computed]).is_none());
     }
 }

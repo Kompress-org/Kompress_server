@@ -485,6 +485,33 @@ async fn analytics_grpc_rounds_decimals_with_more_than_twenty_places() {
         );
     }
 
+    let batches = harness
+        .query(
+            format!(
+                "SELECT invoice_total FROM \"{}\" ORDER BY invoice_total DESC",
+                harness.table_name
+            ),
+            10,
+        )
+        .await
+        .expect("A long decimal must not fail the sort");
+    let totals = batches
+        .iter()
+        .flat_map(|batch| &batch.rows)
+        .map(|row| decimal_value(&row.values[0]))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        totals,
+        ["20.75", "10.25", "3.33333333333333333333"].map(|total| Decimal::from_str(total).unwrap())
+    );
+
+    let batches = harness
+        .query(format!("SELECT COUNT(*) FROM \"{}\"", harness.table_name), 10)
+        .await
+        .expect("Counting reads no column");
+    let rows = batches.iter().flat_map(|batch| &batch.rows).collect::<Vec<_>>();
+    assert_eq!(int64_value(&rows[0].values[0]), 3);
+
     harness.stop().await;
 }
 
