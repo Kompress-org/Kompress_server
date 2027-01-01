@@ -188,6 +188,9 @@ pub(super) async fn remove(
         return Err(crate::i18n::status(Code::InvalidArgument, "server-70b831bc5a71"));
     }
     if let Some(review) = &mut reviewed {
+        if review.deletion_tables.iter().any(|t| t.review_token.is_empty()) {
+            return Err(crate::i18n::status(Code::InvalidArgument, "server-table-deletion-review-required"));
+        }
         review.preview_snapshot_ids.sort_unstable();
         review.deletion_tables.sort_by_key(|t| t.table_definition_id);
         review.retained_tables.sort_by(|a, b| (a.attachment_id, &a.collection_path).cmp(&(b.attachment_id, &b.collection_path)));

@@ -1060,9 +1060,10 @@ pub async fn import_contract(
     }
 }
 
-/// The deletion of a table exactly as its plan shows it now.
+/// The deletion of a table exactly as its plan shows it now to somebody who may
+/// delete profiles, or may not.
 pub async fn reviewed_deletion(
-    pool: &DatabaseContext, profile: &str, table: &str,
+    pool: &DatabaseContext, profile: &str, table: &str, allow_profile_deletion: bool,
 ) -> ::common::proto::kompress::table_definition::DeleteTableRequest {
     use ::common::domain::{Reviewed, TableId};
     let plan = server::table_definition::get_table_deletion_plan(
@@ -1070,6 +1071,7 @@ pub async fn reviewed_deletion(
         ::common::proto::kompress::table_definition::GetTableDeletionPlanRequest {
             profile_name: profile.to_string(), table_name: table.to_string(),
         },
+        allow_profile_deletion,
     ).await.expect("deletion plan should load");
     Reviewed::<TableId>::try_from(&plan).unwrap().delete_request(profile.to_string(), table.to_string())
 }

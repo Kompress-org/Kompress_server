@@ -226,7 +226,7 @@ async fn what_a_currency_depends_on_cannot_be_removed() {
 
     let refused = delete_table(
         &pool,
-        crate::common::reviewed_deletion(&pool, &profile_name, "customers").await,
+        crate::common::reviewed_deletion(&pool, &profile_name, "customers", false).await,
         false,
     )
     .await

@@ -468,7 +468,7 @@ async fn a_table_with_the_buyer_before_the_address_and_its_profile_can_be_delete
     }
     server::table_definition::delete_table(
         &f.pool,
-        crate::common::reviewed_deletion(&f.pool, &f.profile, "invoices").await,
+        crate::common::reviewed_deletion(&f.pool, &f.profile, "invoices", false).await,
         false,
     )
     .await

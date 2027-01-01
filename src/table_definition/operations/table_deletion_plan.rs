@@ -11,6 +11,7 @@ use tonic::Status;
 pub async fn get_table_deletion_plan(
     db: &DatabaseContext,
     request: GetTableDeletionPlanRequest,
+    allow_profile_deletion: bool,
 ) -> Result<TableDeletionPlan, Status> {
     use super::post_table_definition::{
         TableIdentifierKind, is_reserved_schema, validate_profile_scope, validate_table_identifier,
@@ -27,7 +28,7 @@ pub async fn get_table_deletion_plan(
     let resolved =
         crate::catalog::shared::table_resolution::resolve_visible_table(&mut *tx, &profile, &table)
             .await?;
-    let plan = build(&mut tx, &resolved).await?;
+    let plan = build(&mut tx, &resolved, allow_profile_deletion).await?;
     tx.rollback().await.map_err(crate::error::internal)?;
     Ok(plan)
 }
@@ -35,7 +36,12 @@ pub async fn get_table_deletion_plan(
 /// Keeps the table and everything that goes with it as it is until the
 /// transaction ends. Editors lock the definition before they touch its scripts
 /// or rules, and the same order here waits for them instead of deadlocking.
-pub(crate) async fn lock(tx: &mut Transaction<'_, Postgres>, id: i64) -> Result<(), Status> {
+/// When the profile can go as well, no table joins it in the meantime.
+pub(crate) async fn lock(
+    tx: &mut Transaction<'_, Postgres>,
+    id: i64,
+    allow_profile_deletion: bool,
+) -> Result<(), Status> {
     sqlx::query("SELECT id FROM table_definitions WHERE id = $1 AND deleted = FALSE FOR UPDATE")
         .bind(id)
         .fetch_optional(&mut **tx)
@@ -49,15 +55,26 @@ pub(crate) async fn lock(tx: &mut Transaction<'_, Postgres>, id: i64) -> Result<
     ] {
         sqlx::query(owned).bind(id).execute(&mut **tx).await.map_err(crate::error::internal)?;
     }
+    if allow_profile_deletion {
+        // A table that is being created holds its profile.
+        sqlx::query(
+            "SELECT s.id FROM schemas s JOIN table_definitions d ON d.schema_id = s.id
+             WHERE d.id = $1 AND NOT EXISTS (SELECT 1 FROM table_definitions other WHERE other.schema_id = s.id AND other.id <> d.id)
+             FOR UPDATE OF s",
+        ).bind(id).execute(&mut **tx).await.map_err(crate::error::internal)?;
+    }
     Ok(())
 }
 
 /// What belongs to the table alone and is deleted with it.
 struct Owned {
     parts: Vec<OwnedPart>,
-    /// The version policy of each profile that uses the table. The plan has no
-    /// line for it, but it holds a script, so a change to it is reviewed too.
+    /// The version policy of each profile that uses the table. The plan only
+    /// counts them, but they hold a script, so a change to one is reviewed too.
     version_policies: Vec<String>,
+    /// The table is the last of its profile and the person may delete profiles,
+    /// so the profile goes with it.
+    deletes_profile: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -72,7 +89,11 @@ struct OwnedPart {
 }
 
 impl Owned {
-    async fn load(tx: &mut Transaction<'_, Postgres>, id: i64) -> Result<Self, Status> {
+    async fn load(
+        tx: &mut Transaction<'_, Postgres>,
+        id: i64,
+        allow_profile_deletion: bool,
+    ) -> Result<Self, Status> {
         let parts = sqlx::query_as::<_, OwnedPart>(
             r#"SELECT kind, id, column_id, "column", description, content FROM (
                  SELECT 1 AS kind, s.id, c.id AS column_id, c.ordinal, COALESCE(c.display_name, s.target_column) AS "column",
@@ -101,13 +122,23 @@ impl Owned {
         .fetch_all(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
-        Ok(Self { parts, version_policies })
+        let deletes_profile = allow_profile_deletion && sqlx::query_scalar::<_, bool>(
+            "SELECT NOT EXISTS (SELECT 1 FROM table_definitions other WHERE other.schema_id = d.schema_id AND other.id <> d.id)
+             FROM table_definitions d WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+        Ok(Self { parts, version_policies, deletes_profile })
     }
 
     /// Names one table in the state it was reviewed in. The table revision
     /// stands for its definition with links, postings, interactions and carry
     /// rules, the import revision for its columns and rules. Scripts and rules
     /// are counted in full as well, because they change without the first one.
+    /// The profile counts only when it really goes: for somebody who may not
+    /// delete profiles the other tables of the profile make no difference.
     /// Layouts people keep for themselves are left out, and so are blockers:
     /// the deletion checks those again on its own.
     async fn review_token(
@@ -116,18 +147,15 @@ impl Owned {
         table: &ResolvedTable,
     ) -> Result<ReviewToken, Status> {
         let id = table.table_definition_id;
-        let (table_revision, import_revision, last_in_profile): (i64, i64, bool) = sqlx::query_as(
-            "SELECT row_revision, import_revision,
-                    NOT EXISTS (SELECT 1 FROM table_definitions other WHERE other.schema_id = d.schema_id AND other.id <> d.id)
-             FROM table_definitions d WHERE id = $1 AND deleted = FALSE",
+        let (table_revision, import_revision): (i64, i64) = sqlx::query_as(
+            "SELECT row_revision, import_revision FROM table_definitions WHERE id = $1 AND deleted = FALSE",
         )
         .bind(id)
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
         let mut review = ReviewDigest::new("delete-table");
-        // Deleting the last table can take the whole profile with it.
-        review.number(id).number(table_revision).number(import_revision).number(last_in_profile.into());
+        review.number(id).number(table_revision).number(import_revision).number(self.deletes_profile.into());
         review.number(self.parts.len() as i64);
         for part in &self.parts {
             review.number(part.kind.into()).number(part.id).number(part.column_id.unwrap_or_default());
@@ -141,15 +169,27 @@ impl Owned {
     }
 }
 
+/// The review token of the plan of one table, without its blockers.
+pub(crate) async fn review_token(
+    tx: &mut Transaction<'_, Postgres>,
+    table: &ResolvedTable,
+    allow_profile_deletion: bool,
+) -> Result<ReviewToken, Status> {
+    Owned::load(tx, table.table_definition_id, allow_profile_deletion).await?.review_token(tx, table).await
+}
+
 pub(crate) async fn build(
     tx: &mut Transaction<'_, Postgres>,
     table: &ResolvedTable,
+    allow_profile_deletion: bool,
 ) -> Result<TableDeletionPlan, Status> {
     let id = table.table_definition_id;
-    let owned = Owned::load(tx, id).await?;
+    let owned = Owned::load(tx, id, allow_profile_deletion).await?;
     let mut plan = TableDeletionPlan {
         table_id: id,
         review_token: owned.review_token(tx, table).await?.into(),
+        deletes_profile: owned.deletes_profile,
+        version_policy_count: u32::try_from(owned.version_policies.len()).map_err(crate::error::internal)?,
         ..Default::default()
     };
     for part in owned.parts {

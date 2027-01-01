@@ -487,7 +487,11 @@ impl TableDefinition for TableDefinitionService {
         request: Request<common::proto::kompress::table_definition::GetTableDeletionPlanRequest>,
     ) -> Result<Response<common::proto::kompress::table_definition::TableDeletionPlan>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
-        let response = super::operations::get_table_deletion_plan(&self.db_pool, request.into_inner()).await?;
+        let allow_profile_deletion =
+            rbac::role_of(&self.db_pool, &request).await? == rbac::SUPERADMIN;
+        let response = super::operations::get_table_deletion_plan(
+            &self.db_pool, request.into_inner(), allow_profile_deletion,
+        ).await?;
         Ok(Response::new(response))
     }
 

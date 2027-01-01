@@ -371,7 +371,7 @@ pub(super) async fn remove(
             for (table_definition_id, table_name, table_revision, _) in rows {
                 review.deletion_tables.push(DeletionTable {
                     table_definition_id, schema_id: schema, profile_name: profile.clone(), table_name, table_revision,
-                    applied_template_revision_id: revision,
+                    applied_template_revision_id: revision, review_token: String::new(),
                 });
             }
         }
@@ -388,6 +388,9 @@ pub(super) async fn remove(
     }
     review.retained_tables.sort_by(|a, b| (a.attachment_id, &a.collection_path).cmp(&(b.attachment_id, &b.collection_path)));
     review.deletion_tables.sort_by_key(|t| t.table_definition_id);
+    if !review.deletion_tables.is_empty() {
+        lock_generated(tx, &mut review.deletion_tables).await?;
+    }
     release_columns(tx, template, None).await?;
     sqlx::query(
         "DELETE FROM doc_bindings b USING doc_versions v, active_templates a
@@ -498,21 +501,43 @@ async fn occupied(tx: &mut Transaction<'_, Postgres>, relation: &str) -> Result<
         .fetch_one(&mut **tx).await.map_err(crate::error::database)
 }
 
-async fn remove_generated(tx: &mut Transaction<'_, Postgres>, tables: &[DeletionTable]) -> Result<(), Status> {
-    use common::proto::kompress::table_definition::TableDeletionBlockerKind as Blocker;
-    use crate::table_definition::operations::{delete_table, table_deletion_plan};
-    use super::templates::deletion_error;
+fn physical_tables(tables: &[DeletionTable]) -> Vec<String> {
+    tables.iter().map(|t| qualified_table_name(&t.profile_name, &t.table_name)).collect()
+}
+
+/// Keeps the generated tables as they are until the transaction ends, and names
+/// each in that state, its scripts and rules included. This runs before the
+/// first mapping or table goes, so that no removal changes the name of the next
+/// table. The profile stays, also when these were its last tables.
+async fn lock_generated(tx: &mut Transaction<'_, Postgres>, tables: &mut [DeletionTable]) -> Result<(), Status> {
+    use crate::table_definition::operations::table_deletion_plan;
 
     let ids = tables.iter().map(|t| t.table_definition_id).collect::<Vec<_>>();
     sqlx::query("SELECT id FROM table_definition_columns WHERE table_definition_id = ANY($1) ORDER BY id FOR UPDATE")
         .bind(&ids).execute(&mut **tx).await.map_err(crate::error::database)?;
     sqlx::query("LOCK TABLE role_permissions, table_data_import_staged_rows, table_scripts, doc_bindings IN SHARE ROW EXCLUSIVE MODE")
         .execute(&mut **tx).await.map_err(crate::error::database)?;
-    let physical = tables.iter().map(|t| qualified_table_name(&t.profile_name, &t.table_name)).collect::<Vec<_>>();
-    for relation in &physical {
+    for relation in physical_tables(tables) {
         sqlx::query(sqlx::AssertSqlSafe(format!("LOCK TABLE ONLY {relation} IN ACCESS EXCLUSIVE MODE")))
             .execute(&mut **tx).await.map_err(crate::error::database)?;
     }
+    for table in tables.iter() {
+        table_deletion_plan::lock(tx, table.table_definition_id, false).await?;
+    }
+    for table in tables {
+        table.review_token = table_deletion_plan::review_token(tx, &resolved(table), false).await?.into();
+    }
+    Ok(())
+}
+
+/// Drops the tables that [`lock_generated`] holds.
+async fn remove_generated(tx: &mut Transaction<'_, Postgres>, tables: &[DeletionTable]) -> Result<(), Status> {
+    use common::proto::kompress::table_definition::TableDeletionBlockerKind as Blocker;
+    use crate::table_definition::operations::{delete_table, table_deletion_plan};
+    use super::templates::deletion_error;
+
+    let ids = tables.iter().map(|t| t.table_definition_id).collect::<Vec<_>>();
+    let physical = physical_tables(tables);
     for (table, relation) in tables.iter().zip(&physical) {
         let target = format!("{}.{}", table.profile_name, table.table_name);
         let (dependent, grant, history) = sqlx::query_as::<_, (bool, bool, bool)>(
@@ -534,7 +559,7 @@ async fn remove_generated(tx: &mut Transaction<'_, Postgres>, tables: &[Deletion
         if history || occupied(tx, relation).await? {
             return Err(blocked("server-document-delete-data", target));
         }
-        let plan = table_deletion_plan::build(tx, &resolved(table)).await?;
+        let plan = table_deletion_plan::build(tx, &resolved(table), false).await?;
         for blocker in plan.blockers {
             if matches!(blocker.kind(), Blocker::IncomingLink | Blocker::CarriedTable)
                 && tables.iter().any(|member| member.schema_id == table.schema_id

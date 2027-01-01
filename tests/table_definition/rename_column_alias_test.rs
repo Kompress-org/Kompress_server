@@ -451,7 +451,7 @@ async fn set_single_column_alias_records_history_and_keeps_it_after_table_delete
 
     delete_table(
         &pool,
-        crate::common::reviewed_deletion(&pool, &profile_name, "orders").await,
+        crate::common::reviewed_deletion(&pool, &profile_name, "orders", true).await,
         true,
     )
     .await

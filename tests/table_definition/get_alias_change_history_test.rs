@@ -194,7 +194,7 @@ async fn get_alias_change_history_returns_rows_after_table_and_profile_are_delet
 
     delete_table(
         &pool,
-        crate::common::reviewed_deletion(&pool, &profile_name, "orders").await,
+        crate::common::reviewed_deletion(&pool, &profile_name, "orders", true).await,
         true,
     )
     .await
@@ -232,7 +232,7 @@ async fn deleting_the_final_table_without_superadmin_authority_keeps_the_profile
 
     delete_table(
         &pool,
-        crate::common::reviewed_deletion(&pool, &profile_name, "orders").await,
+        crate::common::reviewed_deletion(&pool, &profile_name, "orders", false).await,
         false,
     )
     .await

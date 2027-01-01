@@ -83,7 +83,7 @@ pub async fn delete_table(
         }
     };
 
-    super::table_deletion_plan::lock(&mut transaction, table_def_id).await?;
+    super::table_deletion_plan::lock(&mut transaction, table_def_id, allow_profile_deletion).await?;
 
     let lock_table_sql = format!(
         r#"LOCK TABLE "{}"."{}" IN ACCESS EXCLUSIVE MODE"#,
@@ -94,7 +94,8 @@ pub async fn delete_table(
         .await
         .map_err(|error| crate::error::internal(format!("Failed to lock table: {error}")))?;
 
-    let plan = super::table_deletion_plan::build(&mut transaction, &resolved).await?;
+    let plan =
+        super::table_deletion_plan::build(&mut transaction, &resolved, allow_profile_deletion).await?;
     let current = plan.review_token.parse::<ReviewToken>().map_err(crate::error::internal)?;
     if !reviewed.is_current(&current) {
         return Err(stale());
@@ -125,15 +126,9 @@ pub async fn delete_table(
         .await
         .map_err(|e| crate::error::internal(format!("Definition deletion failed: {}", e)))?;
 
-    // Check and clean up schema if empty
-    let remaining =
-        sqlx::query_scalar!(r#"SELECT COUNT(*) AS "count!" FROM table_definitions WHERE schema_id = $1"#, schema_id)
-            .fetch_one(&mut *transaction)
-            .await
-            .map_err(|e| crate::error::internal(format!("Count query failed: {}", e)))?;
-
-    if remaining == 0 && allow_profile_deletion {
-        // Drop the PostgreSQL schema if empty
+    // The profile goes only when the reviewed plan said so. Its row is locked
+    // since then, so the schema is still empty.
+    if plan.deletes_profile {
         let drop_schema_sql = format!(r#"DROP SCHEMA IF EXISTS "{}" CASCADE"#, schema_name);
         sqlx::query(sqlx::AssertSqlSafe(drop_schema_sql))
             .execute(&mut *transaction)

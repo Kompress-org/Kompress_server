@@ -1772,7 +1772,7 @@ async fn linked_values_create_no_database_views_or_functions(#[future] pool: Dat
         assert_no_link_objects(&pool, &profile).await;
     }
     for table in ["renamed_owners", "renamed_targets"] {
-        let reviewed = crate::common::reviewed_deletion(&pool, &profile, table).await;
+        let reviewed = crate::common::reviewed_deletion(&pool, &profile, table, false).await;
         server::table_definition::delete_table(&pool, reviewed, false).await.unwrap();
         assert_no_link_objects(&pool, &profile).await;
     }

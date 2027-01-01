@@ -2171,6 +2171,80 @@ async fn deleting_generated_tables_requires_the_complete_review_across_profiles(
 
 #[tokio::test]
 #[serial_test::serial]
+async fn generated_tables_are_reviewed_with_their_scripts_rules_and_version_policies() {
+    let f = Fixture::new().await;
+    let first = f.generate_family().await;
+    let id = first.expected_template_revision_id;
+    // Each name is the one of the whole family before anything is removed.
+    for table in &first.expected_deletion_tables {
+        let plan = server::table_definition::get_table_deletion_plan(&f.db, td::GetTableDeletionPlanRequest {
+            profile_name: table.profile_name.clone(), table_name: table.table_name.clone(),
+        }, false).await.unwrap();
+        assert_eq!(table.review_token, plan.review_token, "{}", table.table_name);
+    }
+    let changed = first.expected_deletion_tables.iter().find(|t| t.table_name == "Tovar").unwrap().table_definition_id;
+    for (change, sql) in [
+        ("rule", "INSERT INTO table_validation_rules (table_def_id, data_key, config)
+             SELECT table_definition_id, physical_name, '{\"required\": false}'::jsonb FROM table_definition_columns
+             WHERE table_definition_id = $1 AND display_name = 'Item'
+             ON CONFLICT (table_def_id, data_key) DO UPDATE SET config = EXCLUDED.config"),
+        ("script added", "INSERT INTO table_scripts (table_definitions_id, target_table, target_column, target_column_type, script, description, schema_id)
+             SELECT d.id, d.table_name, c.physical_name, c.field_type, '1', 'Item name', d.schema_id
+             FROM table_definitions d JOIN table_definition_columns c ON c.table_definition_id = d.id
+             WHERE d.id = $1 AND c.display_name = 'Item'"),
+        ("script body", "UPDATE table_scripts SET script = '2' WHERE table_definitions_id = $1"),
+        ("version policy", "INSERT INTO record_version_hooks (table_id, schema_id, revision, manual, buttons, script, bindings)
+             SELECT id, schema_id, 1, TRUE, '{}', '1', '{}'::jsonb FROM table_definitions WHERE id = $1"),
+    ] {
+        let before = f.review(id).await.unwrap();
+        let updated = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(changed).execute(&f.db).await.unwrap();
+        assert!(updated.rows_affected() > 0, "{change}");
+        assert_eq!(f.confirm(&before).await.unwrap_err().code(), Code::Aborted, "{change}");
+        let after = f.review(id).await.unwrap();
+        for (old, new) in before.expected_deletion_tables.iter().zip(&after.expected_deletion_tables) {
+            assert_eq!(old.table_definition_id, new.table_definition_id);
+            assert_eq!(old.table_revision, new.table_revision, "{change}: the table revision alone cannot tell");
+            assert_eq!(old.review_token != new.review_token, new.table_definition_id == changed, "{change}");
+        }
+        assert!(f.has_table("Zakazka").await && f.has_table("Tovar").await, "{change}");
+    }
+    let current = f.review(id).await.unwrap();
+    let mut unnamed = current.clone();
+    unnamed.expected_deletion_tables[0].review_token.clear();
+    assert_eq!(f.confirm(&unnamed).await.unwrap_err().code(), Code::InvalidArgument);
+    f.confirm(&current).await.unwrap();
+    assert!(!f.has_table("Zakazka").await && !f.has_table("Tovar").await);
+    // The family was everything the profile had, and the profile stays.
+    let profile: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM schemas WHERE name = $1)")
+        .bind(&f.profile).fetch_one(&f.db).await.unwrap();
+    assert!(profile);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_changed_script_of_an_attached_table_leaves_its_review_current() {
+    let f = Fixture::new().await;
+    f.table("Zakazka", &[("Number", Text)]).await;
+    let attachment = f.template("invoice", "{{ Zakazka.Number }}", vec![]).await;
+    let id = attachment.template_revision_id;
+    apply_invoice_template_table(&f.db, attachment).await.unwrap();
+    let review = f.review(id).await.unwrap();
+    sqlx::query(
+        "INSERT INTO table_scripts (table_definitions_id, target_table, target_column, target_column_type, script, description, schema_id)
+         SELECT d.id, d.table_name, c.physical_name, c.field_type, '1', '', d.schema_id
+         FROM table_definitions d JOIN table_definition_columns c ON c.table_definition_id = d.id
+         WHERE d.id = $1 AND c.display_name = 'Number'",
+    ).bind(review.expected_retained_tables[0].table_definition_id).execute(&f.db).await.unwrap();
+    assert_eq!(f.review(id).await.unwrap(), review);
+    f.confirm(&review).await.unwrap();
+    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM table_scripts WHERE table_definitions_id = $1")
+        .bind(review.expected_retained_tables[0].table_definition_id).fetch_one(&f.db).await.unwrap();
+    assert!(f.has_table("Zakazka").await);
+    assert_eq!(kept, 1);
+}
+
+#[tokio::test]
+#[serial_test::serial]
 async fn generated_tables_with_live_or_soft_deleted_data_block_review_and_confirmation() {
     let f = Fixture::new().await;
     let review = f.generate_family().await;

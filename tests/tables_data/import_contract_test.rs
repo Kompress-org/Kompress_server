@@ -54,7 +54,7 @@ async fn create(pool: &DatabaseContext, profile: &str, table: &str) -> ImportCon
 
 /// Deletes the table and makes the same one again under its name.
 async fn replace(import: &Import) -> ImportContractRef {
-    let deletion = reviewed_deletion(&import.pool, &import.profile, TABLE).await;
+    let deletion = reviewed_deletion(&import.pool, &import.profile, TABLE, false).await;
     delete_table(&import.pool, deletion, false).await.unwrap();
     create(&import.pool, &import.profile, TABLE).await
 }
