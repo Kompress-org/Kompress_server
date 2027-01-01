@@ -13,4 +13,4 @@ For example, `GrantPermission` with `role: "accountant"`, `object: "diagnostics:
 
 Only admin and superadmin can manage these restrictions, following the existing role ranking rules. Both retain diagnostic access. Restriction changes use the normal permission reload, audit, and session invalidation behavior.
 
-Diagnostic persistence remains asynchronous; if storage fails, the reference and cause are available only in server logs.
+Diagnostic persistence remains asynchronous; if storage fails, the reference and cause are available only in server logs. The log line has the SQLSTATE of PostgreSQL in the field `sqlstate`, and a failed row update also has the table name in its `row_update` span. The table name is not part of the stored details or the response.

@@ -75,7 +75,7 @@ fn failed(mut detail: String, error: &(dyn Error + 'static)) -> Status {
         }
     }
     if connections_busy {
-        return waited_too_long("server-error-connections-busy", detail);
+        return waited_too_long("server-error-connections-busy", detail, None);
     }
     let Some(database) = database else {
         return server_failure(code, detail);
@@ -84,16 +84,18 @@ fn failed(mut detail: String, error: &(dyn Error + 'static)) -> Status {
     if database.is_check_violation() && database.constraint() == Some("quantity_ledger_nonnegative") {
         return crate::i18n::status(Code::FailedPrecondition, "server-ledger-negative-balance");
     }
-    let state = database.code().unwrap_or_default();
+    let sqlstate = database.code();
+    let sqlstate = sqlstate.as_deref();
+    let state = sqlstate.unwrap_or_default();
     // The words of PostgreSQL can name internal objects, its SQLSTATE cannot.
     let shown = detail.replace(&database.to_string(), &format!("SQLSTATE {state}"));
     // SQLx has an `ErrorKind` for violated constraints only.
-    match &*state {
+    match state {
         // lock_not_available
-        "55P03" => waited_too_long("server-error-change-running", detail),
+        "55P03" => waited_too_long("server-error-change-running", detail, sqlstate),
         // serialization_failure, deadlock_detected
-        "40001" | "40P01" => recorded_status(Code::Aborted, shown, detail),
-        _ => recorded_status(code, shown, detail),
+        "40001" | "40P01" => recorded_status(Code::Aborted, shown, detail, sqlstate),
+        _ => recorded_status(code, shown, detail, sqlstate),
     }
 }
 
@@ -114,13 +116,13 @@ fn is_server_failure(code: Code) -> bool {
 
 /// For a wait that ended here and not in the database.
 pub(crate) fn change_running(detail: &str) -> Status {
-    waited_too_long("server-error-change-running", detail.to_string())
+    waited_too_long("server-error-change-running", detail.to_string(), None)
 }
 
 /// The server works, only the wait for a connection or for somebody else's
 /// change was too long. The person can simply try again.
-fn waited_too_long(key: &'static str, detail: String) -> Status {
-    tracing::warn!(error = %detail, "request gave up waiting");
+fn waited_too_long(key: &'static str, detail: String, sqlstate: Option<&str>) -> Status {
+    tracing::warn!(sqlstate, error = %detail, "request gave up waiting");
     let mut status = crate::i18n::status(Code::DeadlineExceeded, key);
     status.set_source(std::sync::Arc::new(InternalErrorDetail(detail)));
     status
@@ -139,7 +141,7 @@ pub fn deadline_exceeded(detail: impl Display) -> Status {
 }
 
 fn server_failure(code: Code, detail: String) -> Status {
-    recorded_status(code, detail.clone(), detail)
+    recorded_status(code, detail.clone(), detail, None)
 }
 
 pub(crate) fn panic_detail(payload: &(dyn std::any::Any + Send)) -> &str {
@@ -153,9 +155,9 @@ pub(crate) fn panic_detail(payload: &(dyn std::any::Any + Send)) -> &str {
 }
 
 /// The client sees what is `shown`. The log and the diagnostics keep the detail.
-fn recorded_status(code: Code, shown: String, detail: String) -> Status {
+fn recorded_status(code: Code, shown: String, detail: String, sqlstate: Option<&str>) -> Status {
     let error_id = Uuid::new_v4();
-    tracing::error!(%error_id, error = %detail, "request failed internally");
+    tracing::error!(%error_id, sqlstate, error = %detail, "request failed internally");
     // Clients can read the diagnostics by their reference. The SQLSTATE says all
     // about a conflict, so the words of PostgreSQL stay in the log.
     let detail = if code == Code::Aborted { shown.clone() } else { detail };
@@ -215,6 +217,7 @@ pub(crate) fn reported(code: &'static str, message: &'static str) -> sqlx::Error
 #[cfg(test)]
 mod tests {
     use super::reported;
+    use crate::diagnostics::test_log::Log;
 
     #[test]
     fn the_sqlstate_decides_in_every_database_language_and_layer() {
@@ -285,6 +288,25 @@ mod tests {
             waited.message(),
             "Another change of the tables or of the same data is still running. Try again in a moment."
         );
+    }
+
+    #[test]
+    fn the_log_has_the_sqlstate_next_to_the_words_of_the_database() {
+        let log = Log::capture();
+        for code in ["42P01", "40001", "55P03"] {
+            super::internal_with("Failed to load the table", reported(code, "tabuľka \"firma\" chýba"));
+        }
+        super::internal("Column has no public alias mapping");
+
+        let failed = log.lines("request failed internally");
+        let waited = log.lines("request gave up waiting");
+        assert_eq!((failed.len(), waited.len()), (3, 1), "{failed:?} {waited:?}");
+        for (line, code) in [(&failed[0], "42P01"), (&failed[1], "40001"), (&waited[0], "55P03")] {
+            assert!(line.contains(&format!("sqlstate=\"{code}\"")), "{line}");
+            assert!(line.contains("Failed to load the table: error returned from database: tabuľka \"firma\" chýba"), "{line}");
+        }
+        // Without an answer of PostgreSQL there is nothing to name.
+        assert!(!failed[2].contains("sqlstate"), "{}", failed[2]);
     }
 
     #[test]

@@ -81,3 +81,52 @@ pub fn record_internal_error(reference_id: Uuid, detail: String) {
         tracing::error!(%error, "internal error diagnostic queue is full or closed");
     }
 }
+
+/// What a test writes to the log of the server.
+#[cfg(test)]
+pub(crate) mod test_log {
+    use std::sync::{Arc, Mutex};
+
+    /// Captures the log of this thread, where a test runs all its work.
+    pub(crate) struct Log {
+        text: Writer,
+        _capture: tracing::subscriber::DefaultGuard,
+        _second: tracing::Dispatch,
+    }
+
+    #[derive(Clone, Default)]
+    struct Writer(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Writer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Log {
+        pub(crate) fn capture() -> Self {
+            // With a single subscriber, tracing asks only the thread that writes a line
+            // first. That can be another test, and nothing would be captured here.
+            let second = tracing::Dispatch::new(tracing_subscriber::registry());
+            let text = Writer::default();
+            let writer = text.clone();
+            let subscriber = tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::DEBUG)
+                .with_ansi(false)
+                .with_writer(move || writer.clone())
+                .finish();
+            Self { text, _capture: tracing::subscriber::set_default(subscriber), _second: second }
+        }
+
+        /// The lines with this message, oldest first.
+        pub(crate) fn lines(&self, message: &str) -> Vec<String> {
+            let text = String::from_utf8(self.text.0.lock().unwrap().clone()).unwrap();
+            text.lines().filter(|line| line.contains(message)).map(str::to_owned).collect()
+        }
+    }
+}

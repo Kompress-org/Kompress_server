@@ -385,10 +385,16 @@ fn storage_error(
         }
     }
     if update {
-        internal_with("Failed to update the row", error)
+        update_failed(table, error)
     } else {
         internal_with(format!("Row insert failed for table '{table}'"), error)
     }
+}
+
+/// The answer does not say which table it was, only the log does.
+fn update_failed(table: &str, error: sqlx::Error) -> Status {
+    tracing::error_span!("row_update", table)
+        .in_scope(|| internal_with("Failed to update the row", error))
 }
 
 /// This revision identifies the source of ledger effects. Module
@@ -859,5 +865,26 @@ mod tests {
         let mut changed = vec!["new".to_owned()];
         include_mode_changes(&previous, &overrides, &mut changed);
         assert_eq!(changed, ["new", "old"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_update_names_its_table_in_the_log_and_nowhere_else() {
+        let log = crate::diagnostics::test_log::Log::capture();
+        for (code, message) in [
+            ("42P01", "request failed internally"),
+            ("55P03", "request gave up waiting"),
+            ("40001", "request failed internally"),
+        ] {
+            let status = crate::tables_data::write_transaction::retry(|| async {
+                Err::<(), _>(update_failed("addresses", crate::error::reported(code, "zmena zlyhala")))
+            })
+            .await
+            .unwrap_err();
+            let line = log.lines(message).pop().unwrap();
+            assert!(line.contains("row_update{table=\"addresses\"}"), "{line}");
+            assert!(line.contains(&format!("sqlstate=\"{code}\"")), "{line}");
+            // The debug text has the message and the stored detail.
+            assert!(!format!("{status:?}").contains("addresses"), "{status:?}");
+        }
     }
 }
