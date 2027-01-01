@@ -19,12 +19,8 @@ pub fn client(builder: reqwest::ClientBuilder) -> reqwest::Client {
 
 #[cfg(test)]
 pub(crate) fn test_client() -> &'static reqwest::Client {
-    static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
-        #[allow(deprecated)]
-        let provider = rustls::crypto::ring::default_provider();
-        provider.install_default().unwrap();
-        client(reqwest::Client::builder())
-    });
+    static CLIENT: std::sync::LazyLock<reqwest::Client> =
+        std::sync::LazyLock::new(|| client(reqwest::Client::builder()));
     &CLIENT
 }
 
