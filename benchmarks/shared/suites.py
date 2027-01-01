@@ -81,9 +81,9 @@ def cases(size, seed, table_ids, journal_id):
     add("customer-count", "tables_data.TablesData", "GetTableDataCount",
         {**profile, "tableName": "customers"}, response="count")
     for name, table, column, kind, value, value2 in (
-        ("sql-indexed", "customers", "name", "EQUALS", "Customer 1", None),
-        ("sql-range", "customers", "number", "RANGE", "1", "100"),
-        ("sql-scan", "lines", "description", "EQUALS", "absent-benchmark-value", None),
+        ("sql-indexed", "customers", "name", "FILTER_TYPE_EQUALS", "Customer 1", None),
+        ("sql-range", "customers", "number", "FILTER_TYPE_RANGE", "1", "100"),
+        ("sql-scan", "lines", "description", "FILTER_TYPE_EQUALS", "absent-benchmark-value", None),
     ):
         query = {**profile, "tableName": table, "limit": 20,
                  "columnFilters": [{"columnName": column, "filterType": kind, "value": value}]}
@@ -92,7 +92,7 @@ def cases(size, seed, table_ids, journal_id):
         sample = {**query, "columnFilters": [dict(query["columnFilters"][0])]}
         if name == "sql-indexed":
             query["columnFilters"][0]["value"] = "Customer " + id_template(size["customers"], seed)
-        add(name, "search2.Search2", "SearchTable", query, sample,
+        add(name, "structured_search.StructuredSearch", "SearchTable", query, sample,
             response="empty-search" if name == "sql-scan" else "search")
     customer = {"name": "Load {{.UUID}}", "number": 1, "active": True}
     line = {"quantity": 2, "unit_price": "19.99", "line_total": "39.98",

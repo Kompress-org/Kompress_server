@@ -145,9 +145,9 @@ class Fixture:
         after = 0
         seen = 0
         while True:
-            response = self.rpc("search2.Search2", "SearchTable", {
+            response = self.rpc("structured_search.StructuredSearch", "SearchTable", {
                 "profileName": "bench", "tableName": table, "limit": 500, "orderBy": "id",
-                "columnFilters": [{"columnName": "id", "filterType": "GREATER_THAN", "value": str(after)}]})
+                "columnFilters": [{"columnName": "id", "filterType": "FILTER_TYPE_GREATER_THAN", "value": str(after)}]})
             hits = response.get("hits", [])
             if not hits:
                 if seen != self.expected[table]:

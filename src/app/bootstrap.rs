@@ -15,7 +15,7 @@ use crate::modules::exchange_rates::ecb::grpc::EcbServiceImpl;
 use crate::modules::exchange_rates::ecb::spawn_ecb_importer;
 use crate::modules::financial_reports_basic::grpc::FinancialReportsService;
 use crate::reporting::{ReportingServiceImpl, ReportingServiceServer};
-use crate::search::structured::Search2Service;
+use crate::search::structured::StructuredSearchService;
 #[cfg(feature = "tantivy")]
 use crate::search::{
     AuthorizedSearchService, SearcherServer, indexer_task, initialize_search_indexes,
@@ -41,7 +41,7 @@ use common::proto::kompress::{
     document_data::document_data_service_server::DocumentDataServiceServer,
     ecb::ecb_service_server::EcbServiceServer,
     exchange_rates::exchange_rate_service_server::ExchangeRateServiceServer,
-    search2::search2_server::Search2Server,
+    structured_search::structured_search_server::StructuredSearchServer,
     table_definition::table_definition_server::TableDefinitionServer,
     table_interaction::table_interaction_server::TableInteractionServer,
     table_script::table_script_server::TableScriptServer,
@@ -160,7 +160,7 @@ pub async fn run_server(
     #[cfg(feature = "tantivy")]
     let search_service =
         AuthorizedSearchService::with_readiness(database.clone(), search_ready, search_backend);
-    let search2_service = Search2Service {
+    let structured_search_service = StructuredSearchService {
         db_pool: db_pool.clone(),
     };
     // The analytics gRPC service owns the DataFusion memory pool, PostgreSQL
@@ -288,7 +288,7 @@ pub async fn run_server(
     let server_result = server
         .add_service(auth_layer.wrap(SearchAdminServiceServer::new(search_admin_service)))
         .add_service(auth_layer.wrap(SearchHealthServiceServer::new(search_health_service)))
-        .add_service(auth_layer.wrap(Search2Server::new(search2_service)))
+        .add_service(auth_layer.wrap(StructuredSearchServer::new(structured_search_service)))
         .add_service(auth_layer.wrap(AnalyticsServiceServer::new(analytics_service)))
         .add_service(auth_layer.wrap(ReportingServiceServer::new(reporting_service)))
         .add_service(reflection_service)

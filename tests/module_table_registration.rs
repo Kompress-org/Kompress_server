@@ -3,10 +3,10 @@ mod test_support;
 
 use common::cell_input::value_writes;
 use common::proto::kompress::{
-    search2, table_definition as td, table_structure, tables_data as data,
+    structured_search, table_definition as td, table_structure, tables_data as data,
 };
 use data::tables_data_server::TablesData;
-use search2::search2_server::Search2;
+use structured_search::structured_search_server::StructuredSearch;
 use server::auth::{jwt::Claims, rbac};
 use server::catalog::module_tables::exposure::ExposedTable;
 use server::catalog::module_tables::{registration, table_spec::*};
@@ -485,13 +485,13 @@ async fn migrated_storage_uses_ordinary_grants_and_scopes_every_read(pool: PgPoo
             .all(|column| column.name != "hidden_output" && column.name != "schema_id")
     );
 
-    let search = server::search::structured::grpc::Search2Service {
+    let search = server::search::structured::grpc::StructuredSearchService {
         db_pool: pool.clone(),
     };
     let results = search
         .search_table(request(
             reader,
-            search2::Search2Request {
+            structured_search::SearchTableRequest {
                 profile_name: "first".into(),
                 table_name: "registered_notes".into(),
                 ..Default::default()
@@ -511,12 +511,12 @@ async fn migrated_storage_uses_ordinary_grants_and_scopes_every_read(pool: PgPoo
     let results = search
         .search_table(request(
             reader,
-            search2::Search2Request {
+            structured_search::SearchTableRequest {
                 profile_name: "first".into(),
                 table_name: "registered_notes".into(),
-                column_filters: vec![search2::ColumnFilter {
+                column_filters: vec![structured_search::ColumnFilter {
                     column_name: "title".into(),
-                    filter_type: search2::FilterType::Equals as i32,
+                    filter_type: structured_search::FilterType::Equals as i32,
                     value: "41".into(),
                     value2: None,
                 }],
@@ -532,7 +532,7 @@ async fn migrated_storage_uses_ordinary_grants_and_scopes_every_read(pool: PgPoo
         search
             .search_table(request(
                 reader,
-                search2::Search2Request {
+                structured_search::SearchTableRequest {
                     profile_name: "first".into(),
                     table_name: "registered_notes".into(),
                     order_by: Some("hidden_output".into()),
@@ -5224,10 +5224,10 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
     sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', 'data:first/entries', 'read')")
         .execute(&pool).await.unwrap();
     rbac::reload(&pool).await.unwrap();
-    let search = server::search::structured::grpc::Search2Service {
+    let search = server::search::structured::grpc::StructuredSearchService {
         db_pool: pool.clone(),
     };
-    let account_search = |profile: &str| search2::Search2Request {
+    let account_search = |profile: &str| structured_search::SearchTableRequest {
         profile_name: profile.into(),
         table_name: "ledger_accounts".into(),
         ..Default::default()
@@ -5600,13 +5600,13 @@ async fn exchange_rate_catalogs_scope_conversions_and_expose_global_rates(pool: 
             Code::NotFound
         );
     }
-    let search = server::search::structured::grpc::Search2Service {
+    let search = server::search::structured::grpc::StructuredSearchService {
         db_pool: pool.clone(),
     };
     let found = search
         .search_table(request(
             reader,
-            search2::Search2Request {
+            structured_search::SearchTableRequest {
                 profile_name: "first".into(),
                 table_name: "conversions".into(),
                 ..Default::default()

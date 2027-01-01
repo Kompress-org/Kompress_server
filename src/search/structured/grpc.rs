@@ -10,9 +10,9 @@ use crate::column_types::temporal::InstantText;
 use crate::tables_data::operations::get_table_data::{Labelled, LinkLabels, display_value};
 use crate::table_definition::models::field_type_sql;
 use common::alias::canonical_alias;
-use common::proto::kompress::search2::{
-    ColumnFilter, FilterType, Search2Request, Search2Response, search2_response::{Hit, LinkedRow},
-    search2_server::Search2,
+use common::proto::kompress::structured_search::{
+    ColumnFilter, FilterType, SearchTableRequest, SearchTableResponse, search_table_response::{Hit, LinkedRow},
+    structured_search_server::StructuredSearch,
 };
 use common::proto::kompress::table_definition::ColumnDefinition;
 use common::system_column::{is_internal_column, is_system_column};
@@ -21,16 +21,16 @@ use sqlx::Row;
 use std::collections::HashMap;
 use tonic::{Request, Response, Status};
 
-pub struct Search2Service {
+pub struct StructuredSearchService {
     pub db_pool: PgPool,
 }
 
 #[tonic::async_trait]
-impl Search2 for Search2Service {
+impl StructuredSearch for StructuredSearchService {
     async fn search_table(
         &self,
-        request: Request<Search2Request>,
-    ) -> Result<Response<Search2Response>, Status> {
+        request: Request<SearchTableRequest>,
+    ) -> Result<Response<SearchTableResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         if !crate::capabilities::registry()
             .authorize_structured_search(
@@ -82,14 +82,13 @@ impl Search2 for Search2Service {
             .map(|row| Hit {
                 id: row.id,
                 content_json: row.content_json,
-                match_info: Some(format!("SQL search on table: {}", req.table_name)),
                 row_display_values: row.row_display_values,
                 row_display_columns: row.row_display_columns,
                 linked_rows: row.linked_rows,
             })
             .collect();
 
-        Ok(Response::new(Search2Response { hits, total_count }))
+        Ok(Response::new(SearchTableResponse { hits, total_count }))
     }
 }
 
@@ -106,7 +105,7 @@ struct QueryRow {
 
 async fn build_search_query(
     db_pool: &PgPool,
-    request: &Search2Request,
+    request: &SearchTableRequest,
 ) -> Result<
     (
         String,
@@ -354,6 +353,7 @@ fn build_filter_condition(
     let param_idx = bind_values.len() + 1;
 
     let condition = match filter_type {
+        FilterType::Unspecified => return Err("Invalid filter type".to_string()),
         FilterType::Equals => {
             bind_values.push(filter.value.clone());
             format!("\"{}\" = {}", sql_column_name, parameter(param_idx))
@@ -608,7 +608,7 @@ fn json_text(value: &serde_json::Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::{build_filter_condition, resolve_public_column};
-    use common::proto::kompress::search2::{ColumnFilter, FilterType};
+    use common::proto::kompress::structured_search::{ColumnFilter, FilterType};
     use std::collections::HashMap;
 
     #[test]

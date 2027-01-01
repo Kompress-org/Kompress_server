@@ -12,7 +12,7 @@ pub mod ecb;
 pub mod exchange_rates;
 pub mod money_sql_semantics;
 pub mod quantity_ledger;
-pub mod search2;
+pub mod structured_search;
 pub mod table_definition;
 pub mod table_interaction;
 pub mod table_script;

@@ -2,14 +2,14 @@ use crate::common::{setup_isolated_db, superadmin_request};
 use common::proto::kompress::search::{
     SearchOrder, SearchOrderDirection, SearchRequest, searcher_server::Searcher,
 };
-use common::proto::kompress::search2::{
-    ColumnFilter, FilterType, Search2Request, search2_server::Search2,
+use common::proto::kompress::structured_search::{
+    ColumnFilter, FilterType, SearchTableRequest, structured_search_server::StructuredSearch,
 };
 use common::proto::kompress::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use rust_decimal::Decimal;
 #[cfg(feature = "tantivy")]
 use server::search::fulltext::grpc::AuthorizedSearchService;
-use server::search::structured::grpc::Search2Service;
+use server::search::structured::grpc::StructuredSearchService;
 use server::search::{SearchIndexOperation, enqueue_search_index_job, synchronize_search_index};
 use server::table_definition::post_table_definition;
 use std::collections::HashMap;
@@ -21,7 +21,7 @@ fn unique_profile_name() -> String {
 
 #[tokio::test]
 #[parallel(db)]
-async fn search2_accepts_aliases_and_rejects_real_column_names() {
+async fn structured_search_accepts_aliases_and_rejects_real_column_names() {
     let pool = setup_isolated_db().await;
     let _ = server::auth::rbac::init_rbac(&pool).await;
     let profile_name = unique_profile_name();
@@ -77,12 +77,12 @@ async fn search2_accepts_aliases_and_rejects_real_column_names() {
     .fetch_one(&pool)
     .await
     .expect("column mapping should exist");
-    let service = Search2Service {
+    let service = StructuredSearchService {
         db_pool: pool.pool().clone(),
     };
 
     service
-        .search_table(superadmin_request(Search2Request {
+        .search_table(superadmin_request(SearchTableRequest {
             profile_name: profile_name.clone(),
             table_name: table_name.to_string(),
             column_filters: vec![ColumnFilter {
@@ -100,7 +100,7 @@ async fn search2_accepts_aliases_and_rejects_real_column_names() {
         .expect("aliases should be accepted");
 
     for request in [
-        Search2Request {
+        SearchTableRequest {
             profile_name: profile_name.clone(),
             table_name: table_name.to_string(),
             column_filters: vec![ColumnFilter {
@@ -114,7 +114,7 @@ async fn search2_accepts_aliases_and_rejects_real_column_names() {
             order_by: None,
             order_desc: None,
         },
-        Search2Request {
+        SearchTableRequest {
             profile_name: profile_name.clone(),
             table_name: table_name.to_string(),
             column_filters: Vec::new(),
@@ -134,7 +134,7 @@ async fn search2_accepts_aliases_and_rejects_real_column_names() {
 
 #[tokio::test]
 #[parallel(db)]
-async fn search2_casts_public_link_filters_to_the_physical_bigint_type() {
+async fn structured_search_casts_public_link_filters_to_the_physical_bigint_type() {
     let pool = setup_isolated_db().await;
     let _ = server::auth::rbac::init_rbac(&pool).await;
     let profile_name = unique_profile_name();
@@ -194,10 +194,10 @@ async fn search2_casts_public_link_filters_to_the_physical_bigint_type() {
         .await
         .expect("linked row should insert");
 
-    let response = Search2Service {
+    let response = StructuredSearchService {
         db_pool: pool.pool().clone(),
     }
-    .search_table(superadmin_request(Search2Request {
+    .search_table(superadmin_request(SearchTableRequest {
         profile_name,
         table_name: "uctovnictvo".to_string(),
         column_filters: vec![ColumnFilter {
@@ -487,10 +487,10 @@ async fn structured_search_filters_text_numeric_date_and_boolean_without_broad_m
                 .expect("filter matrix row must insert"),
         );
     }
-    let service = Search2Service {
+    let service = StructuredSearchService {
         db_pool: pool.pool().clone(),
     };
-    let search = |filters: Vec<ColumnFilter>| Search2Request {
+    let search = |filters: Vec<ColumnFilter>| SearchTableRequest {
         profile_name: profile_name.clone(),
         table_name: table_name.to_string(),
         column_filters: filters,
@@ -555,6 +555,7 @@ async fn structured_search_filters_text_numeric_date_and_boolean_without_broad_m
             value: "10".to_string(),
             value2: None,
         }]),
+        search(vec![filter("amount", FilterType::Unspecified, "10", None)]),
         search(vec![filter(
             "issued_on",
             FilterType::Range,
@@ -623,10 +624,10 @@ async fn structured_search_never_resolves_an_identically_named_table_in_another_
             .expect("isolated row must insert");
     }
 
-    let response = Search2Service {
+    let response = StructuredSearchService {
         db_pool: pool.pool().clone(),
     }
-    .search_table(superadmin_request(Search2Request {
+    .search_table(superadmin_request(SearchTableRequest {
         profile_name: first_profile,
         table_name: table_name.to_string(),
         column_filters: vec![ColumnFilter {

@@ -166,7 +166,7 @@ async fn cached_reads_and_navigation_only_visit_rows_owned_by_the_requested_prof
 #[serial_test::serial]
 async fn search_filters_limits_and_alias_changes_cannot_escape_profile_scope(pool: PgPool) {
     let fixture = Fixture::new(&pool).await;
-    let search = server::search::structured::grpc::Search2Service {
+    let search = server::search::structured::grpc::StructuredSearchService {
         db_pool: pool.clone(),
     };
     let mut expected = [Vec::new(), Vec::new()];
@@ -196,7 +196,7 @@ async fn search_filters_limits_and_alias_changes_cannot_escape_profile_scope(poo
             let result = search
                 .search_table(request(
                     fixture.admin,
-                    search2::Search2Request {
+                    structured_search::SearchTableRequest {
                         profile_name: profile.into(),
                         table_name: "entries".into(),
                         text_query,
@@ -222,7 +222,7 @@ async fn search_filters_limits_and_alias_changes_cannot_escape_profile_scope(poo
         let limited = search
             .search_table(request(
                 fixture.admin,
-                search2::Search2Request {
+                structured_search::SearchTableRequest {
                     profile_name: profile.into(),
                     table_name: "entries".into(),
                     text_query: Some("shared".into()),
@@ -243,7 +243,7 @@ async fn search_filters_limits_and_alias_changes_cannot_escape_profile_scope(poo
         let foreign_text = search
             .search_table(request(
                 fixture.admin,
-                search2::Search2Request {
+                structured_search::SearchTableRequest {
                     profile_name: profile.into(),
                     table_name: "entries".into(),
                     text_query: Some(format!("shared {foreign}")),
@@ -258,12 +258,12 @@ async fn search_filters_limits_and_alias_changes_cannot_escape_profile_scope(poo
         let foreign_id = search
             .search_table(request(
                 fixture.admin,
-                search2::Search2Request {
+                structured_search::SearchTableRequest {
                     profile_name: profile.into(),
                     table_name: "entries".into(),
-                    column_filters: vec![search2::ColumnFilter {
+                    column_filters: vec![structured_search::ColumnFilter {
                         column_name: "id".into(),
-                        filter_type: search2::FilterType::Equals as i32,
+                        filter_type: structured_search::FilterType::Equals as i32,
                         value: expected[1 - index][0].to_string(),
                         value2: None,
                     }],
@@ -280,7 +280,7 @@ async fn search_filters_limits_and_alias_changes_cannot_escape_profile_scope(poo
                 search
                     .search_table(request(
                         fixture.admin,
-                        search2::Search2Request {
+                        structured_search::SearchTableRequest {
                             profile_name: profile.into(),
                             table_name: "entries".into(),
                             order_by: Some(private.into()),
@@ -294,12 +294,12 @@ async fn search_filters_limits_and_alias_changes_cannot_escape_profile_scope(poo
                 search
                     .search_table(request(
                         fixture.admin,
-                        search2::Search2Request {
+                        structured_search::SearchTableRequest {
                             profile_name: profile.into(),
                             table_name: "entries".into(),
-                            column_filters: vec![search2::ColumnFilter {
+                            column_filters: vec![structured_search::ColumnFilter {
                                 column_name: private.into(),
-                                filter_type: search2::FilterType::IsNotNull as i32,
+                                filter_type: structured_search::FilterType::IsNotNull as i32,
                                 ..Default::default()
                             }],
                             ..Default::default()
@@ -1039,14 +1039,14 @@ async fn a_profile_grant_cannot_be_used_to_address_another_profiles_catalog_or_r
             .code(),
         Code::PermissionDenied
     );
-    let search = server::search::structured::grpc::Search2Service {
+    let search = server::search::structured::grpc::StructuredSearchService {
         db_pool: pool.clone(),
     };
     assert_eq!(
         search
             .search_table(request(
                 writer,
-                search2::Search2Request {
+                structured_search::SearchTableRequest {
                     profile_name: "second".into(),
                     table_name: "entries".into(),
                     ..Default::default()
