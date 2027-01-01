@@ -158,7 +158,7 @@ async fn import_descriptor_is_the_complete_public_write_contract() {
 
     let number = field("number");
     assert!(number.column_id > 0);
-    assert_eq!(number.logical_type, "text");
+    assert_eq!(number.field_type, "text");
     assert!(number.writable);
     assert!(number.required);
     assert!(!number.may_omit);
@@ -169,8 +169,7 @@ async fn import_descriptor_is_the_complete_public_write_contract() {
     );
 
     let confirmed = field("confirmed");
-    assert_eq!(confirmed.logical_type, "boolean");
-    assert_eq!(confirmed.storage_type, "BOOL");
+    assert_eq!(confirmed.field_type, "boolean");
     assert!(confirmed.writable);
     assert!(confirmed.may_omit);
     assert!(confirmed.accepts_null);
