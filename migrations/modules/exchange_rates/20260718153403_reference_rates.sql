@@ -73,7 +73,6 @@ CREATE TABLE official_rates (
     source_payload_hash TEXT NOT NULL CHECK (source_payload_hash ~ '^[0-9a-f]{64}$'),
     observation_hash TEXT NOT NULL CHECK (observation_hash ~ '^[0-9a-f]{64}$'),
     import_batch_id BIGINT NOT NULL,
-    UNIQUE (id, source_id),
     UNIQUE (source_id, rate_date, accounting_currency, foreign_currency, observation_hash),
     FOREIGN KEY (import_batch_id, source_id)
         REFERENCES rate_imports(id, source_id) ON DELETE RESTRICT

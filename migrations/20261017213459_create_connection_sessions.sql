@@ -8,7 +8,6 @@ CREATE TABLE auth_ssh_keys (
     last_used_at TIMESTAMPTZ,
     UNIQUE (user_id, fingerprint)
 );
-CREATE INDEX auth_ssh_keys_user ON auth_ssh_keys(user_id);
 
 CREATE TABLE connection_sessions (
     id UUID PRIMARY KEY,

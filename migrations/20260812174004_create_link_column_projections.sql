@@ -1,4 +1,3 @@
--- Add migration script here
 CREATE TABLE table_definition_link_projections (
     output_column_id BIGINT PRIMARY KEY
         REFERENCES table_definition_columns(id) ON DELETE CASCADE,

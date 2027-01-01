@@ -1,4 +1,3 @@
--- Add migration script here
 CREATE TABLE schemas (
     id BIGSERIAL PRIMARY KEY,
     name TEXT NOT NULL UNIQUE,

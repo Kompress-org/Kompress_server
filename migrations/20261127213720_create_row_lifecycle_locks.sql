@@ -22,8 +22,6 @@ CREATE TABLE table_row_locks (
     UNIQUE (schema_id, table_definition_id, row_id, owner_module, owner_ref)
 );
 
-CREATE INDEX table_row_locks_target ON table_row_locks (schema_id, table_definition_id, row_id);
-
 -- Expand frozen paths only for readers that actually navigate them. SQL
 -- projections and labels read their one state directly by its id.
 CREATE FUNCTION public.read_link_positions(pins JSONB)

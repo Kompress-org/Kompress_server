@@ -1,4 +1,3 @@
--- Add migration script here
 CREATE TABLE table_scripts (
     id BIGSERIAL PRIMARY KEY,
     table_definitions_id BIGINT NOT NULL

@@ -84,6 +84,9 @@ CREATE TABLE table_definitions (
     -- Client-side QR scanning config; `{}` is disabled with no field mappings.
     -- Mapped target columns are stored by physical column name.
     qr_input_config JSONB NOT NULL DEFAULT '{}'::JSONB,
+    -- Client-side UI helpers such as Data Menu items; `{}` is none.
+    -- Columns are referenced by physical column name.
+    ui_helper JSONB NOT NULL DEFAULT '{}'::JSONB,
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     schema_id BIGINT NOT NULL REFERENCES schemas(id),
     -- Set only on tables generated as part of a template family (an invoice

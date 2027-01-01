@@ -16,6 +16,3 @@ CREATE TABLE column_option_value_aliases (
     CHECK (display_alias = BTRIM(display_alias) AND display_alias <> ''),
     CHECK (canonical_display_alias <> '')
 );
-
-CREATE INDEX idx_column_option_value_aliases_column
-    ON column_option_value_aliases (column_id);
