@@ -11,7 +11,7 @@ The current implementation includes:
 
 - Typed reporting protobuf contracts and generated Rust bindings/descriptors.
 - Profile-scoped draft storage, immutable publication versions, dataset snapshots,
-  optimistic revisions, archive/restore operations, and per-user personal views.
+  optimistic revisions, retire/restore operations, and per-user personal views.
 - An authenticated reporting service registered beside the existing analytics service.
 - DataFusion named parameter binding, schema validation, source-table authorization,
   lookup validation, and bounded streaming results.
@@ -60,9 +60,20 @@ selects its latest publication at dashboard publish time. Restoring an old dashb
 copies its pinned dataset versions into the new draft so that republishing retains
 its original queries.
 
-Viewer executions carry the published dashboard version. A changed publication
-requires a refresh instead of mixing an old layout with a new definition. Preview
-executions carry the saved draft revision and require management permission.
+An execution names one `source`, and each has its own purposes. Any other pair
+is refused:
+
+| Source | Purposes |
+| --- | --- |
+| `draft_revision` | `PREVIEW`, and it requires permission to edit the report |
+| `published_version` | `VIEW`, `EXPORT`, `DRILL` |
+| `inline_definition` | `PREVIEW`, `EXPORT`, and it is never saved |
+
+A changed publication requires a refresh instead of mixing an old layout with a
+new definition. A draft that was saved since is refused in the same way.
+
+`SetRetired` takes a report out of active use or back. The stored column is
+`archived`. Retired reports keep their published versions.
 
 ## Query parameters and precision
 

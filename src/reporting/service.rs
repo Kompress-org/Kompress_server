@@ -75,12 +75,12 @@ impl ReportingService for ReportingServiceImpl {
             .map(Response::new)
     }
 
-    async fn set_archived(
+    async fn set_retired(
         &self,
-        request: Request<SetReportArchivedRequest>,
+        request: Request<SetReportRetiredRequest>,
     ) -> Result<Response<ReportAsset>, Status> {
         let actor = self.actor(&request).await?;
-        ReportingServiceImpl::set_archived(self, &actor, request.into_inner())
+        ReportingServiceImpl::set_retired(self, &actor, request.into_inner())
             .await
             .map(Response::new)
     }

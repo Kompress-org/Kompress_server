@@ -7,7 +7,7 @@ use super::{
 };
 use crate::analytics::{PreparedAnalyticsQuery, grpc::analytics_status};
 use crate::auth::rbac;
-use common::proto::kompress::analytics::*;
+use common::proto::kompress::analytics::{execute_report_dataset_request::Source, *};
 use common::reporting::{self, enum_value};
 use datafusion::arrow::array::Array;
 use datafusion::arrow::datatypes::DataType;
@@ -301,19 +301,22 @@ fn bind_dataset(
     Ok(bound)
 }
 
-fn inline_report(
-    definition: &ReportDefinition,
-    purpose: ReportExecutionPurpose,
-) -> Result<(ReportDefinition, Vec<ReportDatasetSnapshot>), Status> {
-    if !matches!(
-        purpose,
-        ReportExecutionPurpose::Preview | ReportExecutionPurpose::Export
-    ) {
-        return Err(crate::i18n::status(
-            tonic::Code::InvalidArgument,
-            "server-d44b468a497a",
-        ));
+/// What is executed and what for have to fit. A number of a draft never counts
+/// as the number of a published version.
+fn check_source(source: &Source, purpose: ReportExecutionPurpose) -> Result<(), Status> {
+    use ReportExecutionPurpose::{Drill, Export, Preview, View};
+    let allowed = match source {
+        Source::DraftRevision(_) => matches!(purpose, Preview),
+        Source::PublishedVersion(_) => matches!(purpose, View | Export | Drill),
+        Source::InlineDefinition(_) => matches!(purpose, Preview | Export),
+    };
+    if !allowed {
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-report-source-purpose"));
     }
+    Ok(())
+}
+
+fn inline_report(definition: &ReportDefinition) -> Result<(ReportDefinition, Vec<ReportDatasetSnapshot>), Status> {
     reporting::validate_draft(definition).map_err(Status::invalid_argument)?;
     let snapshots = match &definition.content {
         Some(report_definition::Content::Dashboard(dashboard)) => {
@@ -719,34 +722,37 @@ impl ReportingServiceImpl {
         })?;
         let purpose: ReportExecutionPurpose =
             enum_value(request.purpose, "execution purpose").map_err(Status::invalid_argument)?;
-        let inline = request.definition.is_some();
-        let (definition, snapshots) = if let Some(definition) = &request.definition {
-            inline_report(definition, purpose)?
-        } else {
-            let asset = store::load(&self.pool, reference).await?;
-            let result = if purpose == ReportExecutionPurpose::Preview {
+        let source = request.source.as_ref().ok_or_else(|| {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-report-source-required")
+        })?;
+        check_source(source, purpose)?;
+        let inline = matches!(source, Source::InlineDefinition(_));
+        let (definition, snapshots) = match source {
+            Source::InlineDefinition(definition) => inline_report(definition)?,
+            Source::DraftRevision(revision) => {
+                let asset = store::load(&self.pool, reference).await?;
                 actor.require_edit(&asset)?;
-                store::check_revision(&asset, request.version)?;
-                (
-                    asset.draft.0.clone(),
-                    self.snapshots(&reference.profile_name, &asset.draft, true)
-                        .await?,
-                )
-            } else {
-                let version = self
+                store::check_revision(&asset, *revision)?;
+                let snapshots = self.snapshots(&reference.profile_name, &asset.draft, true).await?;
+                (asset.draft.0, snapshots)
+            }
+            Source::PublishedVersion(version) => {
+                let asset = store::load(&self.pool, reference).await?;
+                let published = self
                     .published_report(actor, &reference.profile_name, &asset)
                     .await?;
-                if request.version != asset.published_version as u64 {
+                if *version != asset.published_version as u64 {
                     return Err(crate::i18n::status(
                         tonic::Code::FailedPrecondition,
                         "server-13af05cc1ea0",
                     ));
                 }
-                (version.definition.0, version.datasets.0)
-            };
-            reporting::validate_definition(&result.0).map_err(Status::failed_precondition)?;
-            result
+                (published.definition.0, published.datasets.0)
+            }
         };
+        if !inline {
+            reporting::validate_definition(&definition).map_err(Status::failed_precondition)?;
+        }
         let (dataset, values) = match definition.content.as_ref().ok_or_else(|| {
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-509d45729b6c")
         })? {
@@ -917,7 +923,7 @@ mod tests {
     }
 
     #[test]
-    fn temporary_reports_use_inline_queries_and_explicit_execution_purposes() {
+    fn temporary_reports_use_their_inline_queries() {
         let mut definition = ReportDefinition {
             schema_version: 1,
             content: Some(report_definition::Content::Dashboard(
@@ -935,25 +941,10 @@ mod tests {
                 },
             )),
         };
-        for purpose in [
-            ReportExecutionPurpose::Preview,
-            ReportExecutionPurpose::Export,
-        ] {
-            let (copy, snapshots) = inline_report(&definition, purpose).unwrap();
-            assert_eq!(copy, definition);
-            assert_eq!(snapshots[0].dataset_id, "totals");
-            assert_eq!(snapshots[0].version, 0);
-        }
-        for purpose in [
-            ReportExecutionPurpose::View,
-            ReportExecutionPurpose::Drill,
-            ReportExecutionPurpose::Unspecified,
-        ] {
-            assert_eq!(
-                inline_report(&definition, purpose).unwrap_err().code(),
-                tonic::Code::InvalidArgument
-            );
-        }
+        let (copy, snapshots) = inline_report(&definition).unwrap();
+        assert_eq!(copy, definition);
+        assert_eq!(snapshots[0].dataset_id, "totals");
+        assert_eq!(snapshots[0].version, 0);
         let Some(report_definition::Content::Dashboard(dashboard)) = &mut definition.content else {
             unreachable!()
         };
@@ -961,6 +952,24 @@ mod tests {
             dataset_id: "private".into(),
             version: 1,
         });
-        assert!(inline_report(&definition, ReportExecutionPurpose::Preview).is_err());
+        assert!(inline_report(&definition).is_err());
+    }
+
+    #[test]
+    fn a_draft_a_published_version_and_an_unsaved_definition_have_their_own_purposes() {
+        use ReportExecutionPurpose::{Drill, Export, Preview, Unspecified, View};
+        for (source, allowed) in [
+            (Source::DraftRevision(3), &[Preview][..]),
+            (Source::PublishedVersion(3), &[View, Export, Drill]),
+            (Source::InlineDefinition(ReportDefinition::default()), &[Preview, Export]),
+        ] {
+            for purpose in [Unspecified, View, Preview, Export, Drill] {
+                let checked = check_source(&source, purpose);
+                assert_eq!(checked.is_ok(), allowed.contains(&purpose), "{source:?} {purpose:?}");
+                if let Err(error) = checked {
+                    assert_eq!(error.code(), tonic::Code::InvalidArgument);
+                }
+            }
+        }
     }
 }

@@ -138,7 +138,7 @@ pub(super) fn summary(
             .into(),
         draft_revision: asset.draft_revision as u64,
         published_version: asset.published_version as u64,
-        archived: asset.archived,
+        retired: asset.archived,
         updated_at: asset.updated_at.to_jiff().to_string(),
     })
 }

@@ -128,7 +128,7 @@ impl ReportingServiceImpl {
             WHERE asset.schema_id = $1 AND ($2 OR asset.created_by = $4 OR version.version IS NOT NULL)
                 AND (NOT asset.archived OR ($3 AND ($2 OR asset.created_by = $4)))
             ORDER BY asset.updated_at DESC, asset.id"#,
-            schema_id, actor.manage, request.include_archived, actor.id,
+            schema_id, actor.manage, request.include_retired, actor.id,
         )
             .fetch_all(&self.pool).await.map_err(store::database_error)?;
         let mut assets = vec![];
@@ -453,10 +453,11 @@ impl ReportingServiceImpl {
         Ok(ReportMutationResult { success: true })
     }
 
-    pub(super) async fn set_archived(
+    /// A retired report leaves active use, its published versions stay.
+    pub(super) async fn set_retired(
         &self,
         actor: &Actor,
-        request: SetReportArchivedRequest,
+        request: SetReportRetiredRequest,
     ) -> Result<ReportAsset, Status> {
         let reference = request.asset.ok_or_else(|| {
             crate::i18n::status(tonic::Code::InvalidArgument, "server-7ea4f22928f8")
@@ -466,7 +467,7 @@ impl ReportingServiceImpl {
         let changed = sqlx::query!(
             "UPDATE analytics_report_assets SET archived = $1, draft_revision = draft_revision + 1, updated_by = $2, updated_at = now()
             WHERE id = $3 AND schema_id = $4 AND draft_revision = $5",
-            request.archived, actor.id, store::uuid(&reference.asset_id)?, schema_id, store::revision(request.expected_revision)?,
+            request.retired, actor.id, store::uuid(&reference.asset_id)?, schema_id, store::revision(request.expected_revision)?,
         )
             .execute(&self.pool).await.map_err(store::database_error)?;
         if changed.rows_affected() != 1 {
