@@ -1,4 +1,4 @@
-use super::{Feed, SyncStep, progress, response_file};
+use super::{Feed, SyncStep, progress, push_reference, response_file};
 use anyhow::{Context, Result, anyhow, bail};
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
@@ -218,10 +218,7 @@ fn parse_xml(
                 }
             }
             Event::Text(e) => text.push_str(&e.xml11_content()),
-            Event::GeneralRef(e) => {
-                let escaped = format!("&{};", &*e);
-                text.push_str(&quick_xml::escape::unescape(&escaped)?);
-            }
+            Event::GeneralRef(e) => push_reference(&mut text, &e)?,
             Event::CData(e) => text.push_str(&e),
             Event::End(e) => {
                 let name = e.local_name();

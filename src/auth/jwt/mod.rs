@@ -38,11 +38,7 @@ pub fn generate_token(
         sid: session,
         aud: server,
     };
-    sign(keys, &claims)
-}
-
-fn sign(keys: &keys::Keys, claims: &SessionClaims) -> Result<String, AuthError> {
-    encode(&Header::default(), claims, &keys.encoding)
+    encode(&Header::default(), &claims, &keys.encoding)
         .map_err(|e| AuthError::JwtError(e.to_string()))
 }
 
@@ -55,10 +51,7 @@ pub struct SessionClaims {
 }
 
 pub fn validate_session_token(token: &str) -> Result<SessionClaims, AuthError> {
-    verify(keys::keys()?, token)
-}
-
-fn verify(keys: &keys::Keys, token: &str) -> Result<SessionClaims, AuthError> {
+    let keys = keys::keys()?;
     let mut validation = Validation::default();
     // The audience is matched against this deployment in ensure_live.
     validation.validate_aud = false;

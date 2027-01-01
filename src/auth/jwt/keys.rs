@@ -17,7 +17,12 @@ pub(super) struct Keys {
 impl Keys {
     /// An empty secret is refused, since anyone could sign tokens with it.
     pub(super) fn new(secret: &[u8]) -> Result<Self, AuthError> {
-        let invalid = |_| AuthError::ConfigError("JWT_SECRET must not be empty".to_string());
+        if secret.is_empty() {
+            return Err(AuthError::ConfigError("JWT_SECRET must not be empty".to_string()));
+        }
+        let invalid = |error: jsonwebtoken::errors::Error| {
+            AuthError::ConfigError(format!("Invalid JWT_SECRET: {error}"))
+        };
         Ok(Keys {
             encoding: EncodingKey::from_secret(secret).map_err(invalid)?,
             decoding: DecodingKey::from_secret(secret).map_err(invalid)?,

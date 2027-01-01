@@ -1,4 +1,4 @@
-use super::{download, progress, Feed, SyncStep};
+use super::{download, progress, push_reference, Feed, SyncStep};
 use anyhow::{Context, Result, bail};
 use common::company_registry::RecordError;
 use common::proto::kompress::companies::CompanyDetails;
@@ -100,11 +100,8 @@ fn parse_listing(input: impl BufRead) -> Result<Listing> {
                 field = e.local_name().to_string();
                 text.clear();
             }
-            Event::Text(e) => text.push_str(&quick_xml::escape::unescape(&e.xml11_content())?),
-            Event::GeneralRef(e) => {
-                let escaped = format!("&{};", &*e);
-                text.push_str(&quick_xml::escape::unescape(&escaped)?);
-            }
+            Event::Text(e) => text.push_str(&e.xml11_content()),
+            Event::GeneralRef(e) => push_reference(&mut text, &e)?,
             Event::End(_) => {
                 match field.as_str() {
                     "Key" => {

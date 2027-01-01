@@ -1,7 +1,8 @@
 mod rpo;
 mod tax;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
+use quick_xml::{escape::resolve_xml_entity, events::BytesRef};
 use reqwest::Client;
 use sqlx::{PgConnection, PgPool};
 use std::{
@@ -168,6 +169,17 @@ async fn failure(connection: &mut PgConnection, feed: Feed, error: &anyhow::Erro
 }
 async fn success(connection: &mut PgConnection, feed: Feed) -> Result<()> {
     sqlx::query("INSERT INTO sk_sync (feed, succeeded_at, error) VALUES ($1, now(), '') ON CONFLICT (feed) DO UPDATE SET succeeded_at = now(), error = ''").bind(feed.as_str()).execute(connection).await?;
+    Ok(())
+}
+/// Appends the character that `&amp;` or `&#381;` stands for.
+fn push_reference(text: &mut String, reference: &BytesRef<'_>) -> Result<()> {
+    match reference.resolve_char_ref()? {
+        Some(character) => text.push(character),
+        None => text.push_str(
+            resolve_xml_entity(reference)
+                .with_context(|| format!("Unknown XML entity {}", &**reference))?,
+        ),
+    }
     Ok(())
 }
 async fn download(client: &Client, url: &str) -> Result<File> {
