@@ -66,7 +66,7 @@ pub async fn visible_total(db_pool: &PgPool, source: &NavigationSource) -> Resul
     )
     .fetch_one(db_pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Navigation total query failed: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Navigation total query failed", error))?;
     u64::try_from(total).map_err(|_| crate::error::internal("Navigation total cannot be negative"))
 }
 
@@ -96,7 +96,7 @@ pub async fn last_id_and_total(
     .fetch_one(db_pool)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Last-row navigation query failed: {error}"))
+        crate::error::internal_with("Last-row navigation query failed", error)
     })?;
     let total: i64 = row
         .try_get("visible_count")
@@ -145,7 +145,7 @@ pub async fn adjacent_id_and_total(
     .fetch_one(db_pool)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Adjacent-row navigation query failed: {error}"))
+        crate::error::internal_with("Adjacent-row navigation query failed", error)
     })?;
     let total: i64 = row
         .try_get("visible_count")
@@ -209,7 +209,7 @@ pub async fn id_at_position(
     )
     .fetch_optional(&mut *tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Navigation block lookup failed: {error}")))?
+    .map_err(|error| crate::error::internal_with("Navigation block lookup failed", error))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-a86e65ccba36"))?;
     let (block_number, preceding_count, total_count) =
         (block.block_number, block.preceding_count, block.total_count);
@@ -235,7 +235,7 @@ pub async fn id_at_position(
     .bind(local_offset)
     .fetch_optional(&mut *tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Bounded position lookup failed: {error}")))?
+    .map_err(|error| crate::error::internal_with("Bounded position lookup failed", error))?
     .ok_or_else(|| crate::error::internal("Navigation block metadata does not match table rows"))?;
     tx.commit().await.map_err(crate::error::internal)?;
     Ok((
@@ -282,7 +282,7 @@ pub async fn position_of_id(
     )
     .fetch_one(&mut *tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Navigation rank metadata failed: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Navigation rank metadata failed", error))?;
     let (preceding, total) = (counts.preceding, counts.total);
     let (local_rank, found) = sqlx::query_as::<_, (i64, bool)>(sqlx::AssertSqlSafe(format!(
         r#"SELECT COUNT(*)::BIGINT, COALESCE(BOOL_OR(id = $2), FALSE)
@@ -293,7 +293,7 @@ pub async fn position_of_id(
     .bind(id)
     .fetch_one(&mut *tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Bounded navigation rank failed: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Bounded navigation rank failed", error))?;
     if !found || local_rank == 0 {
         return Err(crate::i18n::status(
             tonic::Code::NotFound,

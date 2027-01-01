@@ -65,7 +65,7 @@ pub(crate) async fn set_column_presentation_for_actor(
     let mut tx = db_pool
         .begin()
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
+        .map_err(|error| crate::error::internal_with("Failed to start transaction", error))?;
     let response = execute_set_column_presentation(
         &mut tx,
         &profile_name,
@@ -76,7 +76,7 @@ pub(crate) async fn set_column_presentation_for_actor(
     )
     .await?;
     schema_change.commit(tx).await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit transaction: {error}"))
+        crate::error::internal_with("Failed to commit transaction", error)
     })?;
     Ok(response)
 }
@@ -113,7 +113,7 @@ pub(crate) async fn execute_set_column_presentation(
     )
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?
+    .map_err(|error| crate::error::internal_with("Table lookup failed", error))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
     if table.row_revision != expected_table_revision {
         return Err(crate::i18n::status_args(
@@ -149,7 +149,7 @@ pub(crate) async fn execute_set_column_presentation(
     )
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Column lookup failed: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Column lookup failed", error))?;
 
     if requested.len() != rows.len() {
         return Err(crate::i18n::status(
@@ -215,7 +215,7 @@ pub(crate) async fn execute_set_column_presentation(
     )
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Column lookup failed: {error}")))?
+    .map_err(|error| crate::error::internal_with("Column lookup failed", error))?
     .into_iter()
     .collect::<HashSet<_>>();
     if let Some(column) = normalized.iter().find(|column| {
@@ -273,7 +273,7 @@ pub(crate) async fn execute_set_column_presentation(
     .execute(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to stage column presentation: {error}"))
+        crate::error::internal_with("Failed to stage column presentation", error)
     })?;
 
     // Unscoped and scoped columns count their positions separately.
@@ -299,7 +299,7 @@ pub(crate) async fn execute_set_column_presentation(
         .execute(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to update column presentation: {error}"))
+            crate::error::internal_with("Failed to update column presentation", error)
         })?;
     }
     crate::table_definition::child_references::place_staged_after_columns(tx, table.id).await?;
@@ -372,7 +372,7 @@ pub(crate) async fn execute_set_column_presentation(
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to update table presentation: {error}"))
+        crate::error::internal_with("Failed to update table presentation", error)
     })?;
 
     let changes = normalized.iter().map(|column| {

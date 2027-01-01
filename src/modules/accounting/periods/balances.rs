@@ -363,7 +363,7 @@ async fn load_account_currencies(
     .fetch_all(&mut **tx)
     .await
     .map(|rows| rows.into_iter().collect())
-    .map_err(|error| crate::error::internal(format!("Failed to load account currencies: {error}")))
+    .map_err(|error| crate::error::internal_with("Failed to load account currencies", error))
 }
 
 async fn load_denomination_activity(
@@ -453,7 +453,7 @@ async fn load_journal_activity(
     .await
     .map_err(|error| {
         let suffix = if denomination { " denomination quantities" } else { "" };
-        crate::error::internal(format!("Failed to aggregate {}{suffix}: {error}", range.context()))
+        crate::error::internal_with(format!("Failed to aggregate {}{suffix}", range.context()), error)
     })?;
     rows.into_iter()
         .map(|row| {
@@ -482,7 +482,7 @@ async fn load_manual_carry_journal_ids(
     )
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load carry-forward postings: {error}")))
+    .map_err(|error| crate::error::internal_with("Failed to load carry-forward postings", error))
 }
 
 async fn load_account_opening_journal_ids(
@@ -505,7 +505,7 @@ async fn load_account_opening_journal_ids(
     )
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load carry-account openings: {error}")))
+    .map_err(|error| crate::error::internal_with("Failed to load carry-account openings", error))
 }
 
 pub(super) async fn load_carry_closing_journal_ids(
@@ -528,7 +528,7 @@ pub(super) async fn load_carry_closing_journal_ids(
     )
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load carry-account closings: {error}")))
+    .map_err(|error| crate::error::internal_with("Failed to load carry-account closings", error))
 }
 
 pub(super) fn ensure_stored_currency(money: &IsoMoney, expected_currency: &str) -> Result<(), Status> {
@@ -683,7 +683,7 @@ async fn insert_snapshot_rows(
                 .push_bind(*row.closing.amount());
         });
         query.build().execute(&mut **tx).await.map_err(|error| {
-            crate::error::internal(format!("Failed to insert period balance snapshot: {error}"))
+            crate::error::internal_with("Failed to insert period balance snapshot", error)
         })?;
     }
     Ok(())
@@ -715,9 +715,7 @@ async fn insert_denomination_snapshot_rows(
                 .push_bind(*row.closing.amount());
         });
         query.build().execute(&mut **tx).await.map_err(|error| {
-            crate::error::internal(format!(
-                "Failed to insert period denomination snapshot: {error}"
-            ))
+            crate::error::internal_with("Failed to insert period denomination snapshot", error)
         })?;
     }
     Ok(())

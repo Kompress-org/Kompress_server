@@ -282,7 +282,7 @@ impl BackupService for BackupServiceImpl {
             .fetch_one(&self.db_pool)
             .await
             .map_err(|error| {
-                crate::error::internal(format!("failed to identify database: {error}"))
+                crate::error::internal_with("failed to identify database", error)
             })?;
         if connected != self.state.database.database_name {
             return Err(crate::i18n::status_args(

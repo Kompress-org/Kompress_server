@@ -35,7 +35,7 @@ pub async fn set_column_required(
     let mut tx = db_pool
         .begin()
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
+        .map_err(|error| crate::error::internal_with("Failed to start transaction", error))?;
     let response = execute_set_column_required(
         &mut tx,
         request,
@@ -43,7 +43,7 @@ pub async fn set_column_required(
     )
     .await?;
     schema_change.commit(tx).await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit transaction: {error}"))
+        crate::error::internal_with("Failed to commit transaction", error)
     })?;
 
     Ok(response)
@@ -92,7 +92,7 @@ pub(crate) async fn execute_set_column_required(
     )
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?
+    .map_err(|error| crate::error::internal_with("Table lookup failed", error))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
 
     let source = crate::catalog::shared::table_source::load(&mut **tx, table.id).await?;
@@ -125,7 +125,7 @@ pub(crate) async fn execute_set_column_required(
     )
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Column lookup failed: {error}")))?
+    .map_err(|error| crate::error::internal_with("Column lookup failed", error))?
     .ok_or_else(|| {
         crate::i18n::status_args(
             tonic::Code::InvalidArgument,
@@ -153,7 +153,7 @@ pub(crate) async fn execute_set_column_required(
     )
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Validation lookup failed: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Validation lookup failed", error))?;
     let mut validation = match validation_rule {
         Some(rule) => deserialize_field_validation(column.physical_name.clone(), rule.config)
             .map_err(|error| {

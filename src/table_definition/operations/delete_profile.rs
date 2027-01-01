@@ -33,14 +33,14 @@ pub async fn delete_profile(
     let mut transaction = db_pool
         .begin()
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
+        .map_err(|error| crate::error::internal_with("Failed to start transaction", error))?;
     crate::capabilities::runtime::configuration::lock_configuration(&mut transaction).await?;
     let schema_id = crate::catalog::repo::profiles::id_by_name_for_update(
         &mut *transaction,
         &profile_name,
     )
     .await
-    .map_err(|error| crate::error::internal(format!("Profile lookup failed: {error}")))?
+    .map_err(|error| crate::error::internal_with("Profile lookup failed", error))?
     .ok_or_else(|| {
         crate::i18n::status_args(
             tonic::Code::NotFound,
@@ -63,7 +63,7 @@ pub async fn delete_profile(
     )
     .fetch_all(&mut *transaction)
     .await
-    .map_err(|error| crate::error::internal(format!("Profile table lookup failed: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Profile table lookup failed", error))?;
 
     let mut sources = Vec::with_capacity(profile_tables.len());
     for table in &profile_tables {
@@ -79,7 +79,7 @@ pub async fn delete_profile(
     )
     .execute(&mut *transaction)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to lock profile data stores: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Failed to lock profile data stores", error))?;
 
     if !sources.is_empty() {
         let locked_tables = sources
@@ -94,7 +94,7 @@ pub async fn delete_profile(
             .execute(&mut *transaction)
             .await
             .map_err(|error| {
-                crate::error::internal(format!("Failed to lock profile tables: {error}"))
+                crate::error::internal_with("Failed to lock profile tables", error)
             })?;
     }
 
@@ -106,7 +106,7 @@ pub async fn delete_profile(
     )
     .fetch_all(&mut *transaction)
     .await
-    .map_err(|error| crate::error::internal(format!("Table history lookup failed: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Table history lookup failed", error))?;
     {
         let has_saved_versions: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM record_versions WHERE schema_id = $2 OR member_tables && $1)",
@@ -115,7 +115,7 @@ pub async fn delete_profile(
         .bind(schema_id)
         .fetch_one(&mut *transaction)
         .await
-        .map_err(|error| crate::error::internal(format!("Saved-version lookup failed: {error}")))?;
+        .map_err(|error| crate::error::internal_with("Saved-version lookup failed", error))?;
         if has_saved_versions {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
@@ -130,7 +130,7 @@ pub async fn delete_profile(
     .bind(schema_id)
     .fetch_one(&mut *transaction)
     .await
-    .map_err(|error| crate::error::internal(format!("Row-lock lookup failed: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Row-lock lookup failed", error))?;
     if has_row_locks {
         return Err(crate::i18n::status(
             tonic::Code::FailedPrecondition,
@@ -156,7 +156,7 @@ pub async fn delete_profile(
     )
     .fetch_one(&mut *transaction)
     .await
-    .map_err(|error| crate::error::internal(format!("Staged-import lookup failed: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Staged-import lookup failed", error))?;
     let has_posted_record_history = sqlx::query_scalar!(
         r#"SELECT EXISTS (
                SELECT 1 FROM table_data_post_idempotency
@@ -167,7 +167,7 @@ pub async fn delete_profile(
     .fetch_one(&mut *transaction)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Posted-record history lookup failed: {error}"))
+        crate::error::internal_with("Posted-record history lookup failed", error)
     })?;
     if has_staged_import || has_posted_record_history {
         return Err(crate::i18n::status(
@@ -184,15 +184,15 @@ pub async fn delete_profile(
     sqlx::query!("DELETE FROM table_scripts WHERE schema_id = $1", schema_id)
         .execute(&mut *transaction)
         .await
-        .map_err(|error| crate::error::internal(format!("Table script cleanup failed: {error}")))?;
+        .map_err(|error| crate::error::internal_with("Table script cleanup failed", error))?;
     sqlx::query!("DELETE FROM table_data_post_idempotency WHERE profile_name = $1", profile_name)
         .execute(&mut *transaction)
         .await
-        .map_err(|error| crate::error::internal(format!("Post history cleanup failed: {error}")))?;
+        .map_err(|error| crate::error::internal_with("Post history cleanup failed", error))?;
     sqlx::query!("DELETE FROM search_index_outbox WHERE profile_name = $1", profile_name)
         .execute(&mut *transaction)
         .await
-        .map_err(|error| crate::error::internal(format!("Search queue cleanup failed: {error}")))?;
+        .map_err(|error| crate::error::internal_with("Search queue cleanup failed", error))?;
     let removed_profile_grants = sqlx::query_scalar::<_, bool>(
         r#"WITH RECURSIVE removed(role) AS (
                DELETE FROM role_permissions
@@ -218,7 +218,7 @@ pub async fn delete_profile(
     .bind(&profile_name)
     .fetch_one(&mut *transaction)
     .await
-    .map_err(|error| crate::error::internal(format!("Profile grant cleanup failed: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Profile grant cleanup failed", error))?;
     sqlx::query!(
         r#"DELETE FROM table_definition_links link
            USING table_definitions source
@@ -228,12 +228,12 @@ pub async fn delete_profile(
     )
     .execute(&mut *transaction)
     .await
-    .map_err(|error| crate::error::internal(format!("Profile link cleanup failed: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Profile link cleanup failed", error))?;
     sqlx::query!("DELETE FROM table_definitions WHERE schema_id = $1", schema_id)
         .execute(&mut *transaction)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Table definition cleanup failed: {error}"))
+            crate::error::internal_with("Table definition cleanup failed", error)
         })?;
 
     let drop_schema_sql = format!(
@@ -244,22 +244,22 @@ pub async fn delete_profile(
         .execute(&mut *transaction)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Profile schema deletion failed: {error}"))
+            crate::error::internal_with("Profile schema deletion failed", error)
         })?;
     sqlx::query!("DELETE FROM schemas WHERE id = $1", schema_id)
         .execute(&mut *transaction)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Profile metadata deletion failed: {error}"))
+            crate::error::internal_with("Profile metadata deletion failed", error)
         })?;
 
     schema_change
         .commit(transaction)
         .await
-        .map_err(|error| crate::error::internal(format!("Transaction commit failed: {error}")))?;
+        .map_err(|error| crate::error::internal_with("Transaction commit failed", error))?;
     if removed_profile_grants {
         crate::auth::rbac::reload(db_pool).await.map_err(|error| {
-            crate::error::internal(format!("Authorization reload failed: {error}"))
+            crate::error::internal_with("Authorization reload failed", error)
         })?;
     }
 

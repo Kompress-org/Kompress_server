@@ -208,9 +208,7 @@ impl Capability for ExchangeRatesCapability {
         .fetch_all(connection)
         .await
         .map_err(|error| {
-            crate::error::internal(format!(
-                "Exchange-rate column restrictions lookup failed: {error}"
-            ))
+            crate::error::internal_with("Exchange-rate column restrictions lookup failed", error)
         })?;
         Ok(columns
             .into_iter()

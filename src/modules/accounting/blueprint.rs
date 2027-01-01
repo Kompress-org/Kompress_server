@@ -576,7 +576,7 @@ fn action(
 }
 
 fn internal(prefix: &'static str) -> impl FnOnce(sqlx::Error) -> Status {
-    move |error| crate::error::internal(format!("{prefix}: {error}"))
+    move |error| crate::error::internal_with(prefix, error)
 }
 
 #[cfg(test)]

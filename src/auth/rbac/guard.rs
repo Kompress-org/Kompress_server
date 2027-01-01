@@ -53,7 +53,7 @@ pub async fn role_of<T>(pool: &PgPool, request: &Request<T>) -> Result<String, S
         .fetch_optional(pool)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to load authenticated user: {error}"))
+            crate::error::internal_with("Failed to load authenticated user", error)
         })?
         .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-bb0bb8377cf2"))
 }
@@ -169,9 +169,7 @@ async fn table_definition_object<'e>(
     .await
     .map(|row| row.map(|row| (row.profile, row.root)))
     .map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to resolve table permission object: {error}"
-        ))
+        crate::error::internal_with("Failed to resolve table permission object", error)
     })?;
 
     Ok(resolved.map(|(profile, root)| table_object(&profile, &root)))
@@ -265,9 +263,7 @@ async fn permitted_definitions<'e>(
     .await
     .map(|rows| rows.into_iter().map(|row| (row.id, row.profile, row.root)).collect::<Vec<_>>())
     .map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to resolve table permission object: {error}"
-        ))
+        crate::error::internal_with("Failed to resolve table permission object", error)
     })?;
 
     let mut visible = HashSet::with_capacity(resolved.len());
@@ -301,7 +297,7 @@ pub async fn resolve_table_object(
     let table_definition_id = crate::catalog::repo::tables::find_visible(pool, profile, table)
         .await
         .map_err(|e| {
-            crate::error::internal(format!("Failed to resolve table permission object: {e}"))
+            crate::error::internal_with("Failed to resolve table permission object", e)
         })?
         .map(|table| table.table_definition_id);
 

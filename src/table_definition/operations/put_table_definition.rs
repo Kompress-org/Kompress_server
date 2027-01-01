@@ -204,7 +204,7 @@ async fn execute_put(
     )
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?
+    .map_err(|error| crate::error::internal_with("Table lookup failed", error))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
 
     let source = crate::catalog::shared::table_source::load(&mut **tx, table.id).await?;
@@ -232,7 +232,7 @@ async fn execute_put(
     sqlx::query(sqlx::AssertSqlSafe(lock_sql))
         .execute(&mut **tx)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to lock table: {error}")))?;
+        .map_err(|error| crate::error::internal_with("Failed to lock table", error))?;
     let lookup_removals = sqlx::query_scalar!(
         r#"SELECT COUNT(*) AS "count!" FROM table_definition_link_projections p
          JOIN table_definition_columns c ON c.id = p.output_column_id
@@ -309,7 +309,7 @@ async fn execute_put(
             .await
             .and_then(crate::catalog::repo::required)
             .map_err(|error| {
-                crate::error::internal(format!("Failed to read new table revision: {error}"))
+                crate::error::internal_with("Failed to read new table revision", error)
             })?;
 
     Ok(PutTableDefinitionResponse {
@@ -393,7 +393,7 @@ async fn rename_table(
         .bind(common::alias::canonical_table_name(new_name))
         .execute(&mut **tx)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to lock table scope: {error}")))?;
+        .map_err(|error| crate::error::internal_with("Failed to lock table scope", error))?;
 
     let conflict = sqlx::query_scalar!(
         r#"SELECT EXISTS (
@@ -411,7 +411,7 @@ async fn rename_table(
     )
     .fetch_one(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Rename conflict lookup failed: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Rename conflict lookup failed", error))?;
     if conflict {
         return Err(crate::i18n::status_args(
             tonic::Code::AlreadyExists,
@@ -451,7 +451,7 @@ async fn rename_table(
     .bind(old_name)
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Physical index lookup failed: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Physical index lookup failed", error))?;
 
     let mut rename_index_sql = Vec::new();
     let old_index_prefix = format!("idx_{old_name}_");
@@ -472,7 +472,7 @@ async fn rename_table(
         sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
             .execute(&mut **tx)
             .await
-            .map_err(|error| crate::error::internal(format!("Index rename failed: {error}")))?;
+            .map_err(|error| crate::error::internal_with("Index rename failed", error))?;
     }
 
     let old_link_type = FieldType::Link(old_name.to_string()).to_string();
@@ -488,7 +488,7 @@ async fn rename_table(
     )
     .execute(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Link metadata rename failed: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Link metadata rename failed", error))?;
     sqlx::query!(
         r#"UPDATE table_definitions source
            SET columns = rewritten.columns
@@ -517,7 +517,7 @@ async fn rename_table(
     )
     .execute(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Stored link rename failed: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Stored link rename failed", error))?;
 
     let alter_table = format!(
         r#"ALTER TABLE "{}"."{}" RENAME TO "{}""#,
@@ -527,13 +527,13 @@ async fn rename_table(
         .execute(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Physical table rename failed: {error}"))
+            crate::error::internal_with("Physical table rename failed", error)
         })?;
     sqlx::query!("UPDATE table_definitions SET table_name = $1 WHERE id = $2", new_name, table.id)
         .execute(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Table metadata rename failed: {error}"))
+            crate::error::internal_with("Table metadata rename failed", error)
         })?;
     crate::table_definition::recipe::record_table_renamed(tx, table.id, old_name, new_name).await?;
 
@@ -560,7 +560,7 @@ async fn remove_columns(
     )
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Column lookup failed: {error}")))?
+    .map_err(|error| crate::error::internal_with("Column lookup failed", error))?
     .into_iter()
     .map(|row| {
         Ok(StoredColumn {
@@ -618,7 +618,7 @@ async fn remove_columns(
     )
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Projection lookup failed: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Projection lookup failed", error))?;
     for projection in &projections {
         if remove_ids.contains(&projection.link_column_id)
             && !remove_ids.contains(&projection.output_column_id)
@@ -740,7 +740,7 @@ async fn remove_columns(
     )
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Link metadata lookup failed: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Link metadata lookup failed", error))?;
 
     let definitions = serde_json::from_value::<Vec<ColumnDeclaration>>(table.columns.clone())
         .map_err(|error| crate::error::internal(format!("Failed to parse table columns: {error}")))?
@@ -801,7 +801,7 @@ async fn remove_columns(
                 {
                     crate::i18n::status(tonic::Code::FailedPrecondition, "server-43c62ca59d24")
                 } else {
-                    crate::error::internal(format!("Column removal failed: {error}"))
+                    crate::error::internal_with("Column removal failed", error)
                 }
             })?;
     }
@@ -826,7 +826,7 @@ async fn remove_columns(
     )
     .execute(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Definition update failed: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Definition update failed", error))?;
 
     crate::table_definition::recipe::record_removed(
         tx,
@@ -854,7 +854,7 @@ async fn reject_managed_or_scripted_columns(
     let table_name = crate::catalog::repo::tables::name_by_id(&mut **tx, table_definition_id)
         .await
         .and_then(crate::catalog::repo::required)
-        .map_err(|error| crate::error::internal(format!("Script table lookup failed: {error}")))?;
+        .map_err(|error| crate::error::internal_with("Script table lookup failed", error))?;
     let remove_ids_list = remove_ids.iter().copied().collect::<Vec<_>>();
     let columns = sqlx::query!(
         "SELECT id, physical_name, display_name FROM table_definition_columns WHERE id = ANY($1)",
@@ -862,7 +862,7 @@ async fn reject_managed_or_scripted_columns(
     )
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Removed column lookup failed: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Removed column lookup failed", error))?;
     let usage = crate::table_script::usage::TableUsage::load(tx, table_definition_id).await?;
     let candidates = &usage.scripts;
     for row in columns {

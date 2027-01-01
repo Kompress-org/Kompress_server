@@ -124,9 +124,7 @@ pub(crate) async fn reconcile_effects(
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to load quantity ledger contributions: {error}"
-        ))
+        crate::error::internal_with("Failed to load quantity ledger contributions", error)
     })?;
     let mut existing = existing_rows
         .into_iter()
@@ -247,9 +245,7 @@ pub(crate) async fn reconcile_effects(
         .execute(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!(
-                "Failed to store quantity ledger contribution: {error}"
-            ))
+            crate::error::internal_with("Failed to store quantity ledger contribution", error)
         })?;
     }
 
@@ -297,9 +293,7 @@ pub(crate) async fn reconcile_effects(
         .execute(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!(
-                "Failed to remove quantity ledger contribution: {error}"
-            ))
+            crate::error::internal_with("Failed to remove quantity ledger contribution", error)
         })?;
     }
 
@@ -328,9 +322,7 @@ pub(crate) async fn reverse_row_effects(
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to load quantity ledger contributions: {error}"
-        ))
+        crate::error::internal_with("Failed to load quantity ledger contributions", error)
     })?;
 
     for row in rows {
@@ -373,9 +365,7 @@ pub(crate) async fn reverse_row_effects(
     .execute(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to remove quantity ledger contributions: {error}"
-        ))
+        crate::error::internal_with("Failed to remove quantity ledger contributions", error)
     })?;
     Ok(())
 }
@@ -465,7 +455,7 @@ async fn resolve_target(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to resolve quantity ledger target: {error}"))
+        crate::error::internal_with("Failed to resolve quantity ledger target", error)
     })?
     .ok_or_else(|| {
         crate::i18n::status_args(
@@ -537,9 +527,7 @@ async fn resolve_stored_target(
             .await
             .and_then(crate::catalog::repo::required)
             .map_err(|error| {
-                crate::error::internal(format!(
-                    "Failed to resolve stored quantity ledger target: {error}"
-                ))
+                crate::error::internal_with("Failed to resolve stored quantity ledger target", error)
             })?;
     Ok(ResolvedTarget {
         table_definition_id,
@@ -630,9 +618,7 @@ async fn lock_target_row(
         .fetch_optional(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!(
-                "Failed to lock quantity ledger target row: {error}"
-            ))
+            crate::error::internal_with("Failed to lock quantity ledger target row", error)
         })?
         .ok_or_else(|| {
             crate::i18n::status_args(
@@ -726,9 +712,7 @@ async fn apply_delta(
         .await
         .map_err(|error| {
             crate::tables_data::row_locks::immutability_status(&error).unwrap_or_else(|| {
-                crate::error::internal(format!(
-                    "Failed to project quantity ledger balance: {error}"
-                ))
+                crate::error::internal_with("Failed to project quantity ledger balance", error)
             })
         })?;
     if held != balance {
@@ -755,9 +739,7 @@ async fn apply_delta(
     )
     .await
     .map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to persist quantity target indexing job: {error}"
-        ))
+        crate::error::internal_with("Failed to persist quantity target indexing job", error)
     })?;
     Ok(Some(entry_id))
 }

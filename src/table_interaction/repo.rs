@@ -27,7 +27,7 @@ pub(crate) async fn load_for_table(
     .bind(table_definition_id)
     .fetch_all(executor)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to read interaction rules: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Failed to read interaction rules", error))?;
     let mut rules = rows.into_iter().map(|Json(rule)| rule).collect::<Vec<_>>();
     sort_rules(&mut rules);
     Ok(rules)
@@ -82,7 +82,7 @@ pub(crate) async fn copy_for_table(
     .bind(target_table_definition_id)
     .execute(executor)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to copy interaction rules: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Failed to copy interaction rules", error))?;
     Ok(())
 }
 
@@ -100,7 +100,7 @@ pub(crate) async fn load_table_column_metas(
     .bind(table_definition_id)
     .fetch_all(executor)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to read table columns: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Failed to read table columns", error))?;
 
     rows.into_iter()
         .map(|(display_name, field_type, currency)| {

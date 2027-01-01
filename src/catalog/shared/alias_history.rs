@@ -54,7 +54,7 @@ pub(crate) async fn record_alias_changes(
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(|error| {
-                    crate::error::internal(format!("Failed to load alias audit actor: {error}"))
+                    crate::error::internal_with("Failed to load alias audit actor", error)
                 })?
         }
         None => None,
@@ -95,7 +95,7 @@ pub(crate) async fn record_alias_changes(
         .execute(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to record alias history: {error}"))
+            crate::error::internal_with("Failed to record alias history", error)
         })?;
     }
     Ok(())

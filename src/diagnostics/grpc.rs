@@ -214,9 +214,7 @@ fn push_filters(query: &mut QueryBuilder<Postgres>, filters: &Filters) {
 }
 
 fn database_error(error: sqlx::Error) -> Status {
-    crate::error::internal(format!(
-        "Failed to read internal error diagnostics: {error}"
-    ))
+    crate::error::internal_with("Failed to read internal error diagnostics", error)
 }
 
 impl From<InternalErrorRow> for InternalError {

@@ -35,7 +35,7 @@ pub(super) async fn load(
     )
     .fetch_all(pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load table groups: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Failed to load table groups", error))?;
     Ok(groups(&origins, tables))
 }
 

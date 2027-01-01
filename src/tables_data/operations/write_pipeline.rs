@@ -132,7 +132,7 @@ impl WriteSchema {
         )
         .fetch_optional(&mut **tx)
         .await
-        .map_err(|e| internal(format!("Table lookup error: {e}")))?
+        .map_err(|e| crate::error::internal_with("Table lookup error", e))?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
         let id = definition.id;
         let lifecycle = load_table_lifecycle_policy(&mut **tx, id).await?;
@@ -140,7 +140,7 @@ impl WriteSchema {
             .map_err(|e| internal(format!("Column parsing error: {e}")))?;
         let mappings = load_table_column_mappings(&mut **tx, id, &stored)
             .await
-            .map_err(|e| internal(format!("Column mapping lookup error: {e}")))?;
+            .map_err(|e| crate::error::internal_with("Column mapping lookup error", e))?;
         let mut names = ColumnNames::from_mappings(&mappings)?;
         capabilities::registry()
             .value_bindings(&mut **tx, id)
@@ -191,7 +191,7 @@ impl WriteSchema {
         )
         .fetch_all(&mut **tx)
         .await
-        .map_err(|e| internal(format!("Failed to fetch scripts: {e}")))?
+        .map_err(|e| crate::error::internal_with("Failed to fetch scripts", e))?
         .into_iter()
         .map(|row| {
             Ok(Script {

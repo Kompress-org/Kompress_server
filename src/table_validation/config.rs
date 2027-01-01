@@ -967,7 +967,7 @@ async fn load_table_column_names(
 ) -> Result<HashSet<String>, Status> {
     let table_columns = crate::catalog::repo::tables::columns_by_id(db_pool, table_def_id)
         .await
-        .map_err(|e| crate::error::internal(format!("Failed to load table definition: {}", e)))?
+        .map_err(|e| crate::error::internal_with("Failed to load table definition", e))?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-93b52574669c"))?;
 
     let columns: Vec<ColumnDeclaration> = serde_json::from_value(table_columns)

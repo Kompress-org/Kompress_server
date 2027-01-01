@@ -77,7 +77,7 @@ pub(crate) async fn find_existing_certificate_on(
     .fetch_optional(&mut *tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to find the approval certificate: {error}"))
+        crate::error::internal_with("Failed to find the approval certificate", error)
     })
 }
 
@@ -111,7 +111,7 @@ async fn archive_profile_approval_attempt(
 
     if let Some(archive_id) = find_existing_certificate_on(&mut tx, schema_id).await? {
         tx.rollback().await.map_err(|error| {
-            crate::error::internal(format!("Failed to finish approval archive: {error}"))
+            crate::error::internal_with("Failed to finish approval archive", error)
         })?;
         return Ok((archive_id, true));
     }
@@ -125,7 +125,7 @@ async fn archive_profile_approval_attempt(
                     .fetch_one(&mut *tx)
                     .await
                     .map_err(|error| {
-                        crate::error::internal(format!("Failed to count approved periods: {error}"))
+                        crate::error::internal_with("Failed to count approved periods", error)
                     })?;
             json!({
                 "approved_by": approved_by,
@@ -164,5 +164,5 @@ async fn approval_event_details(
     .bind(AuditEventKind::ProfileApproved.as_str())
     .fetch_optional(&mut *tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load the approval event: {error}")))
+    .map_err(|error| crate::error::internal_with("Failed to load the approval event", error))
 }

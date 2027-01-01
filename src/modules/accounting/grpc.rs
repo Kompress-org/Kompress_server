@@ -112,7 +112,7 @@ async fn profile_of_period(db_pool: &PgPool, period_id: i64) -> Result<Option<St
     )
     .fetch_optional(db_pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Accounting period lookup failed: {error}")))
+    .map_err(|error| crate::error::internal_with("Accounting period lookup failed", error))
 }
 
 /// Authorizes a period-keyed call against the journal of the profile the period

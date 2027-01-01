@@ -111,7 +111,7 @@ pub(crate) async fn reject_user_writes(
     .fetch_optional(pool)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to inspect linked value writes: {error}"))
+        crate::error::internal_with("Failed to inspect linked value writes", error)
     })?;
     if let Some(output) = output {
         return Err(crate::i18n::status_args(
@@ -318,7 +318,7 @@ pub(crate) async fn resolve_writes_with_versions(
                     .fetch_optional(&mut **tx)
                     .await
                     .map_err(|error| {
-                        crate::error::internal(format!("Failed to load linked row values: {error}"))
+                        crate::error::internal_with("Failed to load linked row values", error)
                     })?
                     .ok_or_else(|| {
                         crate::i18n::status_args(
@@ -572,9 +572,7 @@ async fn load_links(
     )
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!(
-        "Failed to load link and projection definitions: {error}"
-    )))?;
+    .map_err(|error| crate::error::internal_with("Failed to load link and projection definitions", error))?;
 
     let mut links = Vec::<LinkMetadata>::new();
     let mut current_link_id = None;
@@ -808,7 +806,7 @@ pub(crate) fn link_row_id(value: &Cell, column: &str) -> Result<Option<i64>, Sta
 }
 
 fn row_error(error: sqlx::Error) -> Status {
-    crate::error::internal(format!("Invalid link projection metadata: {error}"))
+    crate::error::internal_with("Invalid link projection metadata", error)
 }
 
 #[cfg(test)]

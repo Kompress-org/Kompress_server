@@ -393,7 +393,7 @@ async fn resolve_for_existing_table(
     )
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to resolve projection link: {error}")))?
+    .map_err(|error| crate::error::internal_with("Failed to resolve projection link", error))?
     .ok_or_else(|| {
         crate::i18n::status_args(
             tonic::Code::InvalidArgument,
@@ -422,7 +422,7 @@ async fn resolve_target_column(
 ) -> Result<ResolvedProjection, Status> {
     let profile_id = crate::catalog::repo::profiles::id_by_name(&mut **tx, profile_name)
         .await
-        .map_err(|error| crate::error::internal(format!("Profile lookup failed: {error}")))?;
+        .map_err(|error| crate::error::internal_with("Profile lookup failed", error))?;
     let row = sqlx::query!(
         r#"SELECT target.id, target.table_name
            FROM table_definitions target
@@ -435,7 +435,7 @@ async fn resolve_target_column(
     )
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Projection target lookup failed: {error}")))?
+    .map_err(|error| crate::error::internal_with("Projection target lookup failed", error))?
     .ok_or_else(|| {
         crate::i18n::status_args(
             tonic::Code::NotFound,
@@ -485,7 +485,7 @@ async fn resolve_source_column(
     )
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Projection source lookup failed: {error}")))?
+    .map_err(|error| crate::error::internal_with("Projection source lookup failed", error))?
     .ok_or_else(|| {
         crate::i18n::status_args(
             tonic::Code::NotFound,
@@ -628,7 +628,7 @@ async fn resolve_stored_display_name(
     )
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Column alias lookup failed: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Column alias lookup failed", error))?;
     let canonical = canonical_alias(supplied);
     Ok(names
         .into_iter()
@@ -675,7 +675,7 @@ async fn register_projection(
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to resolve projection companions: {error}"))
+        crate::error::internal_with("Failed to resolve projection companions", error)
     })?;
     for companion in companions {
         let mut member = projection.clone();
@@ -750,7 +750,7 @@ async fn register_single_projection(
     .execute(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to register link projection: {error}"))
+        crate::error::internal_with("Failed to register link projection", error)
     })?;
     if result.rows_affected() != 1 {
         return Err(crate::error::internal(
@@ -761,7 +761,7 @@ async fn register_single_projection(
 }
 
 fn row_error(error: sqlx::Error) -> Status {
-    crate::error::internal(format!("Invalid link projection metadata: {error}"))
+    crate::error::internal_with("Invalid link projection metadata", error)
 }
 
 pub(crate) async fn reject_direct_ledger_input(

@@ -44,12 +44,12 @@ pub async fn hydrate_script_dependencies(
     let mut transaction = db_pool
         .begin()
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to start hydration: {}", error)))?;
+        .map_err(|error| crate::error::internal_with("Failed to start hydration", error))?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .execute(&mut *transaction)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to configure hydration snapshot: {}", error))
+            crate::error::internal_with("Failed to configure hydration snapshot", error)
         })?;
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         &mut *transaction,
@@ -64,7 +64,7 @@ pub async fn hydrate_script_dependencies(
         &[],
     )
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load column names: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Failed to load column names", error))?;
     let mut column_names = crate::catalog::shared::row_data::ColumnNames::from_mappings(&mappings)?;
     crate::capabilities::registry()
         .value_bindings(&mut *transaction, resolved.table_definition_id)
@@ -109,7 +109,7 @@ pub async fn hydrate_script_dependencies(
     )
     .fetch_all(&mut *transaction)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load dependencies: {}", error)))?;
+    .map_err(|error| crate::error::internal_with("Failed to load dependencies", error))?;
     let mut requested_columns = Vec::new();
     let mut requested_aggregates = Vec::new();
     let mut seen_columns = HashSet::new();
@@ -293,7 +293,7 @@ pub async fn hydrate_script_dependencies(
         });
     }
     transaction.commit().await.map_err(|error| {
-        crate::error::internal(format!("Failed to finish hydration: {}", error))
+        crate::error::internal_with("Failed to finish hydration", error)
     })?;
     Ok(HydrateScriptDependenciesResponse {
         columns,

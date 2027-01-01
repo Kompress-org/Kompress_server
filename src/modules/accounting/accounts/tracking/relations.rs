@@ -67,7 +67,7 @@ where
     )
     .fetch_optional(executor)
     .await
-    .map_err(|error| crate::error::internal(format!("Account tracking lookup failed: {error}")))?
+    .map_err(|error| crate::error::internal_with("Account tracking lookup failed", error))?
     .ok_or_else(|| {
         crate::i18n::status_args(
             tonic::Code::FailedPrecondition,

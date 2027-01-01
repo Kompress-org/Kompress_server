@@ -381,7 +381,7 @@ pub(crate) async fn validate_math_operations_column_types(
     )
     .fetch_all(&mut *connection)
     .await
-    .map_err(|e| crate::error::internal(format!("Failed to fetch table definitions: {}", e)))?;
+    .map_err(|e| crate::error::internal_with("Failed to fetch table definitions", e))?;
 
     // Build a map of table_name -> column_name -> column_type
     let mut table_column_types: HashMap<String, HashMap<String, FieldType>> = HashMap::new();
@@ -593,10 +593,7 @@ pub(crate) async fn validate_script_column_references(
         .fetch_optional(&mut *connection)
         .await
         .map_err(|e| {
-            crate::error::internal(format!(
-                "Failed to fetch table definition for '{}': {}",
-                table_name, e
-            ))
+            crate::error::internal_with(format!("Failed to fetch table definition for '{}'", table_name), e)
         })?;
 
         if let Some(table_def) = table_def {
@@ -662,10 +659,10 @@ pub(crate) async fn validate_related_aggregates(
         )
         .fetch_optional(&mut *connection)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to load aggregate column: {}", error)))?
+        .map_err(|error| crate::error::internal_with("Failed to load aggregate column", error))?
         .ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-1a0df6ce9207", &[("v0", format!("{}", table))]))?;
         let columns = physical_validation_columns(&mut *connection, table_def.id, table_def.columns).await
-        .map_err(|error| crate::error::internal(format!("Invalid column metadata: {}", error)))?;
+        .map_err(|error| crate::error::internal_with("Invalid column metadata", error))?;
         let field_type = columns
             .iter()
             .find(|definition| definition.name == column.as_str())
@@ -1148,16 +1145,14 @@ pub(crate) async fn validate_ledger_effect_targets(
             .await
             .and_then(crate::catalog::repo::required)
             .map_err(|error| {
-                crate::error::internal(format!("Failed to validate ledger effect target: {error}"))
+                crate::error::internal_with("Failed to validate ledger effect target", error)
             })?;
         let columns = physical_validation_columns(
             &mut **tx, resolved.target_table_id, columns,
         )
         .await
         .map_err(|error| {
-            crate::error::internal(format!(
-                "Failed to parse ledger effect target metadata: {error}"
-            ))
+            crate::error::internal_with("Failed to parse ledger effect target metadata", error)
         })?;
         let column = columns
             .iter()
@@ -1224,7 +1219,7 @@ pub(crate) async fn validate_money_expression(
     )
     .fetch_all(&mut *connection)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load money metadata: {}", error)))?;
+    .map_err(|error| crate::error::internal_with("Failed to load money metadata", error))?;
     let mut column_types = ScriptColumnTypes::default();
     for row in table_rows {
         let table: String = row.table_name;
@@ -1240,7 +1235,7 @@ pub(crate) async fn validate_money_expression(
             columns,
         )
         .await
-        .map_err(|error| crate::error::internal(format!("Invalid column metadata: {}", error)))?
+        .map_err(|error| crate::error::internal_with("Invalid column metadata", error))?
         {
             let value_type = if mappings.iter().any(|mapping| mapping.physical_name == column.name
                 && mapping.row_currency.is_row_money()) {

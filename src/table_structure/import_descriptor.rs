@@ -33,7 +33,7 @@ pub async fn get_table_import_descriptor(
     .fetch_one(db_pool)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Import table metadata lookup failed: {error}"))
+        crate::error::internal_with("Import table metadata lookup failed", error)
     })?;
     let import_revision = metadata.import_revision;
     let mut structures = super::query::get_table_structure(
@@ -57,7 +57,7 @@ pub async fn get_table_import_descriptor(
         load_table_column_mappings(db_pool, resolved.table_definition_id, &[])
             .await
             .map_err(|error| {
-                crate::error::internal(format!("Import column mapping lookup failed: {error}"))
+                crate::error::internal_with("Import column mapping lookup failed", error)
             })?;
     if mappings.is_empty() && !stored_columns.is_empty() {
         return Err(crate::error::internal(sqlx::Error::RowNotFound));
@@ -78,7 +78,7 @@ pub async fn get_table_import_descriptor(
     .fetch_all(db_pool)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Import script requirements lookup failed: {error}"))
+        crate::error::internal_with("Import script requirements lookup failed", error)
     })?
     .into_iter()
     .collect::<HashSet<_>>();
@@ -166,9 +166,7 @@ pub async fn get_table_import_descriptor(
     .fetch_optional(db_pool)
     .await
     .map_err(|error| {
-        crate::error::internal(format!(
-            "Import table revision verification failed: {error}"
-        ))
+        crate::error::internal_with("Import table revision verification failed", error)
     })?
     .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-97f62201ac22"))?;
     if current_revision != import_revision {
@@ -206,7 +204,7 @@ async fn load_links(
     .fetch_all(db_pool)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Import link metadata lookup failed: {error}"))
+        crate::error::internal_with("Import link metadata lookup failed", error)
     })?;
     let mut links: HashMap<i64, ImportLinkDescriptor> = rows
         .into_iter()

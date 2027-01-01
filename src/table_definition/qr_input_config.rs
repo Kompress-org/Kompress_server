@@ -261,7 +261,7 @@ pub(crate) async fn set_table_qr_input_config_public(
     let mut tx = db_pool
         .begin()
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
+        .map_err(|error| crate::error::internal_with("Failed to start transaction", error))?;
     let resolved = resolve_qr_input_table(&mut *tx, profile_name, table_name).await?;
     let row_revision: i64 = sqlx::query_scalar(
         "SELECT row_revision FROM table_definitions WHERE id = $1 AND deleted = FALSE FOR UPDATE",
@@ -288,7 +288,7 @@ pub(crate) async fn set_table_qr_input_config_public(
         .await?
         .unwrap_or(row_revision);
     schema_change.commit(tx).await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit transaction: {error}"))
+        crate::error::internal_with("Failed to commit transaction", error)
     })?;
     Ok((public_config, table_revision))
 }

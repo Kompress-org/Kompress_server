@@ -15,7 +15,7 @@ pub(crate) async fn require_account_catalog(
     )
     .fetch_one(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Account catalogue lookup failed: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Account catalogue lookup failed", error))?;
     if !exists {
         return Err(crate::i18n::status(
             tonic::Code::FailedPrecondition,
@@ -42,7 +42,7 @@ pub(crate) async fn register_account_catalog(
     )
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Account column lookup failed: {error}")))?
+    .map_err(|error| crate::error::internal_with("Account column lookup failed", error))?
     .ok_or_else(|| crate::error::internal("ACCOUNT column mapping is missing"))?;
     let account_column_id = row.id;
     let physical_name = row.physical_name;
@@ -63,7 +63,7 @@ pub(crate) async fn register_account_catalog(
         }) {
             return crate::i18n::status(tonic::Code::AlreadyExists, "server-8d8526553c7a");
         }
-        crate::error::internal(format!("Failed to register account catalogue: {error}"))
+        crate::error::internal_with("Failed to register account catalogue", error)
     })?;
 
     let account_table = format!("{}.{}", quote(profile_name), quote(table_name));
@@ -79,7 +79,7 @@ pub(crate) async fn register_account_catalog(
         .execute(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to constrain ACCOUNT column: {error}"))
+            crate::error::internal_with("Failed to constrain ACCOUNT column", error)
         })?;
     let active_account_unique_ddl = crate::table_definition::managed_table::active_unique_index_sql(
         "account_catalog_account_unique",
@@ -92,7 +92,7 @@ pub(crate) async fn register_account_catalog(
         .execute(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to constrain active ACCOUNT rows: {error}"))
+            crate::error::internal_with("Failed to constrain active ACCOUNT rows", error)
         })?;
     crate::modules::accounting::periods::revaluation_setup::provision_currency(
         tx,
@@ -117,7 +117,7 @@ pub(crate) async fn account_column_physical_name(
     )
     .fetch_optional(executor)
     .await
-    .map_err(|error| crate::error::internal(format!("Account column lookup failed: {error}")))
+    .map_err(|error| crate::error::internal_with("Account column lookup failed", error))
 }
 
 pub(crate) async fn resolve_account_definition_input(
@@ -138,7 +138,7 @@ pub(crate) async fn resolve_account_definition_input(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Account catalogue metadata lookup failed: {error}"))
+        crate::error::internal_with("Account catalogue metadata lookup failed", error)
     })?;
     let Some(metadata) = metadata else {
         return Ok(None);
@@ -227,7 +227,7 @@ pub(crate) async fn account_source_for_profile(
     .fetch_optional(executor)
     .await
     .map(|row| row.map(|row| (row.table_name, row.physical_name)))
-    .map_err(|error| crate::error::internal(format!("Account source lookup failed: {error}")))
+    .map_err(|error| crate::error::internal_with("Account source lookup failed", error))
 }
 
 /// Keeps a chart-of-accounts edit from contradicting what is already posted.
@@ -362,7 +362,7 @@ pub(crate) async fn remove_account_row(
     )
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Account source lookup failed: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Account source lookup failed", error))?;
     let Some(metadata) = metadata else {
         return Ok(());
     };
@@ -378,7 +378,7 @@ pub(crate) async fn remove_account_row(
         .fetch_optional(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to load account source row: {error}"))
+            crate::error::internal_with("Failed to load account source row", error)
         })?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-9ae703ba55ee"))?;
     crate::modules::accounting::periods::revaluation::ensure_account_not_configured(
@@ -409,9 +409,7 @@ pub(crate) async fn remove_account_row(
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to validate ledger account removal: {error}"
-        ))
+        crate::error::internal_with("Failed to validate ledger account removal", error)
     })?;
     if !removable {
         return Err(crate::i18n::status(
@@ -423,5 +421,5 @@ pub(crate) async fn remove_account_row(
 }
 
 fn row_error(error: sqlx::Error) -> Status {
-    crate::error::internal(format!("Invalid account catalogue metadata: {error}"))
+    crate::error::internal_with("Invalid account catalogue metadata", error)
 }

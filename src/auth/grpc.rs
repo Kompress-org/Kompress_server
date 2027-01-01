@@ -51,7 +51,7 @@ impl AuthService for AuthServiceImpl {
         .fetch_optional(&self.db_pool)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to read server identity: {error}"))
+            crate::error::internal_with("Failed to read server identity", error)
         })?
         .ok_or_else(|| crate::error::internal("Server identity is missing"))?;
         Ok(Response::new(ServerIdentity {

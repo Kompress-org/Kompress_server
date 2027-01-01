@@ -53,7 +53,7 @@ pub async fn prepare_script_context(
     )
     .fetch_one(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load script target: {}", error)))?;
+    .map_err(|error| crate::error::internal_with("Failed to load script target", error))?;
     let row_currency = row_currency::decode(target.currency_column, target.currency_fill,
         target.currency_source_link, target.currency_source_column).map_err(crate::error::internal)?;
     let table_id = target.id;
@@ -94,7 +94,7 @@ pub async fn prepare_script_context(
     )
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load script inputs: {}", error)))?;
+    .map_err(|error| crate::error::internal_with("Failed to load script inputs", error))?;
 
     let mut own_column_values = HashMap::new();
     let mut column_values = HashMap::new();
@@ -286,7 +286,7 @@ async fn explain_script_reads(
     } else {
         // The replay's ledger effects are deliberately discarded.
         super::execution::execute_script_with_reused_engine(script.to_owned(), context.clone())
-            .await.map_err(|error| crate::error::internal(format!("Failed to explain script: {error}")))?;
+            .await.map_err(|error| crate::error::internal_with("Failed to explain script", error))?;
     }
     let dependencies = sqlx::query!(
         r#"SELECT target.id AS table_id, target.table_name, dependency.context_info,
@@ -709,7 +709,7 @@ pub(crate) async fn aggregate_dependency_value(
         .bind(start_row_id)
         .fetch_all(&mut **tx)
         .await
-        .map_err(|error| crate::error::internal(format!("Related aggregate failed: {}", error)))?;
+        .map_err(|error| crate::error::internal_with("Related aggregate failed", error))?;
     let Some(row) = rows.first() else {
         return empty_aggregate_value(operation, money_currency);
     };
@@ -733,7 +733,7 @@ pub(crate) async fn aggregate_dependency_value(
         currency
     };
     let read_error =
-        |error: sqlx::Error| crate::error::internal(format!("Related aggregate failed: {}", error));
+        |error: sqlx::Error| crate::error::internal_with("Related aggregate failed", error);
     match operation {
         AggregateOperation::Exists => {
             let count: i64 = row.try_get("value").map_err(read_error)?;

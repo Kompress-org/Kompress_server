@@ -367,7 +367,7 @@ pub(crate) async fn load_link_targets(
     )
     .fetch_all(&mut *connection)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load link definitions: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Failed to load link definitions", error))?;
 
     let mut links = Vec::with_capacity(rows.len());
     for row in rows {

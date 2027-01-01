@@ -247,7 +247,7 @@ pub(super) async fn close_period_in_transaction(
     )
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load accounting period: {error}")))?
+    .map_err(|error| crate::error::internal_with("Failed to load accounting period", error))?
     .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-c29b65925082", &[("v0", format!("{}", request.period_id))]))?;
 
     let financial_year_id: Option<i64> = period.financial_year_id;
@@ -284,7 +284,7 @@ pub(super) async fn close_period_in_transaction(
         .fetch_optional(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to load previous period: {error}"))
+            crate::error::internal_with("Failed to load previous period", error)
         })?
         .ok_or_else(|| {
             crate::i18n::status_args(
@@ -346,7 +346,7 @@ pub(super) async fn close_period_in_transaction(
     )
     .fetch_one(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to inspect open journals: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Failed to inspect open journals", error))?;
     if open_journals > 0 {
         return Err(crate::i18n::status_args(
             tonic::Code::FailedPrecondition,
@@ -368,7 +368,7 @@ pub(super) async fn close_period_in_transaction(
     .execute(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to clear previous period balances: {error}"))
+        crate::error::internal_with("Failed to clear previous period balances", error)
     })?;
     sqlx::query!(
         r#"DELETE FROM denomination_balances
@@ -378,9 +378,7 @@ pub(super) async fn close_period_in_transaction(
     .execute(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to clear previous period denomination balances: {error}"
-        ))
+        crate::error::internal_with("Failed to clear previous period denomination balances", error)
     })?;
 
     if financial_year_id.is_none() {
@@ -461,7 +459,7 @@ pub(super) async fn close_period_in_transaction(
     .execute(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to close accounting period: {error}"))
+        crate::error::internal_with("Failed to close accounting period", error)
     })?;
     lock_posted_sources(tx, schema_id, request.period_id, closed_by_user_id).await?;
     if financial_year_id.is_none() {
@@ -565,7 +563,7 @@ async fn reopen_accounting_period_attempt(
     )
     .fetch_optional(&mut *tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load accounting period: {error}")))?
+    .map_err(|error| crate::error::internal_with("Failed to load accounting period", error))?
     .ok_or_else(|| {
         crate::i18n::status_args(
             tonic::Code::NotFound,
@@ -602,7 +600,7 @@ async fn reopen_accounting_period_attempt(
     )
     .fetch_optional(&mut *tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to inspect later periods: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Failed to inspect later periods", error))?;
     if let Some(later) = later_non_open {
         let (later_period_id, later_status) = (later.id, later.status);
         return Err(crate::i18n::status_args(
@@ -648,7 +646,7 @@ async fn reopen_accounting_period_attempt(
     .execute(&mut *tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to invalidate period balances: {error}"))
+        crate::error::internal_with("Failed to invalidate period balances", error)
     })?;
     sqlx::query!(
         r#"DELETE FROM denomination_balances
@@ -658,9 +656,7 @@ async fn reopen_accounting_period_attempt(
     .execute(&mut *tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to invalidate period denomination balances: {error}"
-        ))
+        crate::error::internal_with("Failed to invalidate period denomination balances", error)
     })?;
     sqlx::query!(
         r#"UPDATE periods
@@ -675,7 +671,7 @@ async fn reopen_accounting_period_attempt(
     .execute(&mut *tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to reopen accounting period: {error}"))
+        crate::error::internal_with("Failed to reopen accounting period", error)
     })?;
     let relations = resolve_accounting_relations_for_schema(&mut tx, schema_id).await?;
     crate::modules::carry_accounts::reverse_on_reopen(&mut tx, request.period_id, reopened_by_user_id).await?;
@@ -768,7 +764,7 @@ async fn approve_profile_attempt(
     .fetch_all(&mut *tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to inspect profile periods: {error}"))
+        crate::error::internal_with("Failed to inspect profile periods", error)
     })?;
     if periods.is_empty() {
         return Err(crate::i18n::status_args(
@@ -800,7 +796,7 @@ async fn approve_profile_attempt(
     )
     .execute(&mut *tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to approve profile: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Failed to approve profile", error))?;
 
     let details = json!({
         "approved_by": approved_by_user_id,
@@ -954,11 +950,11 @@ pub async fn get_profile_approval(
 async fn profile_approval(db_pool: &PgPool, profile_name: &str) -> Result<ProfileApproval, Status> {
     let relations = resolve_accounting_relations(db_pool, profile_name).await?;
     let mut tx = db_pool.begin().await.map_err(|error| {
-        crate::error::internal(format!("Failed to read profile approval: {error}"))
+        crate::error::internal_with("Failed to read profile approval", error)
     })?;
     let approval = load_profile_approval(&mut tx, relations.schema_id()).await?;
     tx.commit().await.map_err(|error| {
-        crate::error::internal(format!("Failed to read profile approval: {error}"))
+        crate::error::internal_with("Failed to read profile approval", error)
     })?;
     Ok(match approval {
         None => ProfileApproval {
@@ -989,7 +985,7 @@ pub(super) async fn load_profile_approval(
     .fetch_optional(&mut **tx)
     .await
     .map(|approval| approval.map(|approval| (approval.approved_at, approval.approved_by_user_id)))
-    .map_err(|error| crate::error::internal(format!("Failed to load profile approval: {error}")))
+    .map_err(|error| crate::error::internal_with("Failed to load profile approval", error))
 }
 
 /// Once the financial statement is approved the books behind it are final: an
@@ -1043,7 +1039,7 @@ pub async fn list_accounting_periods(
     .fetch_all(db_pool)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to list accounting periods: {error}"))
+        crate::error::internal_with("Failed to list accounting periods", error)
     })?;
 
     let periods = rows
@@ -1068,7 +1064,7 @@ pub async fn list_period_balances(
     .fetch_optional(db_pool)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to inspect accounting period: {error}"))
+        crate::error::internal_with("Failed to inspect accounting period", error)
     })?;
     let Some((status, denomination_balances_frozen)) = period_snapshot_state
         .map(|state| (state.status, state.denomination_balances_frozen))
@@ -1100,7 +1096,7 @@ pub async fn list_period_balances(
     )
     .fetch_all(db_pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to list period balances: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Failed to list period balances", error))?;
 
     let mut balances = Vec::with_capacity(rows.len());
     for row in rows {
@@ -1129,9 +1125,7 @@ pub async fn list_period_balances(
     .fetch_all(db_pool)
     .await
     .map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to list period denomination balances: {error}"
-        ))
+        crate::error::internal_with("Failed to list period denomination balances", error)
     })?;
     let mut denomination_balances = Vec::with_capacity(denomination_rows.len());
     for row in denomination_rows {
@@ -1478,7 +1472,7 @@ async fn period_schema_id(
         .fetch_optional(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to locate accounting period: {error}"))
+            crate::error::internal_with("Failed to locate accounting period", error)
         })?
         .ok_or_else(|| {
             crate::i18n::status_args(
@@ -1498,7 +1492,7 @@ pub(crate) async fn lock_schema_periods_shared(
         .execute(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to coordinate period posting: {error}"))
+            crate::error::internal_with("Failed to coordinate period posting", error)
         })?;
     // The transaction may have read before it got the lock. A period closed or
     // reopened in between is then a conflict, and the save starts again.
@@ -1519,7 +1513,7 @@ pub(crate) async fn lock_schema_periods_exclusive(
         .execute(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to coordinate period state: {error}"))
+            crate::error::internal_with("Failed to coordinate period state", error)
         })?;
     Ok(())
 }
@@ -1546,7 +1540,7 @@ pub(crate) async fn load_period<'e>(
     )
     .fetch_optional(executor)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load accounting period: {error}")))?
+    .map_err(|error| crate::error::internal_with("Failed to load accounting period", error))?
     .ok_or_else(|| {
         crate::i18n::status_args(
             tonic::Code::NotFound,
@@ -1609,7 +1603,7 @@ async fn resolve_accounting_relations_for_schema(
     let profile_name = crate::catalog::repo::profiles::name_by_id(&mut **tx, schema_id)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to resolve period profile: {error}"))
+            crate::error::internal_with("Failed to resolve period profile", error)
         })?
         .ok_or_else(|| {
             crate::i18n::status_args(
@@ -1643,12 +1637,12 @@ fn configure_period_error(error: sqlx::Error) -> Status {
     {
         crate::i18n::status(tonic::Code::NotFound, "server-11b4ad829a72")
     } else {
-        crate::error::internal(format!("Failed to configure accounting period: {error}"))
+        crate::error::internal_with("Failed to configure accounting period", error)
     }
 }
 
 fn period_row_error(error: sqlx::Error) -> Status {
-    crate::error::internal(format!("Failed to read accounting period: {error}"))
+    crate::error::internal_with("Failed to read accounting period", error)
 }
 
 fn read_money(amount: StoredDecimal, currency: &str) -> Result<crate::column_types::money::IsoMoney, Status> {

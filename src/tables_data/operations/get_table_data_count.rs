@@ -31,7 +31,7 @@ pub(crate) async fn get_table_data_count_with_resolved(
         .fetch_one(db_pool)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Physical table lookup failed: {error}"))
+            crate::error::internal_with("Physical table lookup failed", error)
         })?;
     if !physical_table_exists {
         return Err(crate::error::internal(format!(

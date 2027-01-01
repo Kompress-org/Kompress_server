@@ -409,7 +409,7 @@ pub(crate) async fn execute_add_columns(
     )
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|e| crate::error::internal(format!("Table lookup failed: {}", e)))?
+    .map_err(|e| crate::error::internal_with("Table lookup failed", e))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
 
     let default_currency = sqlx::query_scalar!(
@@ -493,7 +493,7 @@ pub(crate) async fn execute_add_columns(
     )
     .fetch_one(&mut **tx)
     .await
-    .map_err(|e| crate::error::internal(format!("Failed to fetch column ordinal: {}", e)))?;
+    .map_err(|e| crate::error::internal_with("Failed to fetch column ordinal", e))?;
     let max_physical_number = maxima.max_physical_number;
     let max_ordinal = maxima.max_ordinal.max(stored_columns.len() as i32);
 
@@ -575,7 +575,7 @@ pub(crate) async fn execute_add_columns(
         )
         .fetch_optional(&mut **tx)
         .await
-        .map_err(|e| crate::error::internal(format!("Linked table lookup failed: {}", e)))?
+        .map_err(|e| crate::error::internal_with("Linked table lookup failed", e))?
         .ok_or_else(|| {
             crate::i18n::status_args(
                 tonic::Code::NotFound,
@@ -667,7 +667,7 @@ pub(crate) async fn execute_add_columns(
         sqlx::query(sqlx::AssertSqlSafe(alter_sql.as_str()))
             .execute(&mut **tx)
             .await
-            .map_err(|e| crate::error::internal(format!("Column addition failed: {}", e)))?;
+            .map_err(|e| crate::error::internal_with("Column addition failed", e))?;
     }
 
     sqlx::query!(
@@ -682,7 +682,7 @@ pub(crate) async fn execute_add_columns(
     )
     .execute(&mut **tx)
     .await
-    .map_err(|e| crate::error::internal(format!("Failed to update table definition: {}", e)))?;
+    .map_err(|e| crate::error::internal_with("Failed to update table definition", e))?;
 
     // A companion's parent is usually in the same request, so its physical name
     // is among the ones just assigned. Otherwise it is already on the table.
@@ -737,7 +737,7 @@ pub(crate) async fn execute_add_columns(
         )
         .execute(&mut **tx)
         .await
-        .map_err(|e| crate::error::internal(format!("Failed to save column mapping: {}", e)))?;
+        .map_err(|e| crate::error::internal_with("Failed to save column mapping", e))?;
 
         let validation = default_field_validation(
             column.physical_name.clone(),
@@ -759,10 +759,7 @@ pub(crate) async fn execute_add_columns(
         .execute(&mut **tx)
         .await
         .map_err(|e| {
-            crate::error::internal(format!(
-                "Failed to insert default validation rule for column {}: {}",
-                column.display_name, e
-            ))
+            crate::error::internal_with(format!("Failed to insert default validation rule for column {}", column.display_name), e)
         })?;
     }
 
@@ -778,7 +775,7 @@ pub(crate) async fn execute_add_columns(
         )
         .fetch_one(&mut **tx)
         .await
-        .map_err(|e| crate::error::internal(format!("Added link column lookup failed: {}", e)))?;
+        .map_err(|e| crate::error::internal_with("Added link column lookup failed", e))?;
 
         sqlx::query!(
             r#"INSERT INTO table_definition_links
@@ -793,7 +790,7 @@ pub(crate) async fn execute_add_columns(
         )
         .execute(&mut **tx)
         .await
-        .map_err(|e| crate::error::internal(format!("Failed to save link: {}", e)))?;
+        .map_err(|e| crate::error::internal_with("Failed to save link", e))?;
 
         if matches!(prepared.child_reference_creation, ChildReferenceCreation::Immediate) {
             crate::table_definition::child_references::ensure_for_link(tx, column_id, None).await?;
@@ -832,13 +829,13 @@ pub(crate) async fn execute_add_columns(
         sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .execute(&mut **tx)
             .await
-            .map_err(|e| crate::error::internal(format!("Index creation failed: {}", e)))?;
+            .map_err(|e| crate::error::internal_with("Index creation failed", e))?;
     }
 
     crate::search::enqueue_table_search_reindex(tx, &physical_schema, &stored_table_name)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to enqueue table search reindex: {error}"))
+            crate::error::internal_with("Failed to enqueue table search reindex", error)
         })?;
     crate::ledgers::posting::record_declared(
         tx,

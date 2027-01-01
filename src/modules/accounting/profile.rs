@@ -18,7 +18,7 @@ pub(super) async fn copy(
             .await
             .and_then(crate::catalog::repo::required)
             .map_err(|error| {
-                crate::error::internal(format!("Failed to copy accounting currency: {error}"))
+                crate::error::internal_with("Failed to copy accounting currency", error)
             })?;
             if let Some(currency) = currency {
                 crate::capabilities::runtime::configuration::set_accounting_currency(
@@ -55,9 +55,7 @@ pub(super) async fn copy(
             .fetch_one(&mut **tx)
             .await
             .map_err(|error| {
-                crate::error::internal(format!(
-                    "Failed to inspect copied account catalogue: {error}"
-                ))
+                crate::error::internal_with("Failed to inspect copied account catalogue", error)
             })?;
             if copies_catalog {
                 let currency = crate::catalog::repo::profiles::accounting_currency_by_id(
@@ -67,9 +65,7 @@ pub(super) async fn copy(
                 .await
                 .and_then(crate::catalog::repo::required)
                 .map_err(|error| {
-                    crate::error::internal(format!(
-                        "Failed to read target accounting currency: {error}"
-                    ))
+                    crate::error::internal_with("Failed to read target accounting currency", error)
                 })?;
                 super::provision_journal_system_table(
                     tx,
@@ -108,9 +104,7 @@ pub(super) async fn copy(
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(|error| {
-                    crate::error::internal(format!(
-                        "Target ACCOUNTING definition lookup failed: {error}"
-                    ))
+                    crate::error::internal_with("Target ACCOUNTING definition lookup failed", error)
                 })?;
                 if target_has_posting {
                     return Err(crate::i18n::status(
@@ -141,9 +135,7 @@ pub(super) async fn copy(
             .fetch_all(&mut **tx)
             .await
             .map_err(|error| {
-                crate::error::internal(format!(
-                    "Failed to resolve copied account catalogue: {error}"
-                ))
+                crate::error::internal_with("Failed to resolve copied account catalogue", error)
             })?;
             for catalog in catalogs {
                 super::register_account_catalog(
@@ -182,9 +174,7 @@ async fn copied_posting_count(
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to inspect copied accounting definitions: {error}"
-        ))
+        crate::error::internal_with("Failed to inspect copied accounting definitions", error)
     })
 }
 
@@ -239,9 +229,7 @@ pub(super) async fn validate_deactivation(
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to inspect accounting module usage: {error}"
-        ))
+        crate::error::internal_with("Failed to inspect accounting module usage", error)
     })?;
     if has_data {
         return Err(crate::i18n::status(
@@ -262,14 +250,14 @@ pub(super) async fn delete(
     )
     .fetch_one(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Journal-history lookup failed: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Journal-history lookup failed", error))?;
     let has_accounting_periods = sqlx::query_scalar!(
         r#"SELECT EXISTS (SELECT 1 FROM periods WHERE schema_id = $1) AS "exists!""#,
         schema_id,
     )
     .fetch_one(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Accounting-period lookup failed: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Accounting-period lookup failed", error))?;
     let has_profile_approval = sqlx::query_scalar!(
         r#"SELECT EXISTS (SELECT 1 FROM book_approvals WHERE schema_id = $1) AS "exists!""#,
         schema_id,
@@ -277,7 +265,7 @@ pub(super) async fn delete(
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Accounting-approval lookup failed: {error}"))
+        crate::error::internal_with("Accounting-approval lookup failed", error)
     })?;
     if has_journal_corrections || has_accounting_periods || has_profile_approval {
         return Err(crate::i18n::status(
@@ -309,7 +297,7 @@ pub(super) async fn delete(
         .execute(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Account catalogue cleanup failed: {error}"))
+            crate::error::internal_with("Account catalogue cleanup failed", error)
         })?;
     Ok(())
 }

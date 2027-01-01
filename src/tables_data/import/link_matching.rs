@@ -81,7 +81,7 @@ pub(crate) async fn match_columns_on(
     )
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to load linked table columns: {error}"))
+        crate::error::internal_with("Failed to load linked table columns", error)
     })?;
     let visibility = crate::capabilities::for_table_on(connection, target_table_id)
         .await?

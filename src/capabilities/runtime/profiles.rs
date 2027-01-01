@@ -23,7 +23,7 @@ impl CapabilityRegistry {
             .fetch_all(&mut **tx)
             .await
             .map_err(|error| {
-                crate::error::internal(format!("Failed to load module scopes: {error}"))
+                crate::error::internal_with("Failed to load module scopes", error)
             })?;
         for scope in scopes {
             let schema_id = scope.id;

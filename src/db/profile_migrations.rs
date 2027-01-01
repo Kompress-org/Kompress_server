@@ -90,9 +90,7 @@ pub(crate) async fn migrate_profile_module(
             .run_direct(None, &mut *migration_tx, false)
             .await
             .map_err(|error| {
-                crate::error::internal(format!(
-                    "Profile migration '{migration_id}' for '{profile_name}' failed: {error}"
-                ))
+                crate::error::internal_with(format!("Profile migration '{migration_id}' for '{profile_name}' failed"), error)
             })?;
 
         sqlx::query(

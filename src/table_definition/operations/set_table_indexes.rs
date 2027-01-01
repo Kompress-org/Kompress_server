@@ -61,7 +61,7 @@ pub(super) async fn lock_table(
         resolved.table_definition_id,
     )
     .await
-    .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?
+    .map_err(|error| crate::error::internal_with("Table lookup failed", error))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
     if row_revision != expected_table_revision {
         return Err(crate::i18n::status_args(
@@ -84,12 +84,12 @@ pub async fn set_table_indexes(
     let mut tx = db_pool
         .begin()
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
+        .map_err(|error| crate::error::internal_with("Failed to start transaction", error))?;
     let resolved = lock_table(&mut tx, &request.profile_name, &request.table_name, request.expected_table_revision).await?;
     let (indexes, table_revision) = store_table_indexes(&mut tx, &resolved, request.indexes).await?;
 
     schema_change.commit(tx).await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit transaction: {error}"))
+        crate::error::internal_with("Failed to commit transaction", error)
     })?;
 
     Ok(SetTableIndexesResponse {
@@ -129,7 +129,7 @@ pub(crate) async fn store_table_indexes(
     )
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?
+    .map_err(|error| crate::error::internal_with("Table lookup failed", error))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
 
     let source = crate::catalog::shared::table_source::load(&mut **tx, table.id).await?;
@@ -164,7 +164,7 @@ pub(crate) async fn store_table_indexes(
     )
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Column lookup failed: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Column lookup failed", error))?;
     let restrictions = crate::capabilities::registry()
         .column_restrictions(&mut **tx, table.id)
         .await?;
@@ -228,9 +228,7 @@ pub(crate) async fn store_table_indexes(
             .execute(&mut **tx)
             .await
             .map_err(|error| {
-                crate::error::internal(format!(
-                    "Failed to create index for '{display_name}': {error}"
-                ))
+                crate::error::internal_with(format!("Failed to create index for '{display_name}'"), error)
             })?;
     }
     for display_name in stored.difference(&requested) {
@@ -251,9 +249,7 @@ pub(crate) async fn store_table_indexes(
             .execute(&mut **tx)
             .await
             .map_err(|error| {
-                crate::error::internal(format!(
-                    "Failed to drop index for '{display_name}': {error}"
-                ))
+                crate::error::internal_with(format!("Failed to drop index for '{display_name}'"), error)
             })?;
     }
 
@@ -270,7 +266,7 @@ pub(crate) async fn store_table_indexes(
     )
     .fetch_one(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to update table indexes: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Failed to update table indexes", error))?;
 
     Ok((requested_indexes, table_revision))
 }

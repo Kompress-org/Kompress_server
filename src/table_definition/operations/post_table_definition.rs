@@ -745,11 +745,11 @@ pub(crate) async fn execute_table_definition(
         .bind(canonical_table_name(&table_name))
         .execute(&mut **tx)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to lock table scope: {error}")))?;
+        .map_err(|error| crate::error::internal_with("Failed to lock table scope", error))?;
 
     let existing_schema = crate::catalog::repo::profiles::id_by_name(&mut **tx, &profile_name)
         .await
-        .map_err(|e| crate::error::internal(format!("Schema lookup failed: {}", e)))?;
+        .map_err(|e| crate::error::internal_with("Schema lookup failed", e))?;
 
     let schema_id = existing_schema;
 
@@ -767,7 +767,7 @@ pub(crate) async fn execute_table_definition(
     )
     .fetch_one(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Table-scope lookup failed: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Table-scope lookup failed", error))?;
     if conflicting_scope {
         return Err(crate::i18n::status_args(
             tonic::Code::AlreadyExists,
@@ -789,7 +789,7 @@ pub(crate) async fn execute_table_definition(
             )
             .fetch_one(&mut **tx)
             .await
-            .map_err(|e| crate::error::internal(format!("Schema error: {}", e)))?;
+            .map_err(|e| crate::error::internal_with("Schema error", e))?;
             schema_id
         }
     };
@@ -865,7 +865,7 @@ pub(crate) async fn execute_table_definition(
         )
         .fetch_optional(&mut **tx)
         .await
-        .map_err(|e| crate::error::internal(format!("Linked table lookup failed: {}", e)))?;
+        .map_err(|e| crate::error::internal_with("Linked table lookup failed", e))?;
         let linked_id = linked_table.ok_or_else(|| {
             crate::i18n::status_args(
                 tonic::Code::NotFound,

@@ -28,6 +28,16 @@ pub fn internal(detail: impl Display) -> Status {
     }
 }
 
+/// [`internal`] with what the server was doing in front.
+pub fn internal_with(context: impl Display, cause: impl Display + 'static) -> Status {
+    internal(format!("{context}: {cause}"))
+}
+
+/// [`internal_with`] that names every cause of the error.
+pub(crate) fn internal_chain(context: impl Display, error: anyhow::Error) -> Status {
+    internal(format!("{context}: {error:#}"))
+}
+
 /// Deferred ledger constraints can fail on either SET CONSTRAINTS or COMMIT.
 /// Classify them while SQLx still exposes PostgreSQL's structured diagnostics.
 fn ledger_violation(error: &sqlx::Error) -> Option<Status> {

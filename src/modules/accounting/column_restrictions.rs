@@ -81,9 +81,7 @@ pub(crate) async fn load(
     .fetch_all(connection)
     .await
     .map_err(|error| {
-        crate::error::internal(format!(
-            "Accounting column restrictions lookup failed: {error}"
-        ))
+        crate::error::internal_with("Accounting column restrictions lookup failed", error)
     })?;
     Ok(columns.into_iter().filter_map(|column| {
         let (id, posting, required, account_catalog) =

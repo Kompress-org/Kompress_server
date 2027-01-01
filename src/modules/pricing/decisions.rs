@@ -33,7 +33,7 @@ impl StoredDecisionAmount {
                 index: format!("{:?}", "accepted_amount"),
                 source,
             };
-            crate::error::internal(format!("Failed to read stored money: {error}"))
+            crate::error::internal_with("Failed to read stored money", error)
         })?;
         money_from_decimal(amount.0, currency).map_err(crate::error::internal)
     }

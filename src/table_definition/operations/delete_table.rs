@@ -31,7 +31,7 @@ pub async fn delete_table(
     let mut transaction = db_pool
         .begin()
         .await
-        .map_err(|e| crate::error::internal(format!("Failed to start transaction: {}", e)))?;
+        .map_err(|e| crate::error::internal_with("Failed to start transaction", e))?;
 
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         &mut *transaction,
@@ -57,7 +57,7 @@ pub async fn delete_table(
     )
     .fetch_optional(&mut *transaction)
     .await
-    .map_err(|e| crate::error::internal(format!("Table lookup failed: {}", e)))?;
+    .map_err(|e| crate::error::internal_with("Table lookup failed", e))?;
 
     let table_def_id: i64 = match table_def {
         Some(t) => {
@@ -93,7 +93,7 @@ pub async fn delete_table(
     sqlx::query(sqlx::AssertSqlSafe(lock_table_sql))
         .execute(&mut *transaction)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to lock table: {error}")))?;
+        .map_err(|error| crate::error::internal_with("Failed to lock table", error))?;
 
     let plan =
         super::table_deletion_plan::build(&mut transaction, &resolved, removal).await?;
@@ -119,13 +119,13 @@ pub async fn delete_table(
     sqlx::query(sqlx::AssertSqlSafe(drop_table_sql))
         .execute(&mut *transaction)
         .await
-        .map_err(|e| crate::error::internal(format!("Table drop failed: {}", e)))?;
+        .map_err(|e| crate::error::internal_with("Table drop failed", e))?;
 
     // Delete from table_definitions
     sqlx::query!("DELETE FROM table_definitions WHERE id = $1", table_def_id)
         .execute(&mut *transaction)
         .await
-        .map_err(|e| crate::error::internal(format!("Definition deletion failed: {}", e)))?;
+        .map_err(|e| crate::error::internal_with("Definition deletion failed", e))?;
 
     // The profile goes only when the reviewed plan said so. The plan says it only
     // for a profile whose row is locked, so the schema is still empty.
@@ -134,19 +134,19 @@ pub async fn delete_table(
         sqlx::query(sqlx::AssertSqlSafe(drop_schema_sql))
             .execute(&mut *transaction)
             .await
-            .map_err(|e| crate::error::internal(format!("Schema drop failed: {}", e)))?;
+            .map_err(|e| crate::error::internal_with("Schema drop failed", e))?;
 
         // Delete the schema record
         sqlx::query!("DELETE FROM schemas WHERE id = $1", schema_id)
             .execute(&mut *transaction)
             .await
-            .map_err(|e| crate::error::internal(format!("Schema cleanup failed: {}", e)))?;
+            .map_err(|e| crate::error::internal_with("Schema cleanup failed", e))?;
     }
 
     schema_change
         .commit(transaction)
         .await
-        .map_err(|e| crate::error::internal(format!("Transaction commit failed: {}", e)))?;
+        .map_err(|e| crate::error::internal_with("Transaction commit failed", e))?;
 
     Ok(DeleteTableResponse {
         success: true,
