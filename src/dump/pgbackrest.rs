@@ -498,4 +498,25 @@ mod tests {
         assert_eq!(mode & 0o777, 0o600);
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
     }
+
+    #[tokio::test]
+    async fn saving_replaces_a_link_and_leaves_the_settings_behind_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("elsewhere.json");
+        std::fs::write(&target, "not ours").unwrap();
+        let path = directory.path().join("settings.json");
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        let mut config = PgBackRestConfig {
+            settings: settings(),
+            binary: "pgbackrest".into(),
+            config_path: directory.path().join("pgbackrest.conf"),
+            directory: directory.path().to_path_buf(),
+            postgres_binary_dir: None,
+        };
+        config.save(settings()).await.unwrap();
+        assert!(!path.is_symlink());
+        assert_eq!(std::fs::read_to_string(target).unwrap(), "not ours");
+        let saved: Settings = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved, settings());
+    }
 }
