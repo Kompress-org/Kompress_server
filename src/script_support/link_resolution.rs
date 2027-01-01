@@ -53,7 +53,7 @@ pub enum LinkResolutionError {
     OwnTableNamedAsLink {
         source_table: String,
     },
-    Database(String),
+    Database(sqlx::Error),
 }
 
 impl From<LinkResolutionError> for tonic::Status {
@@ -89,7 +89,7 @@ impl From<LinkResolutionError> for tonic::Status {
                 &[("v0", source_table)],
             ),
             LinkResolutionError::Database(error) => {
-                crate::error::internal(format!("Failed to resolve script links: {error}"))
+                crate::error::internal_with("Failed to resolve script links", error)
             }
         }
     }
@@ -122,7 +122,7 @@ impl LinkResolver {
         let source_table = crate::catalog::repo::tables::name_by_id(&mut **tx, source_table_id)
             .await
             .and_then(crate::catalog::repo::required)
-            .map_err(|error| LinkResolutionError::Database(error.to_string()))?;
+            .map_err(LinkResolutionError::Database)?;
 
         let rows = sqlx::query!(
             r#"SELECT link_column.id AS column_id,
@@ -138,7 +138,7 @@ impl LinkResolver {
         )
         .fetch_all(&mut **tx)
         .await
-        .map_err(|error| LinkResolutionError::Database(error.to_string()))?;
+        .map_err(LinkResolutionError::Database)?;
 
         let mut by_alias = HashMap::new();
         let mut by_physical = HashMap::new();

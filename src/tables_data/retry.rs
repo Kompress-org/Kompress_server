@@ -27,13 +27,14 @@ pub(crate) async fn wait_before_transaction_retry(failed_attempt: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::{internal, internal_with, reported};
 
     #[test]
     fn a_wait_that_took_too_long_passes_but_is_not_repeated_at_once() {
-        let waited = crate::error::internal("canceling statement due to lock timeout");
+        let waited = internal(reported("55P03", "zámok nebol voľný včas"));
         assert!(is_passing_failure(&waited));
         assert!(!is_retryable_transaction_failure(&waited));
-        assert!(is_passing_failure(&crate::error::internal("deadlock detected")));
+        assert!(is_passing_failure(&internal(reported("40P01", "zistené uviaznutie"))));
         assert!(!is_passing_failure(&tonic::Status::failed_precondition("The year is closed")));
         let mut stale = tonic::Status::aborted("Open the row again");
         stale.metadata_mut().insert(ERROR_REASON_METADATA_KEY, ROW_STALE_REASON.parse().unwrap());
@@ -42,27 +43,21 @@ mod tests {
 
     #[test]
     fn retryable_transaction_failures_include_serialization_and_deadlock_codes() {
-        for message in [
-            "Insert failed: could not serialize access due to concurrent update",
-            "database error SQLSTATE 40001",
-            "database error code: \"40001\"",
-            "Failed to lock quantity ledger: deadlock detected at line 123",
-            "database error SQLSTATE 40P01",
-            "database error code: \"40P01\"",
-        ] {
-            assert!(
-                is_retryable_transaction_failure(&crate::error::internal(message)),
-                "expected retryable transaction failure: {message}"
-            );
+        for code in ["40001", "40P01"] {
+            for status in [
+                internal(reported(code, "súbežná zmena")),
+                internal_with("Failed to lock quantity ledger", reported(code, "súbežná zmena")),
+            ] {
+                assert!(is_retryable_transaction_failure(&status), "expected a retry for {code}");
+            }
         }
-        assert!(!is_retryable_transaction_failure(&crate::error::internal(
-            "unique constraint violation"
-        )));
-        assert!(!is_retryable_transaction_failure(&crate::error::internal(
-            r#"constraint violation for value "deadlock detected""#
-        )));
-        assert!(!is_retryable_transaction_failure(&crate::error::internal(
-            r#"constraint violation for value "could not serialize access""#
-        )));
+        for error in [
+            reported("23505", "deadlock detected"),
+            reported("23514", "could not serialize access"),
+            sqlx::Error::RowNotFound,
+        ] {
+            assert!(!is_retryable_transaction_failure(&internal(error)));
+        }
+        assert!(!is_retryable_transaction_failure(&internal("deadlock detected")));
     }
 }

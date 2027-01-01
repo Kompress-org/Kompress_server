@@ -1,6 +1,5 @@
 // src/auth/handlers/register.rs
 use crate::auth::audit::{self, AuthEvent, AuthEventRecord};
-use crate::auth::error::AuthError;
 use crate::auth::identity::hash_password;
 use crate::column_types::phone_number::validate_phone_country;
 use crate::column_types::temporal::validate_timezone;
@@ -169,12 +168,11 @@ pub async fn register(
                     );
                 }
             }
+            if db_err.is_unique_violation() {
+                return crate::i18n::status(tonic::Code::AlreadyExists, "server-final-1f8d96843636");
+            }
         }
-        if e.to_string().contains("duplicate key") {
-            crate::i18n::status(tonic::Code::AlreadyExists, "server-final-1f8d96843636")
-        } else {
-            crate::error::internal(AuthError::DatabaseError(e.to_string()))
-        }
+        crate::error::internal_with("Database error", e)
     })?;
 
     transaction.commit().await.map_err(crate::error::internal)?;

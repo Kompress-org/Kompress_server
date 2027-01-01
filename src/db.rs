@@ -474,6 +474,21 @@ mod tests {
     }
 
     #[sqlx::test(migrations = false)]
+    async fn a_conflict_is_recognized_whatever_language_the_database_speaks(pool: PgPool) {
+        for (state, expected) in [
+            ("40001", tonic::Code::Aborted),
+            ("40P01", tonic::Code::Aborted),
+            ("55P03", tonic::Code::DeadlineExceeded),
+            ("P0001", tonic::Code::Internal),
+        ] {
+            let failure = format!("DO $$ BEGIN RAISE EXCEPTION 'súbežná zmena' USING ERRCODE = '{state}'; END $$");
+            let error = sqlx::query(sqlx::AssertSqlSafe(failure)).execute(&pool).await.unwrap_err();
+            let status = crate::error::internal_with("Failed to save the row", error);
+            assert_eq!(status.code(), expected, "{state}: {status:?}");
+        }
+    }
+
+    #[sqlx::test(migrations = false)]
     async fn background_work_and_people_do_not_take_each_others_connections(pool: PgPool) {
         let config = test_config(&pool, 1).await;
         let (served, background) = (create_pool(&config).await.unwrap(), background_pool(&config));

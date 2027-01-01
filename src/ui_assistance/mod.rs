@@ -9,7 +9,7 @@ mod permission;
 mod projections;
 
 /// Records the detail server-side; the client only ever sees the fixed status.
-fn internal(detail: impl std::fmt::Display) -> tonic::Status {
+fn internal(detail: impl std::fmt::Display + 'static) -> tonic::Status {
     crate::error::internal(detail)
 }
 fn invalid<E>(_: E) -> tonic::Status {

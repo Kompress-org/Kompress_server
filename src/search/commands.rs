@@ -12,11 +12,11 @@ pub enum IndexCommand {
     RebuildTable {
         profile_name: String,
         table_name: String,
-        completion: oneshot::Sender<Result<RebuildResult, String>>,
+        completion: oneshot::Sender<anyhow::Result<RebuildResult>>,
     },
     RebuildProfile {
         profile_name: String,
-        completion: oneshot::Sender<Result<RebuildResult, String>>,
+        completion: oneshot::Sender<anyhow::Result<RebuildResult>>,
     },
 }
 

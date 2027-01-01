@@ -50,7 +50,7 @@ pub(crate) fn values_match(
     if mapping.field_type.is_money() {
         let value = column_money(value, mapping).map_err(|status| match source {
             ComparedValueSource::Request => status,
-            ComparedValueSource::StoredRow => crate::error::internal(status.message()),
+            ComparedValueSource::StoredRow => crate::error::internal(status.message().to_string()),
         })?;
         return Ok(value == column_money(computed, mapping)?);
     }

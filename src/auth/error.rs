@@ -7,7 +7,7 @@ pub enum AuthError {
     #[error("User already exists")]
     UserExists,
     #[error("Database error: {0}")]
-    DatabaseError(String),
+    DatabaseError(#[from] sqlx::Error),
     #[error("Hashing error: {0}")]
     HashingError(String),
     #[error("Invalid credentials")]
