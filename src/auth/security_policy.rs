@@ -303,12 +303,6 @@ pub async fn verify_password_on(
     if supplied.is_empty() {
         return Ok(());
     }
-    if supplied.len() > 1024 {
-        return Err(crate::i18n::status(
-            tonic::Code::PermissionDenied,
-            "server-6958aed8d429",
-        ));
-    }
     let hash: Option<String> = sqlx::query_scalar!("SELECT password_hash FROM users WHERE id = $1", actor.user)
         .fetch_one(&mut *connection)
         .await
@@ -321,7 +315,7 @@ pub async fn verify_password_on(
     };
     if !crate::auth::identity::verify_password(supplied, &hash)
         .await
-        .map_err(crate::error::internal)?
+        .map_err(crate::auth::handlers::password_error)?
     {
         return Err(crate::i18n::status(
             tonic::Code::PermissionDenied,

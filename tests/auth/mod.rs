@@ -1,5 +1,6 @@
 use jiff_sqlx::ToSqlx;
 mod diagnostics;
+mod password_length;
 
 use common::proto::kompress::auth::{
     ChangePasswordRequest, LoginRequest, LogoutRequest, RegisterRequest, ResetUserPasswordRequest,

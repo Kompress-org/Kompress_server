@@ -85,3 +85,11 @@ the administrator's own role.
   "new_password": "replacement secret",
   "new_password_confirmation": "replacement secret"
 }' localhost:50051 kompress.auth.AuthService/ResetUserPassword
+
+A password can take at most 71 bytes, which is what bcrypt reads whole. Accented
+letters and emoji take more than one byte. A longer password is refused, also at
+login. An account whose password was longer before this limit can not sign in
+with it any more, and an administrator has to reset it. Nobody can reset a
+superadmin, so shorten a longer superadmin password before the update. The
+refused login is in auth_events with the detail "Password is over the length
+limit".

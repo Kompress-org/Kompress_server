@@ -1505,6 +1505,7 @@ server-template-6bd94d961520 = Invalid { $v0 } value for column '{ $v1 }'
 server-template-f53459dfb0a4 = Invalid credit card number for '{ $v0 }'
 server-template-a0fc787d1b75 = Expected a string for credit card column '{ $v0 }'
 server-template-af4ec43563df = Username must be at most { $v0 } characters
+server-template-3d80733d3d2f = Password is too long. It can take at most { $v0 } bytes. Plain letters and digits take 1 byte each, accented letters and emoji take more.
 server-template-0c44194e3368 = Invalid email address for '{ $v0 }'
 server-template-d7246f4f14eb = Expected a string for email address column '{ $v0 }'
 server-template-a2e3d548a199 = Expected a string for GTIN column '{ $v0 }'
