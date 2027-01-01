@@ -259,7 +259,8 @@ impl WriteSchema {
         })
     }
 
-    fn target(&self, name: &str) -> Option<OverrideSource> {
+    /// What fills in this column unless a person chooses the value.
+    pub(super) fn target(&self, name: &str) -> Option<OverrideSource> {
         if self.rate.as_ref().is_some_and(|columns| name == columns.rate || name == columns.date) {
             return Some(OverrideSource::ExchangeRate);
         }

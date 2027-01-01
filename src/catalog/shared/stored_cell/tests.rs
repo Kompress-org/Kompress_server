@@ -112,51 +112,38 @@ fn a_saved_value_of_another_shape_is_refused_instead_of_losing_a_part() {
 #[test]
 fn a_write_counts_an_accepted_link_as_the_value_that_carried_its_revision() {
     let value = |kind| CellValue { kind: Some(kind) };
-    for (write, json) in [
-        (CellWrite::default(), r#"{"operation":null}"#),
+    for (write, overridable, json) in [
+        (CellWrite::default(), false, r#"{"operation":null}"#),
         (
             write(Operation::Value(value(Kind::Link(LinkValue { id: 7 })))),
+            false,
             r#"{"operation":{"Value":{"kind":{"Link":{"id":7,"version":null}}}}}"#,
         ),
-        (
-            accept(7, 3),
-            r#"{"operation":{"Value":{"kind":{"Link":{"id":7,"version":3}}}}}"#,
-        ),
+        (accept(7, 3), false, r#"{"operation":{"Value":{"kind":{"Link":{"id":7,"version":3}}}}}"#),
+        (accept(7, 3), true, r#"{"operation":{"Manual":{"kind":{"Link":{"id":7,"version":3}}}}}"#),
         (
             write(Operation::Manual(value(Kind::Text("a".into())))),
+            true,
             r#"{"operation":{"Manual":{"kind":{"Text":"a"}}}}"#,
         ),
-        (
-            write(Operation::Automatic(Empty {})),
-            r#"{"operation":{"Automatic":{}}}"#,
-        ),
+        (write(Operation::Automatic(Empty {})), true, r#"{"operation":{"Automatic":{}}}"#),
     ] {
-        assert_eq!(
-            serde_json::to_string(&StoredWrite::from(&write)).unwrap(),
-            json
-        );
+        assert_eq!(serde_json::to_string(&StoredWrite::new(&write, overridable)).unwrap(), json);
     }
 }
 
 #[test]
 fn an_insert_counts_the_bytes_it_always_did() {
-    let link = |id| {
-        write(Operation::Value(CellValue {
-            kind: Some(Kind::Link(LinkValue { id })),
-        }))
-    };
-    for (write, bytes) in [
-        (link(7), &[0x6a, 4, 0x42, 2, 0x08, 7][..]),
-        (accept(7, 3), &[0x6a, 6, 0x42, 4, 0x08, 7, 0x10, 3]),
-        (write(Operation::Automatic(Empty {})), &[0x7a, 0]),
-        (
-            write(Operation::Manual(CellValue {
-                kind: Some(Kind::Text("a".into())),
-            })),
-            &[0x72, 3, 0x12, 1, b'a'],
-        ),
+    let link = |id| write(Operation::Value(CellValue { kind: Some(Kind::Link(LinkValue { id })) }));
+    let text = |text: &str| write(Operation::Manual(CellValue { kind: Some(Kind::Text(text.into())) }));
+    for (write, overridable, bytes) in [
+        (link(7), false, &[0x6a, 4, 0x42, 2, 0x08, 7][..]),
+        (accept(7, 3), false, &[0x6a, 6, 0x42, 4, 0x08, 7, 0x10, 3]),
+        (accept(7, 3), true, &[0x72, 6, 0x42, 4, 0x08, 7, 0x10, 3]),
+        (write(Operation::Automatic(Empty {})), true, &[0x7a, 0]),
+        (text("a"), true, &[0x72, 3, 0x12, 1, b'a']),
     ] {
-        assert_eq!(insert_hash_bytes(&write), bytes);
+        assert_eq!(insert_hash_bytes(&write, overridable), bytes);
     }
 }
 

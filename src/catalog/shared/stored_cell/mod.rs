@@ -157,7 +157,8 @@ impl From<&Cell> for StoredCell {
 }
 
 /// One requested write as its hash counts it. Accepting a reviewed link was
-/// saved as a plain value carrying that revision and still hashes as one.
+/// requested as a value carrying that revision, or as a manual one where the
+/// column can be overridden, and still hashes as what it was.
 #[derive(Debug, PartialEq, Serialize)]
 pub(crate) struct StoredWrite {
     operation: Option<StoredOperation>,
@@ -170,15 +171,17 @@ enum StoredOperation {
     Automatic(StoredEmpty),
 }
 
-impl From<&CellWrite> for StoredWrite {
-    fn from(write: &CellWrite) -> Self {
+impl StoredWrite {
+    /// `overridable` says whether the column has an automatic value of its own.
+    pub(crate) fn new(write: &CellWrite, overridable: bool) -> Self {
         Self {
             operation: write.operation.as_ref().map(|operation| match operation {
                 Operation::Value(value) => StoredOperation::Value(value.into()),
                 Operation::Manual(value) => StoredOperation::Manual(value.into()),
                 Operation::Automatic(_) => StoredOperation::Automatic(StoredEmpty {}),
                 Operation::AcceptLink(link) => {
-                    StoredOperation::Value(StoredCell::link(link.id, Some(link.reviewed_revision)))
+                    let link = StoredCell::link(link.id, Some(link.reviewed_revision));
+                    if overridable { StoredOperation::Manual(link) } else { StoredOperation::Value(link) }
                 }
             }),
         }
@@ -188,11 +191,13 @@ impl From<&CellWrite> for StoredWrite {
 /// The bytes one write adds to the saved hash of an insert. Those are its
 /// protobuf encoding, which a rename leaves alone. Only an accepted link has
 /// moved since, so it is written out in the fields it used to have.
-pub(crate) fn insert_hash_bytes(write: &CellWrite) -> Vec<u8> {
+pub(crate) fn insert_hash_bytes(write: &CellWrite, overridable: bool) -> Vec<u8> {
     #[derive(Clone, PartialEq, Message)]
     struct HashedWrite {
         #[prost(message, optional, tag = "13")]
         value: Option<HashedValue>,
+        #[prost(message, optional, tag = "14")]
+        manual: Option<HashedValue>,
     }
     #[derive(Clone, PartialEq, Message)]
     struct HashedValue {
@@ -207,15 +212,16 @@ pub(crate) fn insert_hash_bytes(write: &CellWrite) -> Vec<u8> {
         reviewed_revision: Option<i64>,
     }
     match &write.operation {
-        Some(Operation::AcceptLink(link)) => HashedWrite {
-            value: Some(HashedValue {
+        Some(Operation::AcceptLink(link)) => {
+            let link = HashedValue {
                 link: Some(HashedLink {
                     id: link.id,
                     reviewed_revision: Some(link.reviewed_revision),
                 }),
-            }),
+            };
+            let (value, manual) = if overridable { (None, Some(link)) } else { (Some(link), None) };
+            HashedWrite { value, manual }.encode_to_vec()
         }
-        .encode_to_vec(),
         _ => write.encode_to_vec(),
     }
 }

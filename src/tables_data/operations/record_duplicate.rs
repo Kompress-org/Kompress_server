@@ -327,11 +327,15 @@ fn copied_roots(
     Ok(roots)
 }
 
-fn payload_hash(request: &RecordDuplicateRequest, actor: Uuid) -> Result<Vec<u8>, Status> {
+/// `overridable` tells by its name in the request whether a column has an
+/// automatic value, which decides how an accepted link was counted before.
+fn payload_hash(
+    request: &RecordDuplicateRequest, actor: Uuid, overridable: impl Fn(&str) -> bool,
+) -> Result<Vec<u8>, Status> {
     // Protobuf map order is unspecified. A retry or confirmation may arrive
     // with an identical draft in a different wire order. The hash is saved, so
     // the values are counted as they are stored, not as the contract names them.
-    let fields = request.data.iter().map(|(name, write)| (name, StoredWrite::from(write)))
+    let fields = request.data.iter().map(|(name, write)| (name, StoredWrite::new(write, overridable(name))))
         .collect::<BTreeMap<_, _>>();
     let bytes = serde_json::to_vec(&(
         "duplicate-record", actor, &request.profile_name, &request.table_name,
@@ -912,7 +916,16 @@ async fn execute(
     mode: CopyMode<'_>,
 ) -> Result<(RecordDuplicateResponse, Option<Vec<IndexCommand>>), Status> {
     let (request, actor) = (writer.request, writer.actor);
-    let mut payload = payload_hash(request, actor)?;
+    require_data_scope(&mut **tx, &request.profile_name).await?;
+    let root = resolve_visible_table(&mut **tx, &request.profile_name, &request.table_name).await?;
+    let mut payload = {
+        let automatic = super::value_overrides::targets(&mut **tx, root.table_definition_id).await?;
+        let mappings = load_table_column_mappings(&mut **tx, root.table_definition_id, &[]).await.map_err(internal)?;
+        let names = ColumnNames::from_mappings(&mappings)?;
+        payload_hash(request, actor, |name| {
+            names.physical(name).is_ok_and(|physical| automatic.contains_key(physical))
+        })?
+    };
     let (operation, omitted): (Option<Uuid>, &[i64]) = match mode {
         CopyMode::Preview => (None, &[]),
         CopyMode::Confirm(key) => (Some(key), &[]),
@@ -921,8 +934,6 @@ async fn execute(
             (Some(key), tables)
         }
     };
-    require_data_scope(&mut **tx, &request.profile_name).await?;
-    let root = resolve_visible_table(&mut **tx, &request.profile_name, &request.table_name).await?;
     if let Some(key) = operation {
         for permission in [action::READ, action::INSERT] {
             rbac::authorize_catalogue_on(tx, writer.role, root.table_definition_id, permission).await?;
@@ -981,7 +992,7 @@ mod tests {
         };
         let actor = "11111111-2222-4333-8444-555555555555".parse().unwrap();
         let hash = |request: &RecordDuplicateRequest| {
-            data_encoding::HEXLOWER.encode(&payload_hash(request, actor).unwrap())
+            data_encoding::HEXLOWER.encode(&payload_hash(request, actor, |_| false).unwrap())
         };
         assert_eq!(hash(&request), "6d6cbf783dc9530605943fa1403fbfcca358fa880a86ac8b77a94472d6e04f65");
         let mut changed = request.clone();

@@ -93,7 +93,11 @@ pub(crate) async fn post_table_data_idempotent_with_options_for_timezone(
     user_timezone: &str,
     phone_country: Option<&str>,
 ) -> Result<PostTableDataResponse, Status> {
-    let request_hash = post_request_hash(&request, capability_options.as_ref());
+    let idempotency = PostIdempotency {
+        actor_id,
+        key: idempotency_key,
+        request: std::sync::Arc::new(request.clone()),
+    };
     post_table_data_with_script_engine(
         db_pool,
         request,
@@ -103,11 +107,7 @@ pub(crate) async fn post_table_data_idempotent_with_options_for_timezone(
         phone_country,
         capability_options,
         Some(actor_id),
-        Some(PostIdempotency {
-            actor_id,
-            key: idempotency_key,
-            request_hash,
-        }),
+        Some(idempotency),
     )
     .await
 }
@@ -116,12 +116,15 @@ pub(crate) async fn post_table_data_idempotent_with_options_for_timezone(
 struct PostIdempotency {
     actor_id: Uuid,
     key: Uuid,
-    request_hash: Vec<u8>,
+    request: std::sync::Arc<PostTableDataRequest>,
 }
 
+/// `overridable` tells by its name in the request whether a column has an
+/// automatic value, which decides how an accepted link was counted before.
 fn post_request_hash(
     request: &PostTableDataRequest,
     capability_options: Option<&crate::capabilities::RowOptions>,
+    overridable: impl Fn(&str) -> bool,
 ) -> Vec<u8> {
     fn hash_bytes(hasher: &mut Sha256, value: &[u8]) {
         hasher.update((value.len() as u64).to_be_bytes());
@@ -149,7 +152,8 @@ fn post_request_hash(
         hash_bytes(&mut hasher, name.as_bytes());
         // A single write contains no maps. Its encoding includes both the
         // operation and the typed payload, including an explicit manual empty.
-        hash_bytes(&mut hasher, &crate::catalog::shared::stored_cell::insert_hash_bytes(value));
+        let bytes = crate::catalog::shared::stored_cell::insert_hash_bytes(value, overridable(&name));
+        hash_bytes(&mut hasher, &bytes);
     }
 
     hasher.finalize().to_vec()
@@ -475,6 +479,9 @@ async fn prepare_post(
     };
     let resolved_row = parsed.resolve(tx, target, &accepted, None, site).await?;
     if let Some(idempotency) = idempotency {
+        let request_hash = post_request_hash(&idempotency.request, capability_options, |name| {
+            table_def.names.physical(name).is_ok_and(|physical| table_def.target(physical).is_some())
+        });
         let reserved = sqlx::query!(
             r#"INSERT INTO table_data_post_idempotency
                (actor_id, idempotency_key, profile_name, table_name, request_hash)
@@ -484,7 +491,7 @@ async fn prepare_post(
             idempotency.key,
             profile_name,
             &table_name,
-            &idempotency.request_hash,
+            &request_hash,
         )
         .execute(&mut **tx)
         .await
@@ -510,7 +517,7 @@ async fn prepare_post(
 
             if previous.profile_name != profile_name
                 || previous.table_name != table_name
-                || previous.request_hash != idempotency.request_hash
+                || previous.request_hash != request_hash
             {
                 return Err(crate::i18n::status(
                     tonic::Code::FailedPrecondition,
@@ -800,26 +807,26 @@ mod capability_tests {
         };
         let first = RowOptions::new(ModuleRowOptions::default(), b"first-choice".to_vec());
         let second = RowOptions::new(ModuleRowOptions::default(), b"second-choice".to_vec());
-        let hash = post_request_hash(&request, Some(&first));
-        assert_ne!(hash, post_request_hash(&request, Some(&second)));
-        assert_ne!(hash, post_request_hash(&request, None));
+        let hash = post_request_hash(&request, Some(&first), |_| false);
+        assert_ne!(hash, post_request_hash(&request, Some(&second), |_| false));
+        assert_ne!(hash, post_request_hash(&request, None, |_| false));
         request.data =
             HashMap::from([("b".to_string(), value("2")), ("a".to_string(), value("1"))]);
-        assert_eq!(hash, post_request_hash(&request, Some(&first.clone())));
+        assert_eq!(hash, post_request_hash(&request, Some(&first.clone()), |_| false));
         // The same digits as a number are a different request.
         request.data.insert(
             "a".to_string(),
             CellValue { kind: Some(Kind::Integer(1)) }.into(),
         );
-        assert_ne!(hash, post_request_hash(&request, Some(&first)));
+        assert_ne!(hash, post_request_hash(&request, Some(&first), |_| false));
         request.data.insert("a".into(), CellWrite::manual(CellValue { kind: Some(Kind::Text("1".into())) }));
-        assert_ne!(hash, post_request_hash(&request, Some(&first)));
+        assert_ne!(hash, post_request_hash(&request, Some(&first), |_| false));
         request.data.insert("a".into(), CellWrite::automatic());
-        let automatic = post_request_hash(&request, Some(&first));
+        let automatic = post_request_hash(&request, Some(&first), |_| false);
         request.data.insert("a".into(), CellWrite::manual(CellValue { kind: Some(Kind::Empty(Default::default())) }));
-        assert_ne!(automatic, post_request_hash(&request, Some(&first)));
+        assert_ne!(automatic, post_request_hash(&request, Some(&first), |_| false));
         request.data.remove("a");
-        assert_ne!(automatic, post_request_hash(&request, Some(&first)));
+        assert_ne!(automatic, post_request_hash(&request, Some(&first), |_| false));
     }
 }
 
