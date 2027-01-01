@@ -2,11 +2,11 @@
 use crate::auth::audit::{self, AuthEvent, AuthEventRecord};
 use crate::auth::error::AuthError;
 use crate::auth::identity::hash_password;
+use crate::column_types::email_address::is_valid_email_address;
 use crate::column_types::phone_number::validate_phone_country;
 use crate::column_types::temporal::validate_timezone;
 use crate::db::PgPool;
 use common::proto::kompress::auth::{AuthResponse, RegisterRequest};
-use email_address::EmailAddress;
 use tonic::{Response, Status};
 
 /// Self-registration always lands on `guest`, which holds nothing. Deciding
@@ -47,7 +47,7 @@ pub async fn register(
             "server-aae929110124",
         ));
     }
-    if !EmailAddress::is_valid(&payload.email) {
+    if !is_valid_email_address(&payload.email) {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-4eaf1d802905",
@@ -199,4 +199,43 @@ pub async fn register(
         email,
         role: user.role,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::register;
+    use crate::db::PgPool;
+    use common::proto::kompress::auth::RegisterRequest;
+    use tonic::Code;
+
+    /// The pool never connects, because the address is refused before the
+    /// database is asked whether it is taken.
+    #[tokio::test]
+    async fn an_address_that_only_looks_like_another_is_refused() {
+        let pool = PgPool::connect_lazy("postgres://localhost/register_test").unwrap();
+        for email in [
+            "\u{200B}admin@firma.sk",
+            "admin\u{A0}@firma.sk",
+            "\u{202E}admin@firma.sk",
+            "admin@firma.sk\u{FEFF}",
+            "Admin <admin@firma.sk>",
+        ] {
+            let error = register(
+                &pool,
+                RegisterRequest {
+                    username: "newcomer".to_string(),
+                    email: email.to_string(),
+                    password: "correct horse battery staple".to_string(),
+                    password_confirmation: "correct horse battery staple".to_string(),
+                    timezone: "UTC".to_string(),
+                    phone_country: "SK".to_string(),
+                },
+            )
+            .await
+            .unwrap_err();
+
+            assert_eq!(error.code(), Code::InvalidArgument, "{email:?}");
+            assert_eq!(error.message(), "Invalid email address", "{email:?}");
+        }
+    }
 }
