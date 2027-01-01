@@ -15,13 +15,16 @@ use std::{
 use common::proto::kompress::eshop as api;
 use tokio::{
     sync::{broadcast, mpsc},
-    time::{Instant, sleep_until},
+    time::{Instant, sleep, sleep_until},
 };
 use tokio_util::sync::CancellationToken;
 
 use super::{storage, sync};
 use crate::{
-    db::{DatabaseContext, notices::Notices},
+    db::{
+        DatabaseContext,
+        notices::{self, Notices},
+    },
     search::IndexCommand,
 };
 
@@ -93,11 +96,19 @@ impl SyncWorker {
     }
 }
 
-/// Profiles with marked rows.
-async fn sweep(db: &DatabaseContext) -> Result<Vec<i64>, sqlx::Error> {
-    sqlx::query_scalar("SELECT DISTINCT schema_id FROM eshop_outbox WHERE state = 'pending'")
-        .fetch_all(db.pool())
-        .await
+/// Profiles with marked rows. Tries until the database answers.
+async fn sweep(db: &DatabaseContext) -> Vec<i64> {
+    loop {
+        let schemas =
+            sqlx::query_scalar("SELECT DISTINCT schema_id FROM eshop_outbox WHERE state = 'pending'")
+                .fetch_all(db.pool())
+                .await;
+        match schemas {
+            Ok(schemas) => return schemas,
+            Err(error) => tracing::warn!(%error, "Cannot read what waits for the shop; trying again"),
+        }
+        sleep(notices::PAUSE).await;
+    }
 }
 
 /// Forward commit notices to the sender. A dropped connection is reopened, and
@@ -106,12 +117,8 @@ async fn listen(db: DatabaseContext, worker: Arc<SyncWorker>) {
     let mut notices = Notices::new(db.pool(), &[CHANNEL]);
     loop {
         notices.reconnect().await;
-        match sweep(&db).await {
-            Ok(schemas) => schemas.into_iter().for_each(|schema| worker.wake(schema)),
-            Err(error) => {
-                notices.lost(&error);
-                continue;
-            }
+        for schema in sweep(&db).await {
+            worker.wake(schema);
         }
         while let Some(notice) = notices.next().await {
             if let Ok(schema) = notice.payload().parse::<i64>() {
