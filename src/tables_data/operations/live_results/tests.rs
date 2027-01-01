@@ -856,6 +856,56 @@ async fn a_copied_value_stays_and_so_do_the_results_from_it(pool: sqlx::PgPool) 
 }
 
 #[sqlx::test(migrations = false)]
+async fn a_script_preview_reads_an_accepted_link_as_the_save_does(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("product", vec![column("price", "int")]).await;
+    f.define("order_line", vec![copied("product", "link(product)"), column("quantity", "int"), column("amount", "int")]).await;
+    f.formula(
+        "order_line", "amount",
+        r#"(decimal-mul (steel_get_column "product" "price") (steel_get_column "quantity"))"#,
+    ).await;
+    let pen = f.insert("product", vec![("price", int(3))]).await;
+    let pencil = f.insert("product", vec![("price", int(1))]).await;
+    let line = f.insert("order_line", vec![("product", link(pen)), ("quantity", int(2))]).await;
+    f.update("product", pen, vec![("price", int(9))]).await;
+    let current = f.revision("product", pen).await;
+
+    let preview = async |shown: Option<i64>, accepted: Option<AcceptLink>| {
+        let inputs = crate::table_script::hydrate_script_dependencies(
+            f.pool.pool(),
+            common::proto::kompress::table_script::HydrateScriptDependenciesRequest {
+                profile_name: PROFILE.into(),
+                table_name: "order_line".into(),
+                row_id: line,
+                row_data: shown.map(|id| ("product".into(), CellValue { kind: Some(Kind::Link(LinkValue { id })) }))
+                    .into_iter().collect(),
+                accepted_links: accepted.map(|link| ("product".into(), link)).into_iter().collect(),
+            },
+        ).await?;
+        Ok::<_, Status>(match inputs.columns[0].value.as_ref().unwrap().kind.as_ref().unwrap() {
+            Kind::Integer(price) => price.to_string(),
+            Kind::Decimal(price) => price.clone(),
+            other => panic!("{other:?}"),
+        })
+    };
+    let accept = |id, reviewed_revision| Some(AcceptLink { id, reviewed_revision });
+    assert_eq!(preview(Some(pen), None).await.unwrap(), "3", "an unchanged link keeps its copy");
+    assert_eq!(preview(Some(pen), accept(pen, current)).await.unwrap(), "9");
+    for (shown, accepted) in [(Some(pen), accept(pencil, 1)), (None, accept(pen, current)), (Some(pen), accept(pen, 0))] {
+        assert_eq!(preview(shown, accepted.clone()).await.unwrap_err().code(), Code::InvalidArgument, "{accepted:?}");
+    }
+
+    // An outdated review is refused by both, and what the preview showed is saved.
+    let save = |reviewed_revision| vec![("product", CellWrite {
+        operation: Some(Operation::AcceptLink(AcceptLink { id: pen, reviewed_revision })),
+    })];
+    let refused = f.try_update("order_line", line, save(current - 1)).await.unwrap_err();
+    assert_eq!(preview(Some(pen), accept(pen, current - 1)).await.unwrap_err().code(), refused.code());
+    f.update("order_line", line, save(current)).await;
+    assert_eq!(f.read("order_line", line, "amount").await, "18");
+}
+
+#[sqlx::test(migrations = false)]
 async fn manual_unlock_reviews_price_line_vat_and_invoice_before_saving(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
     f.invoice_tables(true).await;

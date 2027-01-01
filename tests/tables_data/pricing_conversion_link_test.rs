@@ -429,6 +429,35 @@ impl Fixture {
 
 #[tokio::test]
 #[serial(db)]
+async fn a_price_preview_accepts_only_the_reviewed_record_of_its_own_row() {
+    use common::proto::kompress::common::AcceptLink;
+    let f = Fixture::new(true, false, "EUR").await;
+    let binding = f.binding().await.unwrap();
+    f.published(&binding, "EUR").await;
+    let other = f.post("items", vec![("Name", text("Gadget"))]).await.unwrap().inserted_id;
+    let preview = |id, reviewed_revision, data: Vec<(&'static str, CellValue)>| {
+        f.pricing.preview_pricing(f.auth(PreviewPricingRequest {
+            profile_name: f.profile.clone(),
+            table_name: "sales".into(),
+            data: data.into_iter().map(|(key, value)| (key.into(), value)).collect(),
+            accepted_links: [("Item".into(), AcceptLink { id, reviewed_revision })].into(),
+            ..Default::default()
+        }))
+    };
+    let prices = preview(f.item, 1, f.sale("10")).await.unwrap().into_inner().prices;
+    assert_eq!(prices.len(), 1);
+
+    let without_item = f.sale("10").into_iter().filter(|(name, _)| *name != "Item").collect();
+    for refused in [preview(other, 1, f.sale("10")), preview(f.item, 1, without_item), preview(f.item, 0, f.sale("10"))] {
+        assert_eq!(refused.await.unwrap_err().code(), Code::InvalidArgument);
+    }
+    f.put("items", f.item, 1, vec![("Name", text("Widget 2"))]).await.unwrap();
+    assert_eq!(preview(f.item, 1, f.sale("10")).await.unwrap_err().code(), Code::FailedPrecondition);
+    preview(f.item, 2, f.sale("10")).await.unwrap();
+}
+
+#[tokio::test]
+#[serial(db)]
 async fn binding_provisions_a_read_only_companion_and_invalidates_cached_reads() {
     let f = Fixture::new(true, false, "EUR").await;
     let sale = f.post("sales", f.sale("10")).await.unwrap();
