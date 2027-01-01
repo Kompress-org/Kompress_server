@@ -45,7 +45,7 @@ async fn years(pool: PgPool) {
             .await;
         let row = line(source).await;
         api::ReviewRequest {
-            profile: OTHER.into(),
+            profile_name: OTHER.into(),
             connection: "receive".into(),
             source,
             answers: vec![api::Answer {
@@ -62,7 +62,7 @@ async fn years(pool: PgPool) {
             .list_sources(request(
                 f.actor,
                 api::SourcesRequest {
-                    profile: doc.profile.clone(),
+                    profile_name: doc.profile_name.clone(),
                     connection: doc.connection.clone(),
                     waiting_only,
                     ..Default::default()
@@ -78,7 +78,7 @@ async fn years(pool: PgPool) {
     let note = |day: &str, profile: &str| {
         Some(api::OtherYear {
             date: day.into(),
-            profile: profile.into(),
+            profile_name: profile.into(),
         })
     };
     let december = invoice(Cell::Temporal("2026-12-29".into()), "2027-01-08").await;
@@ -162,7 +162,7 @@ async fn years(pool: PgPool) {
     assert!(list(&december, true).await.unwrap().other_year.is_none());
 
     let mut first = december.clone();
-    first.profile = YEAR.into();
+    first.profile_name = YEAR.into();
     assert!(list(&first, true).await.is_none());
     let later = f.preview(&first).await.unwrap();
     assert_eq!(later.other_year, note("2026-12-29", OTHER));
@@ -182,7 +182,7 @@ async fn years(pool: PgPool) {
     sqlx::query("UPDATE table_connections SET name = 'other' WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)")
         .bind(OTHER).execute(db).await.unwrap();
     let mut unmatched = march;
-    unmatched.profile = YEAR.into();
+    unmatched.profile_name = YEAR.into();
     assert_eq!(
         list(&unmatched, true).await.unwrap().other_year,
         note("2027-03-31", "")
@@ -190,7 +190,7 @@ async fn years(pool: PgPool) {
 
     // Even outside all configured years, another profile's claim takes precedence.
     let mut claimed = outside.clone();
-    claimed.profile = YEAR.into();
+    claimed.profile_name = YEAR.into();
     let shown = f.preview(&claimed).await.unwrap();
     f.allow(&claimed, &shown).await.unwrap();
     let mut other = outside;

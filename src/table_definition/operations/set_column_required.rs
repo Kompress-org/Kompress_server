@@ -69,7 +69,7 @@ pub(crate) async fn execute_set_column_required(
             "server-aaaf3e18f081",
         ));
     }
-    if request.expected_row_version < 1 {
+    if request.expected_table_revision < 1 {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-4329f0cb8921",
@@ -102,12 +102,12 @@ pub(crate) async fn execute_set_column_required(
         source.storage.as_ref(),
     )
     .require(common::proto::kompress::table_definition::CatalogFeature::ColumnRequired)?;
-    if table.row_revision != request.expected_row_version {
+    if table.row_revision != request.expected_table_revision {
         return Err(crate::i18n::status_args(
             tonic::Code::FailedPrecondition,
             "server-template-7354ec7031c8",
             &[
-                ("v0", format!("{}", request.expected_row_version)),
+                ("v0", format!("{}", request.expected_table_revision)),
                 ("v1", format!("{}", table.row_revision)),
             ],
         ));
@@ -180,7 +180,7 @@ pub(crate) async fn execute_set_column_required(
             allowed_values.allow_empty = !request.required;
         }
     }
-    let row_version = crate::table_validation::repo::store_field_validation(
+    let table_revision = crate::table_validation::repo::store_field_validation(
         tx,
         table.id,
         &column.physical_name,
@@ -194,6 +194,6 @@ pub(crate) async fn execute_set_column_required(
         success: true,
         column_id: request.column_id,
         required: request.required,
-        row_version,
+        table_revision,
     })
 }

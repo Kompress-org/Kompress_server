@@ -1301,7 +1301,7 @@ mod linked_index {
         server::table_definition::set_row_display_columns(&pool,
             common::proto::kompress::table_definition::SetRowDisplayColumnsRequest {
                 profile_name: profile.clone(), table_name: "countries".into(),
-                row_display_columns: vec!["code".into()], expected_row_version: table_revision,
+                row_display_columns: vec!["code".into()], expected_table_revision: table_revision,
             }).await.unwrap();
         synchronize_search_index(&pool).await.unwrap();
         assert!(hits(&pool, &profile, Some("invoices"), "Newland").await.is_empty());

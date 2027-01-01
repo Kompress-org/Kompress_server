@@ -176,7 +176,7 @@ impl Fixture {
             .list_tables(request(
                 role,
                 p::ListTablesRequest {
-                    profile: self.profile().to_string(),
+                    profile_name: self.profile().to_string(),
                 },
             ))
             .await
@@ -194,7 +194,7 @@ impl Fixture {
             .inspect_schema(request(
                 role,
                 p::InspectSchemaRequest {
-                    profile: self.profile().to_string(),
+                    profile_name: self.profile().to_string(),
                     table: Some(text(table)),
                 },
             ))
@@ -215,7 +215,7 @@ impl Fixture {
             .explain_authority(request(
                 actor,
                 p::ExplainAuthorityRequest {
-                    profile: self.profile().to_string(),
+                    profile_name: self.profile().to_string(),
                     role: Some(text(target)),
                     resource: Some(p::PermissionResource {
                         kind: kind as i32,
@@ -244,26 +244,26 @@ impl Fixture {
                 })
             };
         }
-        record!(s.list_tables(request(role, p::ListTablesRequest { profile: profile() })));
-        record!(s.my_permissions(request(role, p::MyPermissionsRequest { profile: profile() })));
-        record!(s.accounting_state(request(role, p::AccountingStateRequest { profile: profile() })));
-        record!(s.module_status(request(role, p::ModuleStatusRequest { profile: profile(), module: None })));
-        record!(s.diagnostic_summary(request(role, p::DiagnosticSummaryRequest { profile: profile(), component: None })));
+        record!(s.list_tables(request(role, p::ListTablesRequest { profile_name: profile() })));
+        record!(s.my_permissions(request(role, p::MyPermissionsRequest { profile_name: profile() })));
+        record!(s.accounting_state(request(role, p::AccountingStateRequest { profile_name: profile() })));
+        record!(s.module_status(request(role, p::ModuleStatusRequest { profile_name: profile(), module: None })));
+        record!(s.diagnostic_summary(request(role, p::DiagnosticSummaryRequest { profile_name: profile(), component: None })));
         for key in [format!("{SENTINEL}_KEY"), "server-f963597ebb8f".to_string()] {
-            record!(s.explain_error(request(role, p::ExplainErrorRequest { profile: profile(), key })));
+            record!(s.explain_error(request(role, p::ExplainErrorRequest { profile_name: profile(), key })));
         }
         for query in [VISIBLE, HIDDEN, SENTINEL, "", "period", "table"] {
-            record!(s.search_help(request(role, p::SearchHelpRequest { profile: profile(), query: query.into() })));
+            record!(s.search_help(request(role, p::SearchHelpRequest { profile_name: profile(), query: query.into() })));
         }
         for table in [VISIBLE, HIDDEN, "does_not_exist"] {
-            record!(s.inspect_schema(request(role, p::InspectSchemaRequest { profile: profile(), table: Some(text(table)) })));
-            record!(s.inspect_validation(request(role, p::InspectValidationRequest { profile: profile(), table: Some(text(table)), column: None })));
+            record!(s.inspect_schema(request(role, p::InspectSchemaRequest { profile_name: profile(), table: Some(text(table)) })));
+            record!(s.inspect_validation(request(role, p::InspectValidationRequest { profile_name: profile(), table: Some(text(table)), column: None })));
             for field in ["note", "total", "id", "does_not_exist"] {
-                record!(s.explain_field(request(role, p::ExplainFieldRequest { profile: profile(), table: Some(text(table)), column: Some(text(field)) })));
+                record!(s.explain_field(request(role, p::ExplainFieldRequest { profile_name: profile(), table: Some(text(table)), column: Some(text(field)) })));
             }
             for action in [p::PermissionAction::Read, p::PermissionAction::Update] {
                 record!(s.explain_authority(request(role, p::ExplainAuthorityRequest {
-                    profile: profile(),
+                    profile_name: profile(),
                     role: Some(text("guest")),
                     resource: Some(p::PermissionResource { kind: p::ResourceKind::Table as i32, table: Some(text(table)), area: None }),
                     action: action as i32,
@@ -310,7 +310,7 @@ async fn ui_guide_accountant_is_limited_to_its_grants() {
         .inspect_schema(request(
             role,
             p::InspectSchemaRequest {
-                profile: fx.profile().to_string(),
+                profile_name: fx.profile().to_string(),
                 table: Some(text(VISIBLE)),
             },
         ))
@@ -327,7 +327,7 @@ async fn ui_guide_accountant_is_limited_to_its_grants() {
         .explain_field(request(
             role,
             p::ExplainFieldRequest {
-                profile: fx.profile().to_string(),
+                profile_name: fx.profile().to_string(),
                 table: Some(text(VISIBLE)),
                 column: Some(text("note")),
             },
@@ -343,7 +343,7 @@ async fn ui_guide_accountant_is_limited_to_its_grants() {
         .accounting_state(request(
             role,
             p::AccountingStateRequest {
-                profile: fx.profile().to_string(),
+                profile_name: fx.profile().to_string(),
             },
         ))
         .await
@@ -359,7 +359,7 @@ async fn ui_guide_accountant_is_limited_to_its_grants() {
         .diagnostic_summary(request(
             role,
             p::DiagnosticSummaryRequest {
-                profile: fx.profile().to_string(),
+                profile_name: fx.profile().to_string(),
                 component: None,
             },
         ))
@@ -380,7 +380,7 @@ async fn ui_guide_accounting_state_needs_journal_read() {
         .accounting_state(request(
             role,
             p::AccountingStateRequest {
-                profile: fx.profile().to_string(),
+                profile_name: fx.profile().to_string(),
             },
         ))
         .await
@@ -434,7 +434,7 @@ async fn ui_guide_admin_sees_structure_without_data() {
         .inspect_validation(request(
             admin,
             p::InspectValidationRequest {
-                profile: fx.profile().to_string(),
+                profile_name: fx.profile().to_string(),
                 table: Some(text(VISIBLE)),
                 column: None,
             },
@@ -507,7 +507,7 @@ async fn ui_guide_explain_authority_needs_role_area_and_rank() {
         .explain_authority(request(
             granted,
             p::ExplainAuthorityRequest {
-                profile: fx.profile().to_string(),
+                profile_name: fx.profile().to_string(),
                 role: Some(text(inherits)),
                 resource: Some(p::PermissionResource {
                     kind: p::ResourceKind::Table as i32,
@@ -544,7 +544,7 @@ async fn ui_guide_explain_error_echoes_nothing() {
         .explain_error(request(
             rbac::GUEST,
             p::ExplainErrorRequest {
-                profile: String::new(),
+                profile_name: String::new(),
                 key: format!("{SENTINEL}_KEY"),
             },
         ))
@@ -623,7 +623,7 @@ async fn ui_guide_diagnostics_report_broken_modules() {
         fx.service.diagnostic_summary(request(
             rbac::ADMIN,
             p::DiagnosticSummaryRequest {
-                profile: fx.profile().to_string(),
+                profile_name: fx.profile().to_string(),
                 component: None,
             },
         ))
@@ -646,7 +646,7 @@ async fn ui_guide_diagnostics_report_broken_modules() {
         .list_tables(request(
             rbac::ADMIN,
             p::ListTablesRequest {
-                profile: fx.profile().to_string(),
+                profile_name: fx.profile().to_string(),
             },
         ))
         .await
@@ -716,7 +716,7 @@ async fn ui_guide_requires_a_session() {
     let result = fx
         .service
         .list_tables(Request::new(p::ListTablesRequest {
-            profile: fx.profile().to_string(),
+            profile_name: fx.profile().to_string(),
         }))
         .await;
     assert_eq!(result.unwrap_err().code(), tonic::Code::Unauthenticated);

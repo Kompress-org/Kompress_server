@@ -1345,7 +1345,7 @@ async fn company_sources_ignore_old_lists_for_writes_links_settings_and_year_cop
     let error = server::table_definition::set_column_option_aliases(&db, td::SetColumnOptionAliasesRequest {
         profile_name: "first".into(), table_name: "adresar".into(),
         column_id: detail.column_behaviors["Firma source"].column_id,
-        expected_row_version: detail.row_version, aliases: Vec::new(),
+        expected_table_revision: detail.table_revision, aliases: Vec::new(),
     }).await.unwrap_err();
     assert!(error.message().contains("adresar.Firma source"));
     // The Validation page always sends every rule, with no list when none was entered.

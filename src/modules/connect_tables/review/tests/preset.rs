@@ -57,7 +57,7 @@ async fn source_warnings_follow_the_global_record_without_blocking_allow(pool: P
     let actor = fixture::reviewer(&db).await;
     let source = serde_json::json!({"name": "received_invoices", "global": true});
     let definition = serde_json::from_value(serde_json::json!({
-        "profile": year, "name": "receive", "source": source,
+        "profile_name": year, "name": "receive", "source": source,
         "groups": [{
             "key": "document", "main": "receipt", "link_back": {"name": "Original"},
             "targets": [{
@@ -80,7 +80,7 @@ async fn source_warnings_follow_the_global_record_without_blocking_allow(pool: P
         ]).await
     };
     let review = api::ReviewRequest {
-        profile: year.into(), connection: "receive".into(), source: invoice("Ab-7", "SK2020123456", "VAT").await,
+        profile_name: year.into(), connection: "receive".into(), source: invoice("Ab-7", "SK2020123456", "VAT").await,
         ..Default::default()
     };
     invoice("Ab-7", "SK2020123456", "0088").await;
@@ -212,7 +212,7 @@ async fn installed(pool: PgPool) -> (Fixture, xml::Writer, api::Connection) {
         .list_connections(request(
             admin,
             api::ConnectionsRequest {
-                profile: YEAR.into(),
+                profile_name: YEAR.into(),
             },
         ))
         .await
@@ -262,7 +262,7 @@ async fn receive_preset(pool: PgPool) {
             .await
             .unwrap();
         api::ReviewRequest {
-            profile: YEAR.into(),
+            profile_name: YEAR.into(),
             connection: saved.name.clone(),
             source: imported.record.expect("imported invoice").record_id,
             ..Default::default()
@@ -539,7 +539,7 @@ async fn receive_preset(pool: PgPool) {
     let put = api::PutConnectionRequest { connection: Some(changed), ..Default::default() };
     assert_eq!(setup.put_connection(request(admin, put)).await.unwrap_err().code(), Code::FailedPrecondition);
     let remove = api::DeleteConnectionRequest {
-        profile: YEAR.into(),
+        profile_name: YEAR.into(),
         name: saved.name.clone(),
         revision: saved.revision,
     };
@@ -643,7 +643,7 @@ async fn discounts(pool: PgPool) {
             .await
             .unwrap();
         let mut request = api::ReviewRequest {
-            profile: YEAR.into(),
+            profile_name: YEAR.into(),
             connection: saved.name.clone(),
             source: imported.record.unwrap().record_id,
             ..Default::default()

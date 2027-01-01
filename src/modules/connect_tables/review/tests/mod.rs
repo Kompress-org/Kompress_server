@@ -201,7 +201,7 @@ async fn receive(pool: PgPool) {
     );
     assert!(f.allow(&first, &shown).await.is_err());
     let other = api::ReviewRequest {
-        profile: OTHER.into(),
+        profile_name: OTHER.into(),
         ..first.clone()
     };
     assert!(
@@ -347,7 +347,7 @@ async fn receive(pool: PgPool) {
         .reopen_row(request(
             f.actor,
             api::ReopenRowRequest {
-                profile: YEAR.into(),
+                profile_name: YEAR.into(),
                 connection: "receive".into(),
                 group: "goods".into(),
                 source_row: transport.answers[0].source_row,
@@ -394,7 +394,7 @@ async fn receive(pool: PgPool) {
     assert!(!guess.rows[1].questions.iter().any(|q| q.key == "rate"));
     assert_eq!(target(&guess, "receipt").cells[2].after, money("1.25"));
     let page = api::SourcesRequest {
-        profile: YEAR.into(),
+        profile_name: YEAR.into(),
         connection: "receive".into(),
         waiting_only: true,
         limit: 1,
@@ -450,7 +450,7 @@ async fn receive(pool: PgPool) {
     left.answers[0].rows.insert("item".into(), item);
     left.answers[0].choice = api::Choice::Create.into();
     let mut right = api::ReviewRequest {
-        profile: OTHER.into(),
+        profile_name: OTHER.into(),
         ..left.clone()
     };
     right.answers[0].rows.insert("item".into(), other_item);

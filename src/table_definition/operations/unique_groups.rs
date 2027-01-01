@@ -28,7 +28,7 @@ pub async fn set_table_unique_groups(
         &mut tx,
         &request.profile_name,
         &request.table_name,
-        request.expected_row_version,
+        request.expected_table_revision,
     )
     .await?;
     let id = table.table_definition_id;
@@ -46,7 +46,7 @@ pub async fn set_table_unique_groups(
         source.storage.as_ref(),
     )
     .require(CatalogFeature::Indexes)?;
-    let (unique_groups, row_version) = replace(
+    let (unique_groups, table_revision) = replace(
         &mut tx,
         id,
         &table.schema_name,
@@ -58,7 +58,7 @@ pub async fn set_table_unique_groups(
     Ok(SetTableUniqueGroupsResponse {
         success: true,
         unique_groups,
-        row_version,
+        table_revision,
     })
 }
 

@@ -2743,7 +2743,7 @@ pub(super) mod database {
             profile_name: PROFILE.into(),
             table_name: "einvoice_attachments".into(),
             new_table_name: "issued_files".into(),
-            expected_row_version: crate::catalog::repo::tables::row_revision_by_id(&pool, attachments).await.unwrap().unwrap(),
+            expected_table_revision: crate::catalog::repo::tables::row_revision_by_id(&pool, attachments).await.unwrap().unwrap(),
             ..Default::default()
         }).await.unwrap();
         if rbac::init_rbac(&pool).await.is_err() {
@@ -3008,7 +3008,7 @@ pub(super) mod database {
         let set_groups = async |unique_groups: Vec<td::UniqueGroup>| {
             crate::table_definition::set_table_unique_groups(&db, td::SetTableUniqueGroupsRequest {
                 profile_name: "global".into(), table_name: RECEIVED.into(), unique_groups,
-                expected_row_version: crate::catalog::repo::tables::row_revision_by_id(&pool, table).await.unwrap().unwrap(),
+                expected_table_revision: crate::catalog::repo::tables::row_revision_by_id(&pool, table).await.unwrap().unwrap(),
             }).await.unwrap();
         };
         set_groups(vec![td::UniqueGroup {

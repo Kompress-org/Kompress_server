@@ -326,8 +326,8 @@ impl Shown<'_> {
             }
             let quantity = held.iter().find(|held| held.measure == Measure::Quantity);
             links.push(api::ChecklistLink {
-                profile: column.profile.clone(),
-                table: column.table_name.clone(),
+                profile_name: column.profile.clone(),
+                table_name: column.table_name.clone(),
                 record: link.record_id,
                 display: self.labels.get(&record).cloned().unwrap_or_default(),
                 quantity: quantity
@@ -381,8 +381,8 @@ impl Shown<'_> {
         let column = columns
             .find(|column| column.id == same.column && self.readable.contains(&column.table))?;
         Some(api::LinkableRecord {
-            profile: column.profile.clone(),
-            table: column.table_name.clone(),
+            profile_name: column.profile.clone(),
+            table_name: column.table_name.clone(),
             column: column.name.clone(),
             record: same.record,
             display: same.name.clone(),
@@ -405,8 +405,8 @@ impl Shown<'_> {
                     .flatten();
                 let link = (column.name.clone(), item.row.1.to_string());
                 api::LinkTarget {
-                    profile: column.profile.clone(),
-                    table: column.table_name.clone(),
+                    profile_name: column.profile.clone(),
+                    table_name: column.table_name.clone(),
                     column: column.name.clone(),
                     values: values
                         .map(|(name, value)| (name.clone(), value.clone()))

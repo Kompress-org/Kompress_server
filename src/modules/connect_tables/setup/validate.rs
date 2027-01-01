@@ -111,7 +111,7 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
                 return Err(problem("server-connect-reference", &back.name));
             }
             if back.id == 0 {
-                changes.link(&def.profile, owner, back, current);
+                changes.link(&def.profile_name, owner, back, current);
             } else {
                 writable(catalog, back.id)?;
                 Type::link(current)
@@ -275,7 +275,7 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
                 }
             }
             if owner.id == 0 {
-                changes.memory(&def.profile, owner, fields, memory.keys.len())?;
+                changes.memory(&def.profile_name, owner, fields, memory.keys.len())?;
             } else {
                 let keys = fields[..memory.keys.len()]
                     .iter()

@@ -44,7 +44,7 @@ fn pair(target: &str, source: &str, enclosing: Option<&str>) -> api::XmlLinkPair
 
 fn supplier() -> api::XmlLinkRule {
     api::XmlLinkRule {
-        table: "bills".into(),
+        table_name: "bills".into(),
         link_column: "Supplier".into(),
         pairs: vec![
             pair("Scheme", "Seller scheme", None),
@@ -157,7 +157,7 @@ async fn optional_link_misses_are_kept_separately(pool: sqlx::PgPool) {
         assert_eq!(reports.len(), 1);
         let report = &reports[0];
         assert_eq!(report.reason(), reason);
-        assert_eq!(report.table, "bills");
+        assert_eq!(report.table_name, "bills");
         assert_eq!(report.row_id, result.record.unwrap().record_id);
         assert_eq!(report.link_column, "Vendor");
         assert_eq!(report.values[1].target_column, "Endpoint");
@@ -197,7 +197,7 @@ async fn child_matches_enclosing_seller_and_own_number_including_earlier_insert(
     });
     layout.nodes.push(field("Ref/ID", "Referenced"));
     let rule = api::XmlLinkRule {
-        table: "refs".into(),
+        table_name: "refs".into(),
         link_column: "Original".into(),
         pairs: vec![
             pair("Seller scheme", "Seller scheme", Some("bills")),
@@ -252,7 +252,7 @@ async fn child_matches_enclosing_seller_and_own_number_including_earlier_insert(
     let reports = result.import.unwrap().unfilled_links;
     assert_eq!(reports.len(), 1);
     assert_eq!(reports[0].row_id, ids[2]);
-    assert_eq!(reports[0].table, "refs");
+    assert_eq!(reports[0].table_name, "refs");
 }
 
 #[sqlx::test(migrations = false)]

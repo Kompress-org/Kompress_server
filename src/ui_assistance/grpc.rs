@@ -49,7 +49,7 @@ impl UiAssistance for UiAssistanceService {
         &self,
         request: Request<p::ListTablesRequest>,
     ) -> Result<Response<p::Tables>, Status> {
-        let profile = request.get_ref().profile.clone();
+        let profile = request.get_ref().profile_name.clone();
         let (_, ctx) = self.context(&request, &profile).await?;
         Ok(Response::new(guidance::tables(&ctx).into()))
     }
@@ -58,7 +58,7 @@ impl UiAssistance for UiAssistanceService {
         &self,
         request: Request<p::ExplainFieldRequest>,
     ) -> Result<Response<p::FieldExplanation>, Status> {
-        let profile = request.get_ref().profile.clone();
+        let profile = request.get_ref().profile_name.clone();
         let (_, ctx) = self.context(&request, &profile).await?;
         let payload = request.into_inner();
         let table = name(payload.table)?;
@@ -81,7 +81,7 @@ impl UiAssistance for UiAssistanceService {
         &self,
         request: Request<p::SearchHelpRequest>,
     ) -> Result<Response<p::HelpResults>, Status> {
-        let profile = request.get_ref().profile.clone();
+        let profile = request.get_ref().profile_name.clone();
         let (_, ctx) = self.context(&request, &profile).await?;
         Ok(Response::new(
             guidance::help(&ctx, &request.get_ref().query).into(),
@@ -92,7 +92,7 @@ impl UiAssistance for UiAssistanceService {
         &self,
         request: Request<p::MyPermissionsRequest>,
     ) -> Result<Response<p::Permissions>, Status> {
-        let profile = request.get_ref().profile.clone();
+        let profile = request.get_ref().profile_name.clone();
         let (role, ctx) = self.context(&request, &profile).await?;
         Ok(Response::new(
             authority::permissions(&role, &profile, &ctx)?.into(),
@@ -103,7 +103,7 @@ impl UiAssistance for UiAssistanceService {
         &self,
         request: Request<p::AccountingStateRequest>,
     ) -> Result<Response<p::AccountingState>, Status> {
-        let profile = request.get_ref().profile.clone();
+        let profile = request.get_ref().profile_name.clone();
         let (_, ctx) = self.context(&request, &profile).await?;
         let state = accounting::state(&self.pool, &profile, &ctx).await?;
         Ok(Response::new(state.into()))
@@ -113,7 +113,7 @@ impl UiAssistance for UiAssistanceService {
         &self,
         request: Request<p::ModuleStatusRequest>,
     ) -> Result<Response<p::Modules>, Status> {
-        let profile = request.get_ref().profile.clone();
+        let profile = request.get_ref().profile_name.clone();
         let (_, ctx) = self.context(&request, &profile).await?;
         let module = request.into_inner().module;
         if module.as_deref().is_some_and(|id| !is_slug(id)) {
@@ -128,7 +128,7 @@ impl UiAssistance for UiAssistanceService {
         &self,
         request: Request<p::InspectSchemaRequest>,
     ) -> Result<Response<p::Schema>, Status> {
-        let profile = request.get_ref().profile.clone();
+        let profile = request.get_ref().profile_name.clone();
         let (_, ctx) = self.context(&request, &profile).await?;
         let table = name(request.into_inner().table)?;
         let schema = metadata::schema(&self.pool, &ctx, &table).await?;
@@ -139,7 +139,7 @@ impl UiAssistance for UiAssistanceService {
         &self,
         request: Request<p::ExplainAuthorityRequest>,
     ) -> Result<Response<p::Authority>, Status> {
-        let profile = request.get_ref().profile.clone();
+        let profile = request.get_ref().profile_name.clone();
         let (role, ctx) = self.context(&request, &profile).await?;
         let payload = request.into_inner();
         let target = name(payload.role)?;
@@ -164,7 +164,7 @@ impl UiAssistance for UiAssistanceService {
         &self,
         request: Request<p::InspectValidationRequest>,
     ) -> Result<Response<p::Validation>, Status> {
-        let profile = request.get_ref().profile.clone();
+        let profile = request.get_ref().profile_name.clone();
         let (_, ctx) = self.context(&request, &profile).await?;
         let payload = request.into_inner();
         let table = name(payload.table)?;
@@ -177,7 +177,7 @@ impl UiAssistance for UiAssistanceService {
         &self,
         request: Request<p::DiagnosticSummaryRequest>,
     ) -> Result<Response<p::Diagnostics>, Status> {
-        let profile = request.get_ref().profile.clone();
+        let profile = request.get_ref().profile_name.clone();
         let role = crate::auth::rbac::role_of(&self.pool, &request).await?;
         // The one tool whose answer is that the modules do not load.
         let ctx =

@@ -538,19 +538,19 @@ async fn remove_generated(tx: &mut Transaction<'_, Postgres>, tables: &[Deletion
         for blocker in plan.blockers {
             if matches!(blocker.kind(), Blocker::IncomingLink | Blocker::CarriedTable)
                 && tables.iter().any(|member| member.schema_id == table.schema_id
-                    && member.profile_name == blocker.profile_name && member.table_name == blocker.table)
+                    && member.profile_name == blocker.profile_name && member.table_name == blocker.table_name)
             {
                 continue;
             }
             if matches!(blocker.kind(), Blocker::HasRows | Blocker::RowHistory) {
                 return Err(blocked("server-document-delete-data", target));
             }
-            let source = if blocker.table.is_empty() {
+            let source = if blocker.table_name.is_empty() {
                 table_deletion_plan::blocker_message(&blocker)?
             } else if blocker.column.is_empty() {
-                format!("{}.{}", blocker.profile_name, blocker.table)
+                format!("{}.{}", blocker.profile_name, blocker.table_name)
             } else {
-                format!("{}.{}.{}", blocker.profile_name, blocker.table, blocker.column)
+                format!("{}.{}.{}", blocker.profile_name, blocker.table_name, blocker.column)
             };
             return Err(crate::i18n::status_args(Code::FailedPrecondition, "server-document-delete-dependency",
                 &[("table", target), ("source", source)]));

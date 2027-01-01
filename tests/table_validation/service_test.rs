@@ -131,14 +131,14 @@ async fn update_field_validation_persists_and_get_returns_canonical_config() {
                 pattern: Some(PatternRules {
                     rules: vec![PatternRule {
                         position: Some(PatternPosition {
-                            kind: PatternPositionKind::PatternPositionSingle as i32,
+                            kind: PatternPositionKind::Single as i32,
                             single: 0,
                             start: 0,
                             end: 0,
                             positions: vec![],
                         }),
                         constraint: Some(CharacterConstraint {
-                            kind: CharacterConstraintKind::CharacterConstraintAlphabetic as i32,
+                            kind: CharacterConstraintKind::Alphabetic as i32,
                             exact: None,
                             one_of: vec![],
                             regex: None,
@@ -451,14 +451,14 @@ async fn replace_table_validation_removes_omitted_fields() {
                 pattern: Some(PatternRules {
                     rules: vec![PatternRule {
                         position: Some(PatternPosition {
-                            kind: PatternPositionKind::PatternPositionRange as i32,
+                            kind: PatternPositionKind::Range as i32,
                             single: 0,
                             start: 0,
                             end: 2,
                             positions: vec![],
                         }),
                         constraint: Some(CharacterConstraint {
-                            kind: CharacterConstraintKind::CharacterConstraintRegex as i32,
+                            kind: CharacterConstraintKind::Regex as i32,
                             exact: None,
                             one_of: vec![],
                             regex: Some("^[A-Z]$".into()),
@@ -600,14 +600,14 @@ async fn validation_set_applies_resolved_rules_to_field() {
                     pattern: Some(PatternRules {
                         rules: vec![PatternRule {
                             position: Some(PatternPosition {
-                                kind: PatternPositionKind::PatternPositionFrom as i32,
+                                kind: PatternPositionKind::From as i32,
                                 single: 0,
                                 start: 0,
                                 end: 0,
                                 positions: vec![],
                             }),
                             constraint: Some(CharacterConstraint {
-                                kind: CharacterConstraintKind::CharacterConstraintNumeric as i32,
+                                kind: CharacterConstraintKind::Numeric as i32,
                                 exact: None,
                                 one_of: vec![],
                                 regex: None,

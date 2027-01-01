@@ -54,7 +54,7 @@ impl Plan {
         preferences: &UserTablePreferences,
         relations: &mut HashMap<i64, Arc<Relation>>,
     ) -> Result<api::Allowed> {
-        let profile = definition.profile.as_str();
+        let profile = definition.profile_name.as_str();
         let mut allowed = api::Allowed::default();
         for edit in self.edits {
             let table = edit.table;

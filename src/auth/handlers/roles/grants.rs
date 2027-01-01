@@ -257,29 +257,29 @@ pub async fn list_grantable_objects(
     let mut objects = vec![
         GrantableObject {
             object: rbac::ALL_DATA.to_string(),
-            profile: String::new(),
-            table: String::new(),
+            profile_name: String::new(),
+            table_name: String::new(),
             kind: "global_data".to_string(),
             allowed_actions: allowed_actions.clone(),
         },
         GrantableObject {
             object: rbac::ALL_JOURNALS.to_string(),
-            profile: String::new(),
-            table: String::new(),
+            profile_name: String::new(),
+            table_name: String::new(),
             kind: "global_journal".to_string(),
             allowed_actions: allowed_actions.clone(),
         },
         GrantableObject {
             object: rbac::ALL_EXCHANGE_RATES.to_string(),
-            profile: String::new(),
-            table: String::new(),
+            profile_name: String::new(),
+            table_name: String::new(),
             kind: "global_exchange_rates".to_string(),
             allowed_actions: exchange_rate_actions.clone(),
         },
         GrantableObject {
             object: rbac::INTERNAL_ERROR_DETAILS.to_string(),
-            profile: String::new(),
-            table: String::new(),
+            profile_name: String::new(),
+            table_name: String::new(),
             kind: "diagnostics".to_string(),
             allowed_actions: if target_kind == RoleKind::Data {
                 vec![rbac::action::DENY_READ.to_string()]
@@ -291,16 +291,16 @@ pub async fn list_grantable_objects(
 
     objects.push(GrantableObject {
         object: rbac::profile_object(GLOBAL_SCHEMA_NAME),
-        profile: GLOBAL_SCHEMA_NAME.to_string(),
-        table: String::new(),
+        profile_name: GLOBAL_SCHEMA_NAME.to_string(),
+        table_name: String::new(),
         kind: "profile".to_string(),
         allowed_actions: allowed_actions.clone(),
     });
     for table in global_tables {
         objects.push(GrantableObject {
             object: rbac::table_object(GLOBAL_SCHEMA_NAME, &table),
-            profile: GLOBAL_SCHEMA_NAME.to_string(),
-            table,
+            profile_name: GLOBAL_SCHEMA_NAME.to_string(),
+            table_name: table,
             kind: "table".to_string(),
             allowed_actions: allowed_actions.clone(),
         });
@@ -310,38 +310,38 @@ pub async fn list_grantable_objects(
         if target_kind == RoleKind::Data {
             objects.push(GrantableObject {
                 object: rbac::templates_object(&profile),
-                profile: profile.clone(),
-                table: String::new(),
+                profile_name: profile.clone(),
+                table_name: String::new(),
                 kind: "templates".into(),
                 allowed_actions: vec![rbac::action::CREATE_DELETE.into()],
             });
         }
         objects.push(GrantableObject {
             object: rbac::profile_object(&profile),
-            profile: profile.clone(),
-            table: String::new(),
+            profile_name: profile.clone(),
+            table_name: String::new(),
             kind: "profile".to_string(),
             allowed_actions: allowed_actions.clone(),
         });
         objects.push(GrantableObject {
             object: rbac::journal_object(&profile),
-            profile: profile.clone(),
-            table: String::new(),
+            profile_name: profile.clone(),
+            table_name: String::new(),
             kind: "journal".to_string(),
             allowed_actions: allowed_actions.clone(),
         });
         objects.push(GrantableObject {
             object: rbac::exchange_rate_object(&profile),
-            profile: profile.clone(),
-            table: String::new(),
+            profile_name: profile.clone(),
+            table_name: String::new(),
             kind: "exchange_rates".to_string(),
             allowed_actions: exchange_rate_actions.clone(),
         });
         for table in tables {
             objects.push(GrantableObject {
                 object: rbac::table_object(&profile, &table),
-                profile: profile.clone(),
-                table,
+                profile_name: profile.clone(),
+                table_name: table,
                 kind: "table".to_string(),
                 allowed_actions: allowed_actions.clone(),
             });

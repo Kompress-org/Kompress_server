@@ -3,7 +3,7 @@
 use super::*;
 
 fn tables(created: &[api::ChecklistLink]) -> Vec<&str> {
-    created.iter().map(|link| link.table.as_str()).collect()
+    created.iter().map(|link| link.table_name.as_str()).collect()
 }
 
 #[sqlx::test(migrations = false)]
@@ -34,7 +34,7 @@ async fn everything_certain_is_created_and_the_rest_stays_open_with_a_reason(poo
     let target = lines[1]
         .targets
         .iter()
-        .find(|target| target.table == "Goods")
+        .find(|target| target.table_name == "Goods")
         .unwrap();
     let mut values = target
         .values
@@ -54,7 +54,7 @@ async fn everything_certain_is_created_and_the_rest_stays_open_with_a_reason(poo
     let other = lines[1]
         .targets
         .iter()
-        .find(|target| target.table == "Issues")
+        .find(|target| target.table_name == "Issues")
         .unwrap();
     assert_eq!(other.values.keys().collect::<Vec<_>>(), ["Line"]);
     let amounts = &of(&checklist, Kind::Document)[0].targets[0].values;
@@ -70,7 +70,7 @@ async fn everything_certain_is_created_and_the_rest_stays_open_with_a_reason(poo
     );
     assert_eq!(
         (
-            created.created[0].profile.as_str(),
+            created.created[0].profile_name.as_str(),
             created.created[0].display.as_str()
         ),
         (YEAR, "INV-7")
@@ -231,7 +231,7 @@ async fn a_box_stays_open_when_nobody_told_what_is_in_it(pool: PgPool) {
     let goods = lines[0]
         .targets
         .iter()
-        .find(|target| target.table == "Goods")
+        .find(|target| target.table_name == "Goods")
         .unwrap();
     assert!(goods.values.contains_key("Name") && !goods.values.contains_key("Count"));
     assert!(lines[1].not_certain.is_empty());
@@ -382,7 +382,7 @@ async fn with_partners(case: &Case) {
     let partner = json!({"kind": {"Row": "partner"}});
     let tax = json!({"column": {"name": "Tax"}, "value": read("received_invoices", "Seller electronic address")});
     let definition = json!({
-        "profile": YEAR, "name": "papers", "source": table("received_invoices"),
+        "profile_name": YEAR, "name": "papers", "source": table("received_invoices"),
         "groups": [
             {
                 "key": "partner", "main": "partner",
@@ -507,7 +507,7 @@ async fn with_a_linked_bill(case: &Case) -> (i64, String) {
     };
     let bill = json!({"column": {"name": "Bill"}, "value": {"kind": {"Row": "bill"}}});
     let definition = json!({
-        "profile": YEAR, "name": "bills", "source": table("received_invoices"),
+        "profile_name": YEAR, "name": "bills", "source": table("received_invoices"),
         "groups": [
             {
                 "key": "document", "main": "bill", "link_back": {"name": "Document"},
@@ -623,7 +623,7 @@ async fn the_review_suggests_no_pieces_for_a_box_and_remembers_only_a_typed_numb
     let read = |name: &str| json!({"kind": {"Source": {"table": lines, "name": name}}});
     let pieces = json!({"kind": {"Ask": {"key": "pieces", "label": "Pieces", "initial": {"kind": {"Fixed": {"kind": {"Decimal": "1"}}}}}}});
     let definition = json!({
-        "profile": YEAR, "name": "goods", "source": {"name": "received_invoices", "global": true},
+        "profile_name": YEAR, "name": "goods", "source": {"name": "received_invoices", "global": true},
         "groups": [{
             "key": "goods", "main": "delivery", "link_back": {"name": "Line"}, "each": {"table": lines, "name": "Invoice"},
             "targets": [
@@ -670,7 +670,7 @@ async fn the_review_suggests_no_pieces_for_a_box_and_remembers_only_a_typed_numb
             ..Default::default()
         });
     let mut input = connected::ReviewRequest {
-        profile: YEAR.into(),
+        profile_name: YEAR.into(),
         connection: "goods".into(),
         source: checklist.document.as_ref().unwrap().record_id.unwrap(),
         answers: answers.collect(),
@@ -809,7 +809,7 @@ async fn with_accounts(case: &Case) {
     let tax = pair("Tax", "Seller electronic address");
     let partner = json!({"column": {"name": "Partner"}, "value": {"kind": {"Row": "partner"}}});
     let definition = json!({
-        "profile": YEAR, "name": "accounts", "source": table("received_invoices"),
+        "profile_name": YEAR, "name": "accounts", "source": table("received_invoices"),
         "groups": [{
             "key": "document", "main": "paper", "link_back": {"name": "Document"},
             "targets": [

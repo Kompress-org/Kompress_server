@@ -196,7 +196,7 @@ async fn an_existing_link_becomes_unique() {
             table_name: RECEIPTS.to_string(),
             column_id: receipts.column_behaviors[LINK_ALIAS].column_id,
             unique: true,
-            expected_row_version: receipts.row_version,
+            expected_table_revision: receipts.table_revision,
         },
     )
     .await

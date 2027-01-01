@@ -201,7 +201,7 @@ impl Fixture {
             .await;
             let mut def: api::Connection =
                 serde_json::from_str(include_str!("receipts.json")).unwrap();
-            def.profile = profile.into();
+            def.profile_name = profile.into();
             let mut tx = db.begin().await.unwrap();
             setup::put(&mut tx, def, "").await.unwrap();
             tx.commit().await.unwrap();
@@ -272,7 +272,7 @@ impl Fixture {
             )
             .await;
         api::ReviewRequest {
-            profile: YEAR.into(),
+            profile_name: YEAR.into(),
             connection: "receive".into(),
             source,
             answers: vec![api::Answer {

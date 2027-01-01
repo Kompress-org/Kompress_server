@@ -24,8 +24,8 @@ async fn a_link_counts_because_of_what_it_points_to(pool: PgPool) {
     let target = &checklist.items[0].targets[0];
     assert_eq!(
         (
-            target.profile.as_str(),
-            target.table.as_str(),
+            target.profile_name.as_str(),
+            target.table_name.as_str(),
             target.column.as_str()
         ),
         (YEAR, "Bills", "Document")
@@ -48,7 +48,7 @@ async fn a_link_counts_because_of_what_it_points_to(pool: PgPool) {
     assert_eq!(progress(&checklist), (1, 1));
     let link = &checklist.items[0].links[0];
     assert_eq!(
-        (link.table.as_str(), link.record, link.display.as_str()),
+        (link.table_name.as_str(), link.record, link.display.as_str()),
         ("Bills", bill, "2026/1")
     );
     assert_eq!(checklist.items[0].targets[0].column, "eInvoice");
@@ -126,7 +126,7 @@ async fn a_shared_table_never_counts_and_another_year_does(pool: PgPool) {
         checklist.items[0]
             .targets
             .iter()
-            .map(|target| target.table.as_str())
+            .map(|target| target.table_name.as_str())
             .collect::<Vec<_>>(),
         ["Bills"]
     );
@@ -148,7 +148,7 @@ async fn a_shared_table_never_counts_and_another_year_does(pool: PgPool) {
     assert_eq!(progress(&checklist), (1, 1));
     let link = &checklist.items[0].links[0];
     assert_eq!(
-        (link.profile.as_str(), link.table.as_str(), link.record),
+        (link.profile_name.as_str(), link.table_name.as_str(), link.record),
         (LATER, "Papers", paper)
     );
     // Only tables of the chosen year are offered.
@@ -156,7 +156,7 @@ async fn a_shared_table_never_counts_and_another_year_does(pool: PgPool) {
         checklist.items[0]
             .targets
             .iter()
-            .all(|target| target.profile == YEAR)
+            .all(|target| target.profile_name == YEAR)
     );
 }
 
@@ -187,7 +187,7 @@ async fn a_document_of_any_type_is_linked_marked_and_approved_by_hand(pool: PgPo
         assert!(
             of(&checklist, Kind::Line)
                 .iter()
-                .all(|line| line.links[0].table == table)
+                .all(|line| line.links[0].table_name == table)
         );
         for item in checklist.items.iter().filter(|item| item.links.is_empty()) {
             case.mark(case.anna, id, item, false).await.unwrap();
@@ -411,7 +411,7 @@ async fn a_link_out_of_sight_counts_without_a_name(pool: PgPool) {
             && line.differences.is_empty()
             && line.targets.is_empty()
     );
-    assert_eq!(of(&checklist, Kind::Document)[0].links[0].table, "Bills");
+    assert_eq!(of(&checklist, Kind::Document)[0].links[0].table_name, "Bills");
     assert!(!checklist.can_create_missing);
     // Reading alone changes nothing.
     let item = of(&checklist, Kind::Document)[0];

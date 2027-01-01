@@ -47,7 +47,7 @@ async fn connected(pool: PgPool, follow: bool, pairs: &[(&str, Value)], script: 
         group["link_back"] = json!({"name": "Zakazka"});
     }
     let def = json!({
-        "name": "dates", "profile": YEAR, "source": {"name": "Zakazka"}, "follow": follow, "groups": [group]
+        "name": "dates", "profile_name": YEAR, "source": {"name": "Zakazka"}, "follow": follow, "groups": [group]
     });
     let saved = save(&f, serde_json::from_value(def).unwrap())
         .await
@@ -221,7 +221,7 @@ async fn allowed(pool: PgPool) {
             )
             .await;
         let review = api::ReviewRequest {
-            profile: YEAR.into(),
+            profile_name: YEAR.into(),
             connection: "dates".into(),
             source,
             ..Default::default()

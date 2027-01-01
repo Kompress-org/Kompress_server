@@ -82,13 +82,13 @@ async fn changes_row_display_columns_after_rows_have_been_stored() {
             profile_name: profile_name.clone(),
             table_name: "records".to_string(),
             row_display_columns: vec!["name".to_string(), "code".to_string()],
-            expected_row_version: 1,
+            expected_table_revision: 1,
         },
     )
     .await
     .expect("row display metadata should be editable on a populated table");
     assert_eq!(updated.row_display_columns, ["name", "code"]);
-    assert_eq!(updated.row_version, 2);
+    assert_eq!(updated.table_revision, 2);
     let row = get_table_data(&pool, read_request.clone()).await.unwrap();
     assert_eq!(row.row_display_values, ["First", "C-1"]);
 
@@ -121,12 +121,12 @@ async fn changes_row_display_columns_after_rows_have_been_stored() {
             profile_name: profile_name.clone(),
             table_name: "records".to_string(),
             row_display_columns: vec!["name".to_string(), "code".to_string()],
-            expected_row_version: 2,
+            expected_table_revision: 2,
         },
     )
     .await
     .expect("repeating the current selection should be a no-op");
-    assert_eq!(unchanged.row_version, 2);
+    assert_eq!(unchanged.table_revision, 2);
 
     let stale = set_row_display_columns(
         &pool,
@@ -134,7 +134,7 @@ async fn changes_row_display_columns_after_rows_have_been_stored() {
             profile_name,
             table_name: "records".to_string(),
             row_display_columns: vec!["code".to_string()],
-            expected_row_version: 1,
+            expected_table_revision: 1,
         },
     )
     .await
@@ -157,7 +157,7 @@ async fn rejects_unknown_and_duplicate_row_display_columns() {
             profile_name: profile_name.clone(),
             table_name: "records".to_string(),
             row_display_columns: vec!["name".to_string(), "name".to_string()],
-            expected_row_version: 1,
+            expected_table_revision: 1,
         },
     )
     .await
@@ -170,7 +170,7 @@ async fn rejects_unknown_and_duplicate_row_display_columns() {
             profile_name,
             table_name: "records".to_string(),
             row_display_columns: vec!["missing".to_string()],
-            expected_row_version: 1,
+            expected_table_revision: 1,
         },
     )
     .await

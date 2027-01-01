@@ -34,7 +34,7 @@ pub async fn set_single_column_alias(
         ColumnPresentation, SetColumnPresentationRequest,
     };
 
-    let expected_row_version = sqlx::query_scalar::<_, i64>(
+    let expected_table_revision = sqlx::query_scalar::<_, i64>(
         r#"SELECT definition.row_revision
            FROM table_definitions definition
            JOIN schemas profile ON profile.id = definition.schema_id
@@ -80,7 +80,7 @@ pub async fn set_single_column_alias(
             profile_name: request.profile_name,
             table_name: request.table_name,
             columns,
-            expected_row_version,
+            expected_table_revision,
         },
     )
     .await

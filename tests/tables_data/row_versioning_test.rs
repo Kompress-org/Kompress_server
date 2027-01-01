@@ -1299,7 +1299,7 @@ async fn editing_and_deleting_a_copied_target_preserves_accepted_values_without_
             profile_name: profile.clone(),
             table_name: companies.clone(),
             row_display_columns: vec!["ico".to_string()],
-            expected_row_version: table_revision,
+            expected_table_revision: table_revision,
         },
     )
     .await

@@ -310,7 +310,7 @@ async fn cannot_remove_either_side_until_the_link_goes() {
                 profile_name: f.profile.clone(),
                 table_name: table.into(),
                 new_table_name: table.into(),
-                expected_row_version: revision,
+                expected_table_revision: revision,
                 remove_column_ids: vec![id],
                 ..Default::default()
             },

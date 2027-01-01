@@ -62,7 +62,7 @@ impl Mirror {
             pairs.push(pair);
         }
         let connection = json!({
-            "name": "mirror", "profile": YEAR, "source": {"name": "goods"}, "follow": true,
+            "name": "mirror", "profile_name": YEAR, "source": {"name": "goods"}, "follow": true,
             "groups": [{"key": "copy", "main": "copy", "targets": [
                 {"key": "copy", "table": {"name": "copies"}, "can_create": true, "pairs": pairs}
             ]}]

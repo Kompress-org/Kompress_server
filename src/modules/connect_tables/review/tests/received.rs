@@ -88,7 +88,7 @@ async fn receiving(pool: PgPool) -> (Fixture, api::Connection) {
 
 async fn sources(f: &Fixture, ids: Vec<i64>) -> Result<api::Sources> {
     let input = api::SourcesRequest {
-        profile: YEAR.into(),
+        profile_name: YEAR.into(),
         connection: "receive".into(),
         waiting_only: true,
         before: 1,
@@ -447,7 +447,7 @@ async fn requested_sources_show_only_readable_bills_and_offer_unlinked_vat(pool:
         .list_sources(request(
             f.actor,
             api::SourcesRequest {
-                profile: YEAR.into(),
+                profile_name: YEAR.into(),
                 connection: "receive".into(),
                 ..Default::default()
             },

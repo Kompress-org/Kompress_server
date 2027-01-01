@@ -80,7 +80,7 @@ pub(super) async fn load(
         .await?
         .pop()
         .ok_or_else(|| crate::i18n::status(Code::NotFound, "server-connect-missing"))?;
-    require_enabled_on(connection, &def.profile, super::ID).await?;
+    require_enabled_on(connection, &def.profile_name, super::ID).await?;
     Ok(def)
 }
 
@@ -89,7 +89,7 @@ pub(super) async fn put(
     mut def: api::Connection,
     previous: &str,
 ) -> Result<api::Connection, Status> {
-    let schema = enabled(tx, &def.profile).await?;
+    let schema = enabled(tx, &def.profile_name).await?;
     def.name = def.name.trim().to_owned();
     let existing = storage::revision(tx, schema, &def.name, def.revision, previous).await?;
     let catalog = Catalog::resolve(tx, schema, &mut def, Mode::Put).await?;
@@ -98,7 +98,7 @@ pub(super) async fn put(
         storage::protect_links(tx, *id, saved, Some(&def)).await?;
     }
     if !changes.links.is_empty() || !changes.tables.is_empty() {
-        changes.apply(tx, &def.profile).await?;
+        changes.apply(tx, &def.profile_name).await?;
         let catalog = Catalog::resolve(tx, schema, &mut def, Mode::Existing).await?;
         validate::check(&def, &catalog)?;
     }
@@ -114,7 +114,7 @@ impl api::connect_tables_setup_server::ConnectTablesSetup for SetupService {
         let role = rbac::role_of(&self.db, &request).await?;
         let manager = rbac::may_manage_area(&role, rbac::area::TABLE)?;
         let mut tx = self.db.begin().await.map_err(database)?;
-        let schema = enabled(&mut tx, &request.get_ref().profile).await?;
+        let schema = enabled(&mut tx, &request.get_ref().profile_name).await?;
         let mut connections = Vec::new();
         let mut hidden_starts = Vec::new();
         for mut def in storage::read(&mut tx, schema, None).await? {
@@ -169,7 +169,7 @@ impl api::connect_tables_setup_server::ConnectTablesSetup for SetupService {
         let request = request.into_inner();
         write_transaction::retry(|| async {
             let mut tx = write_transaction::begin(&self.db).await?;
-            let schema = enabled(&mut tx, &request.profile).await?;
+            let schema = enabled(&mut tx, &request.profile_name).await?;
             storage::delete(&mut tx, schema, &request).await?;
             tx.commit().await.map_err(database)
         }).await?;

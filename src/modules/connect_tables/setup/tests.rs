@@ -56,7 +56,7 @@ async fn renamed(db: &DatabaseContext, profile: &str, column: &api::Column) {
         proto::SetColumnPresentationRequest {
             profile_name: profile.into(),
             table_name: table.name.clone(),
-            expected_row_version: revision,
+            expected_table_revision: revision,
             columns: columns
                 .into_iter()
                 .map(|(column_id, alias)| proto::ColumnPresentation {
@@ -187,7 +187,7 @@ async fn receipt_roundtrip(pool: PgPool) {
     import_year(&db, writer.actor, year, Some(&def)).await;
     let mut tx = db.begin().await.unwrap();
     let schema = enabled(&mut tx, year).await.unwrap();
-    def.profile = year.into();
+    def.profile_name = year.into();
     let catalog = Catalog::resolve(&mut tx, schema, &mut def, Mode::Put)
         .await
         .unwrap();
@@ -345,7 +345,7 @@ async fn invalid_bindings_and_stale_edits_are_refused(pool: PgPool) {
     let mut tx = db.begin().await.unwrap();
     let schema = enabled(&mut tx, PROFILE).await.unwrap();
     let mut def: api::Connection = serde_json::from_value(serde_json::json!({
-        "name":"connection", "profile": PROFILE, "source":{"name":"setup_documents"},
+        "name":"connection", "profile_name": PROFILE, "source":{"name":"setup_documents"},
         "groups":[{"key":"record","main":"entry","link_back":{"name":"Document"},
             "targets":[{"key":"entry","table":{"name":"setup_entries"},"can_create":true,
                 "pairs":[{"column":{"name":"Reference"},"value":{"kind":{"Source":{"table":{"name":"setup_documents"},"name":"Number"}}}}]
@@ -388,7 +388,7 @@ async fn invalid_bindings_and_stale_edits_are_refused(pool: PgPool) {
         Code::Aborted
     );
     let mut remove = api::DeleteConnectionRequest {
-        profile: PROFILE.into(),
+        profile_name: PROFILE.into(),
         name: saved.name.clone(),
         revision: def.revision,
     };

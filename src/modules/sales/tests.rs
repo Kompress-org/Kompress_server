@@ -319,7 +319,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
         common::proto::kompress::table_definition::SetColumnPresentationRequest {
             profile_name: "sales_rules".into(),
             table_name: "quotes".into(),
-            expected_row_version: version,
+            expected_table_revision: version,
             columns: columns
                 .iter()
                 .filter(|(table, _, _)| table == document)

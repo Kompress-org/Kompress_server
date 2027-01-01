@@ -3579,12 +3579,12 @@ async fn an_empty_required_link_is_null_and_the_template_decides() {
     let invoice = insert_source_row(&db, &profile, "invoices", &[("Number", Kind::Text("1".into()))]).await;
 
     // The row is older than the rule that requires its link.
-    let (column_id, expected_row_version): (i64, i64) = sqlx::query_as(
+    let (column_id, expected_table_revision): (i64, i64) = sqlx::query_as(
         "SELECT col.id, own.row_revision FROM table_definition_columns col JOIN table_definitions own ON own.id = col.table_definition_id
          WHERE own.id = $1 AND col.display_name = 'Buyer'",
     ).bind(invoice.table_def_id).fetch_one(&db).await.unwrap();
     server::table_definition::set_column_required(&db, SetColumnRequiredRequest {
-        profile_name: profile.clone(), table_name: "invoices".into(), column_id, required: true, expected_row_version,
+        profile_name: profile.clone(), table_name: "invoices".into(), column_id, required: true, expected_table_revision,
     }).await.unwrap();
 
     let draft = automatic_document(&db, &profile, &name, invoice.record_id).await;
@@ -4473,7 +4473,7 @@ async fn admin_applies_typed_template_tables_and_order_independent_accounting_bi
         common::proto::kompress::table_definition::SetColumnPresentationRequest {
             profile_name: profile_name.clone(),
             table_name: "sales_invoice".into(),
-            expected_row_version: row_revision,
+            expected_table_revision: row_revision,
             columns: columns
                 .iter()
                 .map(

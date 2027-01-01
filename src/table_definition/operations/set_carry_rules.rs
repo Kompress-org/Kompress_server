@@ -38,7 +38,7 @@ pub async fn set_carry_rules(
         &request.table_name,
         TableIdentifierKind::UserTable,
     )?;
-    validate_expected_row_version(request.expected_row_version)?;
+    validate_expected_table_revision(request.expected_table_revision)?;
 
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
     let mut tx = db_pool.begin().await.map_err(crate::error::internal)?;
@@ -54,18 +54,18 @@ pub async fn set_carry_rules(
     .map_err(crate::error::internal)?
     .ok_or_else(|| crate::i18n::status(Code::NotFound, "server-b654319287ec"))?;
 
-    let row_version = table.row_revision;
+    let table_revision = table.row_revision;
     require_writable_at_version(
-        &mut tx, table_id, table.table_kind, row_version, request.expected_row_version,
+        &mut tx, table_id, table.table_kind, table_revision, request.expected_table_revision,
     )
     .await?;
     let transfers = parse_transfers(request.transfers)?;
     if !carry_rules::replace(&mut tx, table_id, &resolved.schema_name, &transfers).await? {
         tx.commit().await.map_err(crate::error::internal)?;
-        return Ok(SetCarryRulesResponse { row_version });
+        return Ok(SetCarryRulesResponse { table_revision });
     }
 
-    let row_version = sqlx::query_scalar!(
+    let table_revision = sqlx::query_scalar!(
         "UPDATE table_definitions SET columns = columns WHERE id = $1 RETURNING row_revision",
         table_id,
     )
@@ -77,7 +77,7 @@ pub async fn set_carry_rules(
         .await
         .map_err(crate::error::internal)?;
 
-    Ok(SetCarryRulesResponse { row_version })
+    Ok(SetCarryRulesResponse { table_revision })
 }
 
 pub async fn set_my_carry_rules(
@@ -92,7 +92,7 @@ pub async fn set_my_carry_rules(
         &request.table_name,
         TableIdentifierKind::Reference { label: "Table name" },
     )?;
-    validate_expected_row_version(request.expected_row_version)?;
+    validate_expected_table_revision(request.expected_table_revision)?;
 
     let mut tx = db_pool.begin().await.map_err(crate::error::internal)?;
     let resolved = resolve_visible_table(&mut *tx, &profile_name, &table_name).await?;
@@ -107,9 +107,9 @@ pub async fn set_my_carry_rules(
     .map_err(crate::error::internal)?
     .ok_or_else(|| crate::i18n::status(Code::NotFound, "server-b654319287ec"))?;
     rbac::authorize_catalogue_read_on(&mut tx, &role, table_id).await?;
-    let row_version = table.row_revision;
+    let table_revision = table.row_revision;
     require_writable_at_version(
-        &mut tx, table_id, table.table_kind, row_version, request.expected_row_version,
+        &mut tx, table_id, table.table_kind, table_revision, request.expected_table_revision,
     )
     .await?;
     let transfers = parse_transfers(request.transfers)?;
@@ -156,8 +156,8 @@ fn validate_table_names(
     Ok((profile_name, table_name))
 }
 
-fn validate_expected_row_version(expected_row_version: i64) -> Result<(), Status> {
-    if expected_row_version < 1 {
+fn validate_expected_table_revision(expected_table_revision: i64) -> Result<(), Status> {
+    if expected_table_revision < 1 {
         return Err(crate::i18n::status(
             Code::InvalidArgument,
             "server-4329f0cb8921",
@@ -170,19 +170,19 @@ async fn require_writable_at_version(
     connection: &mut PgConnection,
     table_id: i64,
     table_kind: ManagedTableKind,
-    row_version: i64,
-    expected_row_version: i64,
+    table_revision: i64,
+    expected_table_revision: i64,
 ) -> Result<(), Status> {
     let source = crate::catalog::shared::table_source::load(connection, table_id).await?;
     CatalogFeatures::new(table_kind, &source.relation, source.storage.as_ref())
         .require(CatalogFeature::WriteRows)?;
-    if row_version != expected_row_version {
+    if table_revision != expected_table_revision {
         return Err(crate::i18n::status_args(
             Code::FailedPrecondition,
             "server-template-7354ec7031c8",
             &[
-                ("v0", expected_row_version.to_string()),
-                ("v1", row_version.to_string()),
+                ("v0", expected_table_revision.to_string()),
+                ("v1", table_revision.to_string()),
             ],
         ));
     }

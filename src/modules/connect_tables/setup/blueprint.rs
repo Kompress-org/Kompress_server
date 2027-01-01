@@ -26,7 +26,7 @@ const FIELD: &str = "table_connections";
 
 // Clear identities before comparing, copying or exporting a definition.
 fn portable(mut def: api::Connection) -> Result<api::Connection, Status> {
-    def.profile.clear();
+    def.profile_name.clear();
     def.revision = 0;
     references::visit(&mut def, &mut |mut reference, _| {
         reference.table()?.id = 0;
@@ -59,7 +59,7 @@ fn omit_defaults(value: &mut Value) {
             if object.get("lock_empty") == Some(&Value::Bool(false)) {
                 object.remove("lock_empty");
             }
-            object.remove("profile");
+            object.remove("profile_name");
             object.remove("revision");
             object.retain(|_, v| !v.is_null());
             object.values_mut().for_each(omit_defaults);
@@ -94,7 +94,7 @@ async fn install(
     profile: &str,
     mut def: api::Connection,
 ) -> Result<(), Status> {
-    def.profile = profile.into();
+    def.profile_name = profile.into();
     let catalog = Catalog::resolve(conn, schema, &mut def, Mode::Existing).await?;
     validate::check(&def, &catalog)?;
     storage::save(conn, schema, None, def).await?;

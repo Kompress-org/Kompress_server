@@ -413,7 +413,7 @@ async fn exercise(pool: PgPool) {
     assert!(edit(&f, "einvoices", invoice, &[("Delivery date", date_input.into())]).await.is_err());
     assert!(
         f.preview(&api::ReviewRequest {
-            profile: YEAR.into(),
+            profile_name: YEAR.into(),
             connection: saved.name.clone(),
             source,
             ..Default::default()
@@ -1028,7 +1028,7 @@ async fn warehouse_versions_match_from_the_order_and_its_generated_global_invoic
         ]).await;
         f.insert(YEAR, "Preprava", &[("Zakazka", link(order)), ("Dopravca", link(seller))]).await;
         let result = f.api.press_button(request(f.actor, api::ButtonRequest {
-            profile: YEAR.into(), connection: "Výdaj tovaru".into(), source: order,
+            profile_name: YEAR.into(), connection: "Výdaj tovaru".into(), source: order,
             revision: get(&f, "Zakazka", order).await.data["row_revision"].parse().unwrap(),
         })).await.unwrap().into_inner();
         assert_eq!(result.outcome(), api::ButtonOutcome::Completed);
@@ -1703,7 +1703,7 @@ async fn dispatch(pool: PgPool) {
     let connections = profile["profile"].as_object_mut().unwrap().remove("table_connections").unwrap();
     setup::tests::import(&db, YEAR, profile.to_string(), writer.actor).await;
     let mut orders: api::Connection = serde_json::from_value(connections[0].clone()).unwrap();
-    orders.profile = YEAR.into();
+    orders.profile_name = YEAR.into();
     // Both connections can create dispatch lines. The unrelated one is visited first.
     let mut quotes = orders.clone();
     quotes.name = "Quotes".into();
@@ -1920,7 +1920,7 @@ async fn parcels(pool: PgPool) {
     let mut profile: serde_json::Value = serde_json::from_str(profile).unwrap();
     let mut reverse: api::Connection = serde_json::from_value(profile["profile"]["table_connections"][1].take()).unwrap();
     reverse.name = "Back".into();
-    reverse.profile = YEAR.into();
+    reverse.profile_name = YEAR.into();
     reverse.source.as_mut().unwrap().name = "labels".into();
     let target = &mut reverse.groups[0].targets[0];
     target.table.as_mut().unwrap().name = "issues".into();

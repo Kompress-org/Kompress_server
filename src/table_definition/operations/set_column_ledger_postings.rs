@@ -44,7 +44,7 @@ async fn set_column_ledger_postings_attempt(
             "server-aaaf3e18f081",
         ));
     }
-    if request.expected_row_version < 1 {
+    if request.expected_table_revision < 1 {
         return Err(crate::i18n::status(
             Code::InvalidArgument,
             "server-4329f0cb8921",
@@ -70,12 +70,12 @@ async fn set_column_ledger_postings_attempt(
     let features = CatalogFeatures::new(table.table_kind, &source.relation, source.storage.as_ref());
     features.require(CatalogFeature::ReplaceDefinition)?;
     features.require(CatalogFeature::WriteRows)?;
-    if table.row_revision != request.expected_row_version {
+    if table.row_revision != request.expected_table_revision {
         return Err(crate::i18n::status_args(
             Code::FailedPrecondition,
             "server-template-7354ec7031c8",
             &[
-                ("v0", request.expected_row_version.to_string()),
+                ("v0", request.expected_table_revision.to_string()),
                 ("v1", table.row_revision.to_string()),
             ],
         ));
@@ -120,7 +120,7 @@ async fn set_column_ledger_postings_attempt(
         posting::repost_column(&mut tx, &resolved.schema_name, table.id, &source, column_id)
             .await?;
 
-    let row_version = sqlx::query_scalar!(
+    let table_revision = sqlx::query_scalar!(
         "UPDATE table_definitions SET columns = columns WHERE id = $1 RETURNING row_revision",
         table.id,
     )
@@ -130,7 +130,7 @@ async fn set_column_ledger_postings_attempt(
     write_transaction::commit_schema(tx, None, schema_change).await?;
 
     Ok(SetColumnLedgerPostingsResponse {
-        row_version,
+        table_revision,
         reposted_rows,
     })
 }

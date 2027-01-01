@@ -156,7 +156,7 @@ impl Case {
 
     /// No record of this table can be without this column any more.
     async fn require(&self, table: &str, name: &str) {
-        let (column_id, expected_row_version): (i64, i64) = sqlx::query_as(
+        let (column_id, expected_table_revision): (i64, i64) = sqlx::query_as(
             "SELECT col.id, own.row_revision FROM table_definition_columns col JOIN table_definitions own ON own.id = col.table_definition_id
              JOIN schemas owner ON owner.id = own.schema_id
              WHERE owner.name = $1 AND own.table_name = $2 AND col.display_name = $3",
@@ -172,7 +172,7 @@ impl Case {
             table_name: table.into(),
             column_id,
             required: true,
-            expected_row_version,
+            expected_table_revision,
         };
         crate::table_definition::set_column_required(&self.db, input)
             .await
@@ -230,7 +230,7 @@ impl Case {
         let read = |from: &str, name: &str| json!({"kind": {"Source": {"table": table(from), "name": name}}});
         let pieces = json!({"kind": {"Ask": {"key": "pieces", "label": "Pieces", "initial": {"kind": {"Fixed": {"kind": {"Decimal": "1"}}}}}}});
         let connection = serde_json::from_value(json!({
-            "profile": YEAR, "name": format!("receive {code}"), "source": table("received_invoices"),
+            "profile_name": YEAR, "name": format!("receive {code}"), "source": table("received_invoices"),
             "conditions": [{"column": {"name": "Type code"}, "values": [code]}],
             "groups": [
                 {
@@ -288,7 +288,7 @@ impl Case {
                  JOIN schemas owner ON owner.id = own.schema_id
                  WHERE owner.name = $1 AND own.table_name = $2 AND col.display_name = $3",
             )
-            .bind(&connection.profile)
+            .bind(&connection.profile_name)
             .bind(&table.name)
             .bind(&back.name)
             .fetch_optional(self.db.pool())

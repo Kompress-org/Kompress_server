@@ -403,12 +403,12 @@ fn position_matches(
                     "Stored validation pattern has unspecified position kind".to_string(),
                 ));
             }
-            PatternPositionKind::PatternPositionSingle => index == position.single as usize,
-            PatternPositionKind::PatternPositionRange => {
+            PatternPositionKind::Single => index == position.single as usize,
+            PatternPositionKind::Range => {
                 index >= position.start as usize && index <= position.end as usize
             }
-            PatternPositionKind::PatternPositionFrom => index >= position.start as usize,
-            PatternPositionKind::PatternPositionMultiple => {
+            PatternPositionKind::From => index >= position.start as usize,
+            PatternPositionKind::Multiple => {
                 position.positions.iter().any(|pos| *pos as usize == index)
             }
         },
@@ -429,12 +429,12 @@ fn constraint_accepts(
                     "Stored validation pattern has unspecified character constraint".to_string(),
                 ));
             }
-            CharacterConstraintKind::CharacterConstraintAlphabetic => ch.is_alphabetic(),
-            CharacterConstraintKind::CharacterConstraintNumeric => ch.is_ascii_digit(),
-            CharacterConstraintKind::CharacterConstraintAlphanumeric => {
+            CharacterConstraintKind::Alphabetic => ch.is_alphabetic(),
+            CharacterConstraintKind::Numeric => ch.is_ascii_digit(),
+            CharacterConstraintKind::Alphanumeric => {
                 ch.is_alphabetic() || ch.is_ascii_digit()
             }
-            CharacterConstraintKind::CharacterConstraintExact => {
+            CharacterConstraintKind::Exact => {
                 let expected = single_character(constraint.exact.as_deref().unwrap_or_default())
                     .ok_or_else(|| {
                         crate::error::internal(
@@ -443,7 +443,7 @@ fn constraint_accepts(
                     })?;
                 ch == expected
             }
-            CharacterConstraintKind::CharacterConstraintOneOf => {
+            CharacterConstraintKind::OneOf => {
                 let allowed = constraint
                     .one_of
                     .iter()
@@ -457,7 +457,7 @@ fn constraint_accepts(
                     .collect::<Result<Vec<_>, _>>()?;
                 allowed.contains(&ch)
             }
-            CharacterConstraintKind::CharacterConstraintRegex => {
+            CharacterConstraintKind::Regex => {
                 let regex = match compiled_regex {
                     Some(regex) => regex,
                     None => compiled_regex.insert(
@@ -503,13 +503,13 @@ mod tests {
 
         PatternRule {
             position: Some(PatternPosition {
-                kind: PatternPositionKind::PatternPositionRange as i32,
+                kind: PatternPositionKind::Range as i32,
                 start,
                 end,
                 ..Default::default()
             }),
             constraint: Some(CharacterConstraint {
-                kind: CharacterConstraintKind::CharacterConstraintRegex as i32,
+                kind: CharacterConstraintKind::Regex as i32,
                 regex: Some(regex.to_string()),
                 ..Default::default()
             }),

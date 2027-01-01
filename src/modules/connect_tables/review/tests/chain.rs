@@ -56,7 +56,7 @@ async fn setup_chain(pool: PgPool, last_name_type: &str) -> Chain {
         let target = format!("chain_{}", i + 1);
         let def: api::Connection = serde_json::from_value(json!({
             "name": format!("c_{i}"),
-            "profile": PROFILE,
+            "profile_name": PROFILE,
             "source": {"name": source},
             "follow": true,
             "groups": [{

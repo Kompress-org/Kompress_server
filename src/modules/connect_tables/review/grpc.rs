@@ -23,7 +23,7 @@ impl ReviewService {
         input: &api::ReviewRequest,
     ) -> Result<Vec<common::proto::kompress::common::RecordWarning>, Status> {
         let mut tx = write_transaction::begin(&self.db).await?;
-        let scope = Scope::review(&mut Store::new(&mut tx, role), &input.profile, &input.connection).await?;
+        let scope = Scope::review(&mut Store::new(&mut tx, role), &input.profile_name, &input.connection).await?;
         let table = need(&scope.definition.source)?.id;
         let modules = crate::capabilities::for_table_on(&mut tx, table).await?;
         tx.rollback().await.map_err(crate::error::database)?;
@@ -41,7 +41,7 @@ impl api::connect_tables_review_server::ConnectTablesReview for ReviewService {
         let input = request.into_inner();
         let mut tx = write_transaction::begin(&self.db).await?;
         let mut store = Store::new(&mut tx, &role);
-        let scope = Scope::review(&mut store, &input.profile, &input.connection).await?;
+        let scope = Scope::review(&mut store, &input.profile_name, &input.connection).await?;
         Ok(Response::new(scope.list(&mut store, &input).await?))
     }
 
@@ -56,7 +56,7 @@ impl api::connect_tables_review_server::ConnectTablesReview for ReviewService {
         let mut tx = write_transaction::begin(&self.db).await?;
         let mut store = Store::new(&mut tx, &role);
         store.today = jiff::Timestamp::now().in_tz(&preferences.timezone).map_err(crate::error::internal)?.date();
-        let scope = Scope::review(&mut store, &input.profile, &input.connection).await?;
+        let scope = Scope::review(&mut store, &input.profile_name, &input.connection).await?;
         let mut plan = Plan::compute(&mut store, &scope, &input, Purpose::Preview).await?;
         // Ask the source profile, which can differ from the year being reviewed.
         // A change to a warning must never invalidate the approval digest.
@@ -82,7 +82,7 @@ impl api::connect_tables_review_server::ConnectTablesReview for ReviewService {
             let mut batch = RowBatch::begin(&self.db, &self.indexer, options).await?;
             let mut store = Store::new(batch.connection(), &role);
             store.today = jiff::Timestamp::now().in_tz(&preferences.timezone).map_err(crate::error::internal)?.date();
-            let scope = Scope::review(&mut store, &review.profile, &review.connection).await?;
+            let scope = Scope::review(&mut store, &review.profile_name, &review.connection).await?;
             let plan = Plan::compute(&mut store, &scope, review, Purpose::Allow).await?;
             let mut relations = store.into_relations();
             plan.verify(&input.digest)?;
@@ -97,7 +97,7 @@ impl api::connect_tables_review_server::ConnectTablesReview for ReviewService {
                 );
             // Saves that follow the created rows are not the reviewer's own.
             let result = super::taken::FOLLOWING.scope(Default::default(), apply).await?;
-            batch.commit_in_profile(&review.profile).await?;
+            batch.commit_in_profile(&review.profile_name).await?;
             Ok(Response::new(result))
         })
         .await
@@ -112,7 +112,7 @@ impl api::connect_tables_review_server::ConnectTablesReview for ReviewService {
         write_transaction::retry(|| async {
             let mut tx = write_transaction::begin(&self.db).await?;
             let mut store = Store::new(&mut tx, &role);
-            let scope = Scope::review(&mut store, &input.profile, &input.connection).await?;
+            let scope = Scope::review(&mut store, &input.profile_name, &input.connection).await?;
             scope.reopen(&mut store, &input).await?;
             tx.commit().await.map_err(crate::error::database)?;
             Ok(Response::new(api::ReopenRowResponse {}))
@@ -148,7 +148,7 @@ impl api::connect_tables_review_server::ConnectTablesReview for ReviewService {
             let result = button::press(&mut batch, &role, actor, &preferences, &input).await?;
             // Anything else drops the batch and with it every lock.
             if result.outcome() == api::ButtonOutcome::Completed {
-                batch.commit_in_profile(&input.profile).await?;
+                batch.commit_in_profile(&input.profile_name).await?;
             }
             Ok(Response::new(result))
         })

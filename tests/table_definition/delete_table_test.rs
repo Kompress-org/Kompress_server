@@ -557,7 +557,7 @@ async fn incoming_link_blocks_deletion_without_removing_owned_logic() {
         ..Default::default()
     }).await.unwrap();
     let plan = deletion_plan(&pool, &profile, "goods").await;
-    assert!(plan.blockers.iter().any(|b| b.kind == TableDeletionBlockerKind::IncomingLink as i32 && b.table == "invoices" && b.column == "Item" && b.profile_name == profile));
+    assert!(plan.blockers.iter().any(|b| b.kind == TableDeletionBlockerKind::IncomingLink as i32 && b.table_name == "invoices" && b.column == "Item" && b.profile_name == profile));
     let error = delete_table(&pool, DeleteTableRequest {
         profile_name: profile.clone(),
         table_name: "goods".to_string(),

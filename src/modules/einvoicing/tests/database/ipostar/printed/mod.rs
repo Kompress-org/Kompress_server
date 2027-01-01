@@ -1740,7 +1740,7 @@ async fn each_year_prints_its_own_invoices_and_rights_decide(pool: sqlx::PgPool)
             profile_name: PROFILE.into(),
             table_name: "einvoices".into(),
             new_table_name: "faktury_spolu".into(),
-            expected_row_version: revision,
+            expected_table_revision: revision,
             ..Default::default()
         },
     )

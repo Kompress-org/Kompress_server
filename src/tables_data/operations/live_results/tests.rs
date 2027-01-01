@@ -1261,7 +1261,7 @@ async fn try_posting(f: &Fixture, table: &str, name: &str) -> Result<(), Status>
             profile_name: PROFILE.into(),
             table_name: table.into(),
             column_id: f.column_id(table, name).await,
-            expected_row_version: revision,
+            expected_table_revision: revision,
             ledger_postings: posted(name, &[("wallet", "balance")]).ledger_postings,
         },
     ).await.map(|_| ())

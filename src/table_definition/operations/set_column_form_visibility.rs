@@ -50,7 +50,7 @@ pub(crate) async fn execute_set_column_form_visibility(
             "server-aaaf3e18f081",
         ));
     }
-    if request.expected_row_version < 1 {
+    if request.expected_table_revision < 1 {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-4329f0cb8921",
@@ -83,12 +83,12 @@ pub(crate) async fn execute_set_column_form_visibility(
         source.storage.as_ref(),
     )
     .require(common::proto::kompress::table_definition::CatalogFeature::ColumnFormVisibility)?;
-    if table.row_revision != request.expected_row_version {
+    if table.row_revision != request.expected_table_revision {
         return Err(crate::i18n::status_args(
             tonic::Code::FailedPrecondition,
             "server-template-7354ec7031c8",
             &[
-                ("v0", format!("{}", request.expected_row_version)),
+                ("v0", format!("{}", request.expected_table_revision)),
                 ("v1", format!("{}", table.row_revision)),
             ],
         ));
@@ -150,7 +150,7 @@ pub(crate) async fn execute_set_column_form_visibility(
         }
     }
 
-    let row_version = if currently_hidden == request.hidden_from_forms {
+    let table_revision = if currently_hidden == request.hidden_from_forms {
         table.row_revision
     } else {
         sqlx::query!(
@@ -190,6 +190,6 @@ pub(crate) async fn execute_set_column_form_visibility(
         },
         column_id: request.column_id,
         hidden_from_forms: request.hidden_from_forms,
-        row_version,
+        table_revision,
     })
 }

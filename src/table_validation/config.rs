@@ -464,16 +464,16 @@ fn proto_position_to_core(position: &pb::PatternPosition) -> Result<PositionRang
                     "server-cd7830cbf9fc",
                 ));
             }
-            PatternPositionKind::PatternPositionSingle => {
+            PatternPositionKind::Single => {
                 PositionRange::Single(position.single as usize)
             }
-            PatternPositionKind::PatternPositionRange => {
+            PatternPositionKind::Range => {
                 PositionRange::Range(position.start as usize, position.end as usize)
             }
-            PatternPositionKind::PatternPositionFrom => {
+            PatternPositionKind::From => {
                 PositionRange::From(position.start as usize)
             }
-            PatternPositionKind::PatternPositionMultiple => PositionRange::Multiple(
+            PatternPositionKind::Multiple => PositionRange::Multiple(
                 position
                     .positions
                     .iter()
@@ -487,28 +487,28 @@ fn proto_position_to_core(position: &pb::PatternPosition) -> Result<PositionRang
 fn core_position_to_proto(position: PositionRange) -> Result<pb::PatternPosition, Status> {
     Ok(match position {
         PositionRange::Single(single) => pb::PatternPosition {
-            kind: PatternPositionKind::PatternPositionSingle as i32,
+            kind: PatternPositionKind::Single as i32,
             single: single as u32,
             start: 0,
             end: 0,
             positions: Vec::new(),
         },
         PositionRange::Range(start, end) => pb::PatternPosition {
-            kind: PatternPositionKind::PatternPositionRange as i32,
+            kind: PatternPositionKind::Range as i32,
             single: 0,
             start: start as u32,
             end: end as u32,
             positions: Vec::new(),
         },
         PositionRange::From(start) => pb::PatternPosition {
-            kind: PatternPositionKind::PatternPositionFrom as i32,
+            kind: PatternPositionKind::From as i32,
             single: 0,
             start: start as u32,
             end: 0,
             positions: Vec::new(),
         },
         PositionRange::Multiple(positions) => pb::PatternPosition {
-            kind: PatternPositionKind::PatternPositionMultiple as i32,
+            kind: PatternPositionKind::Multiple as i32,
             single: 0,
             start: 0,
             end: 0,
@@ -533,19 +533,19 @@ fn proto_constraint_to_core(
                     "server-047db7d5db74",
                 ));
             }
-            CharacterConstraintKind::CharacterConstraintAlphabetic => {
+            CharacterConstraintKind::Alphabetic => {
                 CharacterFilterSettings::Alphabetic
             }
-            CharacterConstraintKind::CharacterConstraintNumeric => CharacterFilterSettings::Numeric,
-            CharacterConstraintKind::CharacterConstraintAlphanumeric => {
+            CharacterConstraintKind::Numeric => CharacterFilterSettings::Numeric,
+            CharacterConstraintKind::Alphanumeric => {
                 CharacterFilterSettings::Alphanumeric
             }
-            CharacterConstraintKind::CharacterConstraintExact => CharacterFilterSettings::Exact(
+            CharacterConstraintKind::Exact => CharacterFilterSettings::Exact(
                 single_character(constraint.exact.as_deref().unwrap_or_default()).ok_or_else(
                     || crate::i18n::status(tonic::Code::InvalidArgument, "server-49a5d44dc135"),
                 )?,
             ),
-            CharacterConstraintKind::CharacterConstraintOneOf => CharacterFilterSettings::OneOf(
+            CharacterConstraintKind::OneOf => CharacterFilterSettings::OneOf(
                 constraint
                     .one_of
                     .iter()
@@ -556,7 +556,7 @@ fn proto_constraint_to_core(
                     })
                     .collect::<Result<Vec<_>, _>>()?,
             ),
-            CharacterConstraintKind::CharacterConstraintRegex => {
+            CharacterConstraintKind::Regex => {
                 CharacterFilterSettings::Regex(constraint.regex.clone().unwrap_or_default())
             }
         },
@@ -568,37 +568,37 @@ fn core_constraint_to_proto(
 ) -> Result<pb::CharacterConstraint, Status> {
     Ok(match filter {
         CharacterFilterSettings::Alphabetic => pb::CharacterConstraint {
-            kind: CharacterConstraintKind::CharacterConstraintAlphabetic as i32,
+            kind: CharacterConstraintKind::Alphabetic as i32,
             exact: None,
             one_of: Vec::new(),
             regex: None,
         },
         CharacterFilterSettings::Numeric => pb::CharacterConstraint {
-            kind: CharacterConstraintKind::CharacterConstraintNumeric as i32,
+            kind: CharacterConstraintKind::Numeric as i32,
             exact: None,
             one_of: Vec::new(),
             regex: None,
         },
         CharacterFilterSettings::Alphanumeric => pb::CharacterConstraint {
-            kind: CharacterConstraintKind::CharacterConstraintAlphanumeric as i32,
+            kind: CharacterConstraintKind::Alphanumeric as i32,
             exact: None,
             one_of: Vec::new(),
             regex: None,
         },
         CharacterFilterSettings::Exact(ch) => pb::CharacterConstraint {
-            kind: CharacterConstraintKind::CharacterConstraintExact as i32,
+            kind: CharacterConstraintKind::Exact as i32,
             exact: Some(ch.to_string()),
             one_of: Vec::new(),
             regex: None,
         },
         CharacterFilterSettings::OneOf(chars) => pb::CharacterConstraint {
-            kind: CharacterConstraintKind::CharacterConstraintOneOf as i32,
+            kind: CharacterConstraintKind::OneOf as i32,
             exact: None,
             one_of: chars.into_iter().map(|ch| ch.to_string()).collect(),
             regex: None,
         },
         CharacterFilterSettings::Regex(regex) => pb::CharacterConstraint {
-            kind: CharacterConstraintKind::CharacterConstraintRegex as i32,
+            kind: CharacterConstraintKind::Regex as i32,
             exact: None,
             one_of: Vec::new(),
             regex: Some(regex),
@@ -799,8 +799,8 @@ fn validate_pattern_position(
             tonic::Code::InvalidArgument,
             "server-cd7830cbf9fc",
         )),
-        PatternPositionKind::PatternPositionSingle => Ok(()),
-        PatternPositionKind::PatternPositionRange => {
+        PatternPositionKind::Single => Ok(()),
+        PatternPositionKind::Range => {
             if position.start > position.end {
                 return Err(crate::i18n::status(
                     tonic::Code::InvalidArgument,
@@ -809,8 +809,8 @@ fn validate_pattern_position(
             }
             Ok(())
         }
-        PatternPositionKind::PatternPositionFrom => Ok(()),
-        PatternPositionKind::PatternPositionMultiple => {
+        PatternPositionKind::From => Ok(()),
+        PatternPositionKind::Multiple => {
             if position.positions.is_empty() {
                 return Err(crate::i18n::status(
                     tonic::Code::InvalidArgument,
@@ -832,14 +832,14 @@ fn validate_character_constraint(
             tonic::Code::InvalidArgument,
             "server-047db7d5db74",
         )),
-        CharacterConstraintKind::CharacterConstraintAlphabetic
-        | CharacterConstraintKind::CharacterConstraintNumeric
-        | CharacterConstraintKind::CharacterConstraintAlphanumeric => Ok(()),
-        CharacterConstraintKind::CharacterConstraintExact => validate_single_character(
+        CharacterConstraintKind::Alphabetic
+        | CharacterConstraintKind::Numeric
+        | CharacterConstraintKind::Alphanumeric => Ok(()),
+        CharacterConstraintKind::Exact => validate_single_character(
             constraint.exact.as_deref(),
             "server-49a5d44dc135",
         ),
-        CharacterConstraintKind::CharacterConstraintOneOf => {
+        CharacterConstraintKind::OneOf => {
             if constraint.one_of.is_empty() {
                 return Err(crate::i18n::status(
                     tonic::Code::InvalidArgument,
@@ -856,7 +856,7 @@ fn validate_character_constraint(
 
             Ok(())
         }
-        CharacterConstraintKind::CharacterConstraintRegex => {
+        CharacterConstraintKind::Regex => {
             let pattern = constraint.regex.as_deref().ok_or_else(|| {
                 crate::i18n::status(tonic::Code::InvalidArgument, "server-2ea8559bd586")
             })?;

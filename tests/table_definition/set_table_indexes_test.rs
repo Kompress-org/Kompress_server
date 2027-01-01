@@ -51,13 +51,13 @@ async fn changes_indexes_after_rows_have_been_stored() {
             profile_name: profile_name.clone(),
             table_name: "records".to_string(),
             indexes: vec!["name".to_string()],
-            expected_row_version: 1,
+            expected_table_revision: 1,
         },
     )
     .await
     .expect("indexes should be editable on a populated table");
     assert_eq!(updated.indexes, ["name"]);
-    assert_eq!(updated.row_version, 2);
+    assert_eq!(updated.table_revision, 2);
 
     let physical_indexes = sqlx::query_scalar::<_, String>(
         r#"SELECT indexname FROM pg_indexes
@@ -107,12 +107,12 @@ async fn changes_indexes_after_rows_have_been_stored() {
             profile_name: profile_name.clone(),
             table_name: "records".to_string(),
             indexes: vec!["name".to_string()],
-            expected_row_version: 2,
+            expected_table_revision: 2,
         },
     )
     .await
     .expect("repeating the current indexes should be a no-op");
-    assert_eq!(unchanged.row_version, 2);
+    assert_eq!(unchanged.table_revision, 2);
 
     let stale = set_table_indexes(
         &pool,
@@ -120,7 +120,7 @@ async fn changes_indexes_after_rows_have_been_stored() {
             profile_name,
             table_name: "records".to_string(),
             indexes: vec!["code".to_string()],
-            expected_row_version: 1,
+            expected_table_revision: 1,
         },
     )
     .await
@@ -141,7 +141,7 @@ async fn rejects_unknown_duplicate_and_automatic_indexes() {
             profile_name: profile_name.clone(),
             table_name: "records".to_string(),
             indexes: vec!["name".to_string(), "name".to_string()],
-            expected_row_version: 1,
+            expected_table_revision: 1,
         },
     )
     .await
@@ -154,7 +154,7 @@ async fn rejects_unknown_duplicate_and_automatic_indexes() {
             profile_name: profile_name.clone(),
             table_name: "records".to_string(),
             indexes: vec!["missing".to_string()],
-            expected_row_version: 1,
+            expected_table_revision: 1,
         },
     )
     .await
@@ -182,7 +182,7 @@ async fn rejects_unknown_duplicate_and_automatic_indexes() {
             profile_name,
             table_name: "linked_records".to_string(),
             indexes: vec!["record".to_string()],
-            expected_row_version: 1,
+            expected_table_revision: 1,
         },
     )
     .await

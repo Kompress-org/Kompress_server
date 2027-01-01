@@ -32,7 +32,7 @@ async fn fixture(pool: PgPool) -> (Fixture, api::Connection) {
     )
     .await;
     let def = serde_json::from_value(json!({
-        "name": "details", "profile": YEAR, "source": {"name": "review_documents", "global": true},
+        "name": "details", "profile_name": YEAR, "source": {"name": "review_documents", "global": true},
         "groups": [{
             "key": "details", "main": "entry", "can_leave_out": true, "link_back": {"name": "Detail"},
             "each": {"table": {"name": "review_details", "global": true}, "name": "Part"},
@@ -112,7 +112,7 @@ async fn review(pool: PgPool) {
             .list_sources(request(
                 f.actor,
                 api::SourcesRequest {
-                    profile: YEAR.into(),
+                    profile_name: YEAR.into(),
                     connection: "details".into(),
                     waiting_only: true,
                     ..Default::default()
@@ -124,7 +124,7 @@ async fn review(pool: PgPool) {
             .sources
     };
     let other = api::ReviewRequest {
-        profile: OTHER.into(),
+        profile_name: OTHER.into(),
         connection: "receive".into(),
         source: doc.source,
         ..Default::default()
@@ -148,7 +148,7 @@ async fn review(pool: PgPool) {
         .reopen_row(request(
             f.actor,
             api::ReopenRowRequest {
-                profile: YEAR.into(),
+                profile_name: YEAR.into(),
                 connection: doc.connection.clone(),
                 group: "details".into(),
                 source_row: leaf,
@@ -430,7 +430,7 @@ async fn child_lookup_follows_filters_projected_parent_moves_and_deletion(pool: 
         },
     ).await.unwrap();
     let saved = save(&f, serde_json::from_value(json!({
-        "name": "pick", "profile": YEAR, "source": {"name": "review_documents", "global": true}, "follow": true,
+        "name": "pick", "profile_name": YEAR, "source": {"name": "review_documents", "global": true}, "follow": true,
         "groups": [{"key": "header", "main": "entry", "targets": [{
             "key": "entry", "table": {"name": "review_entries"}, "can_create": true,
             "pairs": [

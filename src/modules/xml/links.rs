@@ -52,7 +52,7 @@ fn invalid(link: &str) -> Status {
 impl Rule {
     pub(super) fn to_proto(&self) -> api::XmlLinkRule {
         api::XmlLinkRule {
-            table: self.table.name.clone(),
+            table_name: self.table.name.clone(),
             link_column: self.target.display_name.clone(),
             pairs: self
                 .pairs
@@ -130,7 +130,7 @@ pub(super) async fn resolve(
     let mut seen = BTreeSet::new();
     for rule in rules {
         let error = || invalid(&rule.link_column);
-        let info = catalog.table_by_name(connection, &rule.table).await?;
+        let info = catalog.table_by_name(connection, &rule.table_name).await?;
         let link = info.column(&rule.link_column)?;
         let table = info.table.clone();
         if rule.pairs.is_empty() || !seen.insert(link.id) {
@@ -234,7 +234,7 @@ pub(super) async fn load(
         }
         if rules.len() == ordinal as usize {
             rules.push(api::XmlLinkRule {
-                table: catalog
+                table_name: catalog
                     .table(connection, link.table_id)
                     .await?
                     .table
@@ -292,7 +292,7 @@ impl UnfilledLink {
             MissReason::Several => api::XmlLinkMiss::Several,
         };
         api::XmlUnfilledLink {
-            table: self.table,
+            table_name: self.table,
             row_id: self.row_id,
             link_column: self.link_column,
             values: self.values,

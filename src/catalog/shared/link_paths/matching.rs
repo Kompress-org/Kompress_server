@@ -406,7 +406,7 @@ pub(crate) async fn row_reference(
     let label = if row.row_display_columns.is_empty() { String::new() } else { row_label(tx, table_id, row_id).await? };
     Ok(common::proto::kompress::tables_data::ImportRowReference {
         profile_name: row.name,
-        table: row.table_name,
+        table_name: row.table_name,
         row_id,
         label,
         column: column.to_owned(),

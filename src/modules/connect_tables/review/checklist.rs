@@ -258,7 +258,7 @@ async fn takers(
         let year = taker.doc.summary.other_year.as_ref();
         let whole = match (taker.doc.check_owner(), year) {
             (Err(error), _) => Some(doubtful(error)?),
-            (_, Some(year)) if year.profile.is_empty() => Some(crate::i18n::text_args(
+            (_, Some(year)) if year.profile_name.is_empty() => Some(crate::i18n::text_args(
                 "server-checklist-no-year",
                 &[("date", year.date.clone())],
             )),
@@ -266,7 +266,7 @@ async fn takers(
                 "server-checklist-other-year",
                 &[
                     ("date", year.date.clone()),
-                    ("profile", year.profile.clone()),
+                    ("profile", year.profile_name.clone()),
                 ],
             )),
             _ => None,

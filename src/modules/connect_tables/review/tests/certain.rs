@@ -391,7 +391,7 @@ async fn with_entries(f: &Fixture) {
     let source = json!({"name": "review_documents", "global": true});
     let lines = json!({"name": "review_lines", "global": true});
     let definition = serde_json::from_value(json!({
-        "profile": YEAR, "name": "entries", "source": source,
+        "profile_name": YEAR, "name": "entries", "source": source,
         "groups": [{
             "key": "lines", "main": "entry", "link_back": {"name": "Line"}, "each": {"table": lines, "name": "Document"},
             "targets": [{
@@ -931,7 +931,7 @@ async fn an_address_book_that_shows_its_name_through_a_link_is_searched_too(pool
     let tax = json!({"kind": {"Source": {"table": source, "name": "Tax"}}});
     let directory = json!({"name": "company_directory"});
     let definition = serde_json::from_value(json!({
-        "profile": YEAR, "name": "papers", "source": source,
+        "profile_name": YEAR, "name": "papers", "source": source,
         "groups": [
             {
                 "key": "partner", "main": "partner",

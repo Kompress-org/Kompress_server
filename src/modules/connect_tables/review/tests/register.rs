@@ -35,7 +35,7 @@ pub(super) async fn with_companies(pool: PgPool) -> Fixture {
     let source = json!({"name": "review_documents", "global": true});
     let read = |name: &str| json!({"kind": {"Source": {"table": source, "name": name}}});
     let definition = serde_json::from_value(json!({
-        "profile": YEAR, "name": "bills", "source": source,
+        "profile_name": YEAR, "name": "bills", "source": source,
         "groups": [{
             "key": "document", "main": "bill", "link_back": {"name": "Invoice"},
             "targets": [

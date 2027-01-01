@@ -347,14 +347,14 @@ impl Scope {
         for group in groups.iter().filter(|g| g.each_of.is_none()) {
             mapped.insert(doc.load_path(store, root, row_path(group), retired, deleting).await?);
         }
-        for track in self.tracks.iter().filter(|t| t.profile == self.definition.profile) {
+        for track in self.tracks.iter().filter(|t| t.profile == self.definition.profile_name) {
             mapped.insert(doc.load_path(store, root, track.path.iter(), retired, deleting).await?);
         }
         // Ownership belongs to the whole document, including lines this
         // connection does not map. The link itself is the only receipt marker.
         for track in &self.tracks {
             let links = super::super::linked_sources(store.db, track.back.id).await?;
-            if track.profile != self.definition.profile {
+            if track.profile != self.definition.profile_name {
                 // Check ownership without loading another profile's records or row counts.
                 let taken: bool = if let Some((each, through)) = track.path.split_first() {
                     let mut children = super::super::linked_sources(store.db, each.id).await?;
@@ -431,7 +431,7 @@ impl Scope {
         .collect();
         for row in rows {
             if let Some(owner) = left_out.get(&(row.table, row.id)) {
-                if *owner != self.definition.profile {
+                if *owner != self.definition.profile_name {
                     doc.summary.taken_by = owner.clone();
                 } else {
                     doc.states.entry((row.table, row.id)).or_insert(api::RowState::LeftOut);
@@ -452,7 +452,7 @@ impl Scope {
                     doc.waits_in_later_year = later && profile.is_some();
                     doc.summary.other_year = Some(api::OtherYear {
                         date: date.to_string(),
-                        profile: profile.cloned().unwrap_or_default(),
+                        profile_name: profile.cloned().unwrap_or_default(),
                     });
                 }
                 break;

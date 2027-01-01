@@ -208,7 +208,7 @@ async fn what_a_currency_depends_on_cannot_be_removed() {
                 table_name: table.to_string(),
                 new_table_name: table.to_string(),
                 remove_column_ids: ids,
-                expected_row_version: 1,
+                expected_table_revision: 1,
                 ..Default::default()
             },
         )
@@ -896,7 +896,7 @@ async fn renaming_columns_cannot_shadow_a_source_currency_field() {
                 profile_name: profile_name.clone(),
                 table_name: "invoices".to_string(),
                 columns: rename_one(target, colliding_alias),
-                expected_row_version: row_revision,
+                expected_table_revision: row_revision,
             },
         )
         .await
@@ -925,7 +925,7 @@ async fn renaming_columns_cannot_shadow_a_source_currency_field() {
             profile_name,
             table_name: "invoices".to_string(),
             columns: renamed.clone(),
-            expected_row_version: row_revision,
+            expected_table_revision: row_revision,
         },
     )
     .await

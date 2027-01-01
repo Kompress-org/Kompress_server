@@ -165,12 +165,12 @@ pub(crate) async fn build(
     }
     dependencies.sort();
     dependencies.dedup();
-    for (kind, profile_name, table, column) in dependencies {
+    for (kind, profile_name, table_name, column) in dependencies {
         let kind = BlockerKind::try_from(kind).map_err(crate::error::internal)?;
         plan.blockers.push(TableDeletionBlocker {
             kind: kind as i32,
             profile_name,
-            table,
+            table_name,
             column,
             message: String::new(),
         });
@@ -236,7 +236,7 @@ pub(crate) fn blocker_message(item: &TableDeletionBlocker) -> Result<String, Sta
     Ok(crate::i18n::text_args(
         key,
         &[
-            ("table", item.table.clone()),
+            ("table", item.table_name.clone()),
             ("column", item.column.clone()),
         ],
     ))

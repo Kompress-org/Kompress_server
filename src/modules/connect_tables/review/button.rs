@@ -136,7 +136,7 @@ pub(super) async fn press(
 
 impl Run {
     async fn load(store: &mut Store<'_>, request: &api::ButtonRequest) -> Result<Self> {
-        let scope = Scope::load(store, &request.profile, &request.connection).await?;
+        let scope = Scope::load(store, &request.profile_name, &request.connection).await?;
         let pair = need(&need(&scope.definition.button)?.on_success)?;
         let Some(api::value::Kind::Fixed(value)) = &need(&pair.value)?.kind else {
             return Err(invalid());

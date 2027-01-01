@@ -391,7 +391,7 @@ pub(in crate::modules::einvoicing) async fn named(
     let named = records.into_iter().filter_map(|record| {
         let table = record.table?;
         Some(api::ChecklistLink {
-            profile: if table.global {
+            profile_name: if table.global {
                 GLOBAL_SCHEMA_NAME
             } else {
                 year.trim()
@@ -401,7 +401,7 @@ pub(in crate::modules::einvoicing) async fn named(
                 .get(&(table.id, record.row))
                 .cloned()
                 .unwrap_or_default(),
-            table: table.name,
+            table_name: table.name,
             record: record.row,
             quantity: String::new(),
         })

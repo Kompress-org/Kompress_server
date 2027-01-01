@@ -22,7 +22,7 @@ struct ResetColumn {
 }
 
 fn validate_selection(request: &ResetModuleDefaultsRequest) -> Result<(), Status> {
-    if request.expected_row_version < 1 {
+    if request.expected_table_revision < 1 {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-4329f0cb8921",
@@ -94,17 +94,17 @@ pub(crate) async fn reset_module_defaults_for_actor(
     .fetch_one(&mut *tx)
     .await
     .map_err(crate::error::internal)?;
-    let mut row_version = table.row_revision;
+    let mut table_revision = table.row_revision;
     let display_override = table.module_row_display_columns_override;
     let policy = crate::catalog::shared::features::load(&mut *tx, table_id).await?;
     policy.require(CatalogFeature::ResetModuleDefaults)?;
-    if row_version != request.expected_row_version {
+    if table_revision != request.expected_table_revision {
         return Err(crate::i18n::status_args(
             tonic::Code::FailedPrecondition,
             "server-template-7354ec7031c8",
             &[
-                ("v0", format!("{}", request.expected_row_version)),
-                ("v1", format!("{}", row_version)),
+                ("v0", format!("{}", request.expected_table_revision)),
+                ("v1", format!("{}", table_revision)),
             ],
         ));
     }
@@ -205,16 +205,16 @@ pub(crate) async fn reset_module_defaults_for_actor(
                 })
             })
             .collect::<Result<Vec<_>, Status>>()?;
-        row_version = super::set_column_presentation::execute_set_column_presentation(
+        table_revision = super::set_column_presentation::execute_set_column_presentation(
             &mut tx,
             &resolved.schema_name,
             &resolved.table_name,
-            row_version,
+            table_revision,
             presentation,
             actor_id,
         )
         .await?
-        .row_version;
+        .table_revision;
     }
     for id in &request.column_required_ids {
         let column = columns
@@ -234,29 +234,29 @@ pub(crate) async fn reset_module_defaults_for_actor(
             .iter()
             .find(|stored| stored.physical_name == column.physical_name)
             .ok_or_else(|| crate::error::internal("Storage column is missing"))?;
-        row_version = super::set_column_required::execute_set_column_required(
+        table_revision = super::set_column_required::execute_set_column_required(
             &mut tx,
             SetColumnRequiredRequest {
                 profile_name: resolved.schema_name.clone(),
                 table_name: resolved.table_name.clone(),
                 column_id: *id,
                 required: stored.not_null || default.required,
-                expected_row_version: row_version,
+                expected_table_revision: table_revision,
             },
             crate::table_validation::repo::RequiredSettingSource::Reset,
         )
         .await?
-        .row_version;
+        .table_revision;
     }
     if request.reset_row_display_columns && display_override.is_some() {
-        row_version = super::set_row_display_columns::store_row_display_columns(
+        table_revision = super::set_row_display_columns::store_row_display_columns(
             &mut tx,
             table_id,
             defaults.row_display_columns,
             true,
         )
         .await?
-        .row_version;
+        .table_revision;
     }
     schema_change
         .commit(tx)
@@ -264,7 +264,7 @@ pub(crate) async fn reset_module_defaults_for_actor(
         .map_err(crate::error::internal)?;
     Ok(ResetModuleDefaultsResponse {
         success: true,
-        row_version,
+        table_revision,
     })
 }
 
@@ -275,7 +275,7 @@ mod tests {
     #[test]
     fn reset_requires_an_explicit_valid_selection() {
         let mut request = ResetModuleDefaultsRequest {
-            expected_row_version: 1,
+            expected_table_revision: 1,
             ..Default::default()
         };
         assert!(validate_selection(&request).is_err());
@@ -292,7 +292,7 @@ mod tests {
         request.column_alias_ids = vec![1];
         request.column_required_ids = vec![1];
         assert!(validate_selection(&request).is_ok());
-        request.expected_row_version = 0;
+        request.expected_table_revision = 0;
         assert!(validate_selection(&request).is_err());
     }
 }

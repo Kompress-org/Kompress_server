@@ -255,7 +255,7 @@ async fn same_row_check_lists_only_empty_local_inputs(pool: sqlx::PgPool) {
         SetColumnPresentationRequest {
             profile_name: PROFILE.into(),
             table_name: "notes".into(),
-            expected_row_version: revision,
+            expected_table_revision: revision,
             columns: columns
                 .into_iter()
                 .map(|(column_id, alias)| ColumnPresentation {
@@ -692,8 +692,8 @@ async fn calculated_text_rules_keep_details_without_optional_inputs(pool: sqlx::
     rule.mask = Some(DisplayMask { pattern: "######".into(), input_char: "#".into(), ..Default::default() });
     rule.pattern = Some(PatternRules {
         rules: vec![PatternRule {
-            position: Some(PatternPosition { kind: PatternPositionKind::PatternPositionSingle.into(), single: 1, ..Default::default() }),
-            constraint: Some(CharacterConstraint { kind: CharacterConstraintKind::CharacterConstraintNumeric.into(), ..Default::default() }),
+            position: Some(PatternPosition { kind: PatternPositionKind::Single.into(), single: 1, ..Default::default() }),
+            constraint: Some(CharacterConstraint { kind: CharacterConstraintKind::Numeric.into(), ..Default::default() }),
         }],
         ..Default::default()
     });

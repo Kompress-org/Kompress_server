@@ -68,7 +68,7 @@ pub(crate) struct PortableLinkRule {
 impl PortableLinkRule {
     fn from_proto(rule: api::XmlLinkRule) -> Self {
         Self {
-            table: rule.table,
+            table: rule.table_name,
             link_column: rule.link_column,
             pairs: rule.pairs.into_iter().map(|pair| PortableLinkPair {
                 target_column: pair.target_column,
@@ -80,7 +80,7 @@ impl PortableLinkRule {
 
     pub(super) fn to_proto(&self) -> api::XmlLinkRule {
         api::XmlLinkRule {
-            table: self.table.clone(),
+            table_name: self.table.clone(),
             link_column: self.link_column.clone(),
             pairs: self.pairs.iter().map(|pair| api::XmlLinkPair {
                 target_column: pair.target_column.clone(),

@@ -138,7 +138,7 @@ pub(super) async fn read(
     .map_err(database)?;
     let mut connections = Vec::new();
     for (profile, key, revision, Json(mut def)) in rows {
-        def.profile = profile;
+        def.profile_name = profile;
         def.name = key;
         def.revision = revision;
         let catalog = Catalog::resolve(conn, schema, &mut def, Mode::Existing).await?;

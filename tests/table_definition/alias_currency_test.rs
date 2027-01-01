@@ -306,7 +306,7 @@ impl MoneyFixture {
             SetColumnPresentationRequest {
                 profile_name: self.profile.clone(),
                 table_name: TABLE.into(),
-                expected_row_version: definition_revision(&self.db, self.table_id).await,
+                expected_table_revision: definition_revision(&self.db, self.table_id).await,
                 columns: order
                     .iter()
                     .map(|&index| ColumnPresentation {
@@ -1202,7 +1202,7 @@ async fn conflicting_money_alias_renames_preserve_cached_values_currencies_and_r
             profile_name: fixture.profile.clone(),
             table_name: TABLE.into(),
             columns: requested,
-            expected_row_version: definition_revision(&fixture.db, fixture.table_id).await,
+            expected_table_revision: definition_revision(&fixture.db, fixture.table_id).await,
         },
     )
     .await

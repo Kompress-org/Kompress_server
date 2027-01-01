@@ -471,7 +471,7 @@ async fn before_setup(pool: PgPool) -> (Fixture, api::Connection) {
     let mut def: api::Connection =
         serde_json::from_value(profile["profile"]["table_connections"][0].take()).unwrap();
     profile["profile"]["table_connections"] = serde_json::json!([]);
-    def.profile = YEAR.into();
+    def.profile_name = YEAR.into();
     (imported(pool, profile.to_string()).await, def)
 }
 

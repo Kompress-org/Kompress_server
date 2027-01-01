@@ -311,7 +311,7 @@ async fn spaced_iban_matches_on_the_row_and_from_its_child(pool: PgPool) {
         ..mapping()
     };
     let rule = |table: &str, enclosing| api::XmlLinkRule {
-        table: table.into(),
+        table_name: table.into(),
         link_column: "Account".into(),
         pairs: vec![pair("IBAN", "Bank", enclosing)],
     };

@@ -146,7 +146,7 @@ async fn tables(pool: PgPool) -> (Fixture, serde_json::Value) {
     )
     .await;
     let def = json!({
-        "name":"divide","profile":YEAR,"follow":true,"source":{"name":"review_inputs"},
+        "name":"divide","profile_name": YEAR,"follow":true,"source":{"name":"review_inputs"},
         "groups":[{"key":"parts","main":"part","each_of":{"name":"Owner"},
             "each":{"table":{"name":"review_weights"},"name":"Owner"},
             "targets":[{"key":"part","can_create":true,"table":{"name":"review_shares"},
@@ -271,7 +271,7 @@ async fn follow(pool: PgPool) {
     let numbered = save(
         &f,
         serde_json::from_value(json!({
-            "name":"numbered","profile":YEAR,"follow":true,"source":{"name":"review_inputs"},
+            "name":"numbered","profile_name": YEAR,"follow":true,"source":{"name":"review_inputs"},
             "conditions":[{"column":{"name":"Number"},"filled":true}],
             "groups":[{"key":"headers","main":"header","targets":[{"key":"header","can_create":true,
                 "table":{"name":"review_firms"},"pairs":[{"column":{"name":"Tax"},"value":{

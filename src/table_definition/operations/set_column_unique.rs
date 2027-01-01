@@ -46,7 +46,7 @@ pub async fn set_column_unique(
             "server-aaaf3e18f081",
         ));
     }
-    if request.expected_row_version < 1 {
+    if request.expected_table_revision < 1 {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-4329f0cb8921",
@@ -84,12 +84,12 @@ pub async fn set_column_unique(
         source.storage.as_ref(),
     )
     .require(common::proto::kompress::table_definition::CatalogFeature::Indexes)?;
-    if table.row_revision != request.expected_row_version {
+    if table.row_revision != request.expected_table_revision {
         return Err(crate::i18n::status_args(
             tonic::Code::FailedPrecondition,
             "server-template-7354ec7031c8",
             &[
-                ("v0", format!("{}", request.expected_row_version)),
+                ("v0", format!("{}", request.expected_table_revision)),
                 ("v1", format!("{}", table.row_revision)),
             ],
         ));
@@ -144,7 +144,7 @@ pub async fn set_column_unique(
             success: true,
             column_id: request.column_id,
             unique: request.unique,
-            row_version: table.row_revision,
+            table_revision: table.row_revision,
         });
     }
 
@@ -219,7 +219,7 @@ pub async fn set_column_unique(
     let columns_json = serde_json::to_value(&stored_columns).map_err(|error| {
         crate::error::internal(format!("Failed to serialize table columns: {error}"))
     })?;
-    let row_version = sqlx::query_scalar!(
+    let table_revision = sqlx::query_scalar!(
         r#"UPDATE table_definitions
            SET columns = $1
            WHERE id = $2
@@ -239,6 +239,6 @@ pub async fn set_column_unique(
         success: true,
         column_id: request.column_id,
         unique: request.unique,
-        row_version,
+        table_revision,
     })
 }

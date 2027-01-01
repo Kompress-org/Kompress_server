@@ -15,7 +15,7 @@ async fn setup(pool: PgPool) -> (Fixture, i64) {
         "value": {"kind": {"Source": {"table": {"name": "review_items"}, "name": "Label"}}}
     });
     let def = serde_json::from_value(json!({
-        "name": "shared", "profile": YEAR, "source": {"name": "review_items"}, "follow": true,
+        "name": "shared", "profile_name": YEAR, "source": {"name": "review_items"}, "follow": true,
         "conditions": [{"column": {"name": "Label"}, "values": ["red", "blue"]}],
         "groups": [{"key": "entries", "main": "card", "targets": [
             {"key": "firm", "table": {"name": "review_firms"}, "can_create": true,
@@ -306,7 +306,7 @@ async fn a_hidden_connection_names_only_the_readable_table_it_starts_from(pool: 
         .fetch_one(&f.api.db).await.unwrap();
     let service = SetupService { db: f.api.db.clone() };
     let list = async |actor| {
-        let list = service.list_connections(request(actor, api::ConnectionsRequest { profile: YEAR.into() }))
+        let list = service.list_connections(request(actor, api::ConnectionsRequest { profile_name: YEAR.into() }))
             .await.unwrap().into_inner();
         let names = list.connections.into_iter().map(|connection| connection.name).collect::<Vec<_>>();
         let starts = list.hidden_starts.into_iter().map(|table| table.name).collect::<Vec<_>>();
