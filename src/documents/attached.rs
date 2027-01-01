@@ -46,7 +46,7 @@ pub(crate) struct Attached {
     pub schema: i64,
     pub profile: String,
     pub template: String,
-    pub version: i64,
+    pub template_revision_id: i64,
     pub format: DocumentFormat,
 }
 
@@ -73,11 +73,11 @@ pub(crate) async fn attached_to(db: &mut PgConnection, root: i64) -> Result<Vec<
     .fetch_all(db)
     .await
     .map_err(database)?;
-    let attached = |(schema, profile, template, version, format)| Attached {
+    let attached = |(schema, profile, template, template_revision_id, format)| Attached {
         schema,
         profile,
         template,
-        version,
+        template_revision_id,
         format,
     };
     Ok(rows.into_iter().map(attached).collect())
@@ -95,7 +95,7 @@ pub(crate) async fn may_use(
         tx,
         role,
         attached.schema,
-        attached.version,
+        attached.template_revision_id,
         root,
     )
     .await;

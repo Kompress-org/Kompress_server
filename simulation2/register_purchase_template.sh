@@ -11,20 +11,20 @@ ADMIN_BEARER="$(<"$ERP_TOKEN_DIR/admin.bearer")"
 
 request="$(jq -cn --arg name "$TEMPLATE_NAME" --rawfile source "$SCRIPT_DIR/purchase_invoice.typ" \
   '{template_name:$name,input_table_name:"purchase_invoices",template_source:$source,format:"DOCUMENT_FORMAT_TYPST",renderer_version:"typst 0.15.1"}')"
-version_id="$(printf '%s' "$request" | grpcurl -plaintext -H "authorization: $ADMIN_BEARER" -d @ \
-  "$SERVER" kompress.document_data.DocumentDataService/RegisterDocumentTemplate | jq -er '.templateVersion.id')"
+revision_id="$(printf '%s' "$request" | grpcurl -plaintext -H "authorization: $ADMIN_BEARER" -d @ \
+  "$SERVER" kompress.document_data.DocumentDataService/RegisterDocumentTemplate | jq -er '.templateRevision.id')"
 enabled_id="$(grpcurl -plaintext -H "authorization: $ADMIN_BEARER" -d "{\"profile_name\":\"$PROFILE\"}" \
   "$SERVER" kompress.document_data.DocumentDataService/ListEnabledDocumentTemplates \
   | jq -r --arg name "$TEMPLATE_NAME" '.templates[]? | select(.templateName == $name) | .id' | head -n 1)"
 if [[ -n "$enabled_id" ]]; then
-  [[ "$enabled_id" == "$version_id" ]] || { printf 'Purchase template version drift in %s; use a fresh profile.\n' "$PROFILE" >&2; exit 1; }
-  printf 'Typst purchase-invoice template version %s is already enabled.\n' "$version_id"
+  [[ "$enabled_id" == "$revision_id" ]] || { printf 'Purchase template revision drift in %s; use a fresh profile.\n' "$PROFILE" >&2; exit 1; }
+  printf 'Typst purchase-invoice template revision %s is already enabled.\n' "$revision_id"
   exit 0
 fi
 
-jq -cn --arg profile "$PROFILE" --arg template "$TEMPLATE_NAME" --argjson version "$version_id" '
+jq -cn --arg profile "$PROFILE" --arg template "$TEMPLATE_NAME" --argjson revision "$revision_id" '
 {
-  profile_name:$profile,template_name:$template,template_version_id:$version,
+  profile_name:$profile,template_name:$template,template_revision_id:$revision,
   tables:[
     {collection_path:"",definition:{table_name:"purchase_invoices",profile_name:$profile,
       row_display_columns:["number","supplier_name"],columns:[
@@ -58,4 +58,4 @@ jq -cn --arg profile "$PROFILE" --arg template "$TEMPLATE_NAME" --argjson versio
 }' | grpcurl -plaintext -H "authorization: $ADMIN_BEARER" -d @ \
   "$SERVER" kompress.table_definition.TableDefinition/ApplyInvoiceTemplateTable | jq -e '.success == true' >/dev/null
 
-printf 'Registered and enabled Typst purchase-invoice template version %s for %s.\n' "$version_id" "$PROFILE"
+printf 'Registered and enabled Typst purchase-invoice template revision %s for %s.\n' "$revision_id" "$PROFILE"

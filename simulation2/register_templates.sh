@@ -14,35 +14,35 @@ register_request="$(jq -cn \
   --arg input_table_name sales_invoices \
   --rawfile typst_source "$SCRIPT_DIR/invoice.typ" \
   '{template_name:$template_name,input_table_name:$input_table_name,template_source:$typst_source,format:"DOCUMENT_FORMAT_TYPST",renderer_version:"typst 0.15.1"}')"
-template_version_id="$(printf '%s' "$register_request" \
+template_revision_id="$(printf '%s' "$register_request" \
   | grpcurl -plaintext -H "authorization: $ADMIN_BEARER" -d @ \
       "$SERVER" kompress.document_data.DocumentDataService/RegisterDocumentTemplate \
-  | jq -er '.templateVersion.id')"
+  | jq -er '.templateRevision.id')"
 
-enabled_version_id="$(grpcurl -plaintext -H "authorization: $ADMIN_BEARER" \
+enabled_revision_id="$(grpcurl -plaintext -H "authorization: $ADMIN_BEARER" \
   -d "{\"profile_name\":\"$PROFILE\"}" \
   "$SERVER" kompress.document_data.DocumentDataService/ListEnabledDocumentTemplates \
   | jq -r --arg name "$TEMPLATE_NAME" '.templates[]? | select(.templateName == $name) | .id' \
   | head -n 1)"
 
-if [[ -n "$enabled_version_id" ]]; then
-  if [[ "$enabled_version_id" != "$template_version_id" ]]; then
-    printf "Profile '%s' already uses template version %s, but invoice.typ registered as version %s. Use a fresh profile or restore the matching template.\n" \
-      "$PROFILE" "$enabled_version_id" "$template_version_id" >&2
+if [[ -n "$enabled_revision_id" ]]; then
+  if [[ "$enabled_revision_id" != "$template_revision_id" ]]; then
+    printf "Profile '%s' already uses template revision %s, but invoice.typ registered as revision %s. Use a fresh profile or restore the matching template.\n" \
+      "$PROFILE" "$enabled_revision_id" "$template_revision_id" >&2
     exit 1
   fi
-  printf 'Typst invoice template version %s is already enabled.\n' "$template_version_id"
+  printf 'Typst invoice template revision %s is already enabled.\n' "$template_revision_id"
   exit 0
 fi
 
 jq -cn \
   --arg profile "$PROFILE" \
   --arg template "$TEMPLATE_NAME" \
-  --argjson version "$template_version_id" \
+  --argjson revision "$template_revision_id" \
   '{
     profile_name:$profile,
     template_name:$template,
-    template_version_id:$version,
+    template_revision_id:$revision,
     tables:[
       {collection_path:"",definition:{
         table_name:"sales_invoices",profile_name:$profile,
@@ -105,5 +105,5 @@ jq -cn \
       "$SERVER" kompress.table_definition.TableDefinition/ApplyInvoiceTemplateTable \
   | jq -e '.success == true' >/dev/null
 
-printf 'Registered and enabled Typst invoice template version %s for %s.\n' \
-  "$template_version_id" "$PROFILE"
+printf 'Registered and enabled Typst invoice template revision %s for %s.\n' \
+  "$template_revision_id" "$PROFILE"

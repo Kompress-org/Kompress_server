@@ -122,6 +122,15 @@ pub(super) async fn of(db: &mut PgConnection, schema: i64, table: i64, record: i
         .bind(schema).bind(table).bind(record).fetch_optional(db).await.map_err(crate::error::database)
 }
 
+/// Archived metadata is immutable, so every entry keeps the key it always had.
+fn archived(message: &impl Serialize, name: &str, key: &str) -> Value {
+    let mut value = json!(message);
+    if let Some(fields) = value.as_object_mut() && let Some(field) = fields.remove(name) {
+        fields.insert(key.into(), field);
+    }
+    value
+}
+
 pub(super) async fn store(
     tx: &mut Transaction<'_, Postgres>, schema: i64, table: i64, actor: Uuid, input: Issue<'_>,
 ) -> Result<api::IssuedInvoice, Status> {
@@ -155,7 +164,7 @@ pub(super) async fn store(
         "source_profile": invoice.source_profile,
         "review_sha256": preview.review_sha256,
         "data_sha256": sha256_hex(&data),
-        "template": preview.template,
+        "template": archived(&preview.template, "template_revision_id", "template_version_id"),
         "mapping": snapshot["mapping"],
     });
     let xml = archive.file(tx, EntryKind::Xml, "application/xml", preview.xml.as_bytes(), &origin).await?;

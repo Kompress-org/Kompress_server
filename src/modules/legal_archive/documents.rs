@@ -1,4 +1,4 @@
-//! Archiving issued documents: one entry per finalized document revision.
+//! Archiving issued documents: one entry per issued document revision.
 
 use std::collections::HashMap;
 
@@ -39,12 +39,12 @@ async fn store_document_attempt(
         &mut tx,
         &request.profile_name,
         request.document_id,
-        request.expected_version_number,
+        request.expected_revision,
     )
     .await
     .map_err(crate::documents::status)?;
     let snapshot = &issued.snapshot;
-    let template = &issued.template_version;
+    let template = &issued.template_revision;
     if let Some((existing_id, existing_sha256)) =
         find_document_entry(&mut tx, schema_id, snapshot.document_run_id, snapshot.id).await?
     {
@@ -96,8 +96,8 @@ async fn store_document_attempt(
                 "document_id": snapshot.document_run_id,
                 "snapshot_id": snapshot.id,
                 "version_number": snapshot.document_version,
-                "draft_version": snapshot.draft_version,
-                "snapshot_revision": snapshot.version_number,
+                "draft_version": snapshot.draft_revision,
+                "snapshot_revision": snapshot.revision,
                 "template_version_id": template.id,
                 "template_version": template.version,
                 "template_name": template.template_name,

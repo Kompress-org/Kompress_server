@@ -70,12 +70,12 @@ history, the frozen input preserves the values used.
    Opening a saved revision or reading without edit access never refreshes data.
    Applying a layout explicitly selects a new template revision. Reverting the
    input and layout clears a pending draft unless it would close the record.
-5. `FinalizeDocument` renders the reviewed snapshot outside the write transaction.
+5. `IssueDocument` renders the reviewed snapshot outside the write transaction.
    The server then locks the draft, verifies its revision, source values and
    closing rule, and saves records, template and output together.
    A changed input requires another review. Issuing leaves
    source protections intact. A locked or sealed source can be preserved without
-   advancing its live version. The last unlock or restore advances that version
+   advancing its live revision. The last unlock or restore advances that revision
    before the next edit. Unchanged inputs can reuse a saved version.
 6. Default reads return the latest issue or the initial draft before first issue.
    Drafts are preview-only. `GetDocumentOutput` returns the exact bytes stored at
@@ -93,7 +93,7 @@ bindings, drafts or document history. Empty storage does not prevent disabling
 the module.
 
 Profile copy and blueprint export/import carry the module selection, template
-versions, table definitions, and field bindings. Shared source tables remain
+revisions, table definitions, and field bindings. Shared source tables remain
 shared. Business rows, document drafts, revisions, and archives are not copied.
 Older blueprints with a single format-specific module name are normalized
 at import. A conflict in module settings requires an explicit correction.
@@ -166,8 +166,8 @@ and line-item tables continue to use administrator-approved table definitions.
 Generic writes remain blocked. Shared storage triggers queue search updates for
 the owning profile in the data transaction; global library updates queue work
 for every non-global profile. A copied link to `doc_runs` pins the issue number.
-Later drafts leave that link unchanged. Issuing advances the run's managed row
-version. A link to `doc_snapshots` must select the final snapshot of an issue.
+Later drafts leave that link unchanged. Issuing advances the run's row
+revision. A link to `doc_snapshots` must select the final snapshot of an issue.
 Copy and blueprint import map links to the destination's scoped registrations.
 
 ## Plain text
@@ -240,7 +240,7 @@ If the renderer remains busy, the caller can retry manually. This does not
 count as a missing invoice PDF or trigger another issuance attempt.
 The worker has a 15 second deadline and a 32 MiB PDF limit. Linux also
 limits each worker to 12 CPU seconds and 1.5 GiB of address space.
-Finalization renders the reviewed snapshot outside the write transaction
+Issuing renders the reviewed snapshot outside the write transaction
 and records the actual compiler version in `pdf_renderer_version`.
 Existing issues retain their original bytes after upgrades.
 
@@ -294,7 +294,7 @@ versions. A profile can only configure a closing rule for a root in that profile
 Issuing a document from shared invoice rows leaves the invoice, delivery history
 and connected order open or sealed as they were. Only the explicit invoice
 action in eFaktúra can issue the invoice and close its order. It reads the
-selected template independently of Documents drafts or issued editions.
+selected template independently of Documents drafts or issued versions.
 
 For manual eFaktúra issuance, the invoice module captures one set of values for
 XML and PDF. Documents uses the chosen library template and its bindings to

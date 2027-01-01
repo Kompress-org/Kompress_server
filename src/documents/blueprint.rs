@@ -249,7 +249,7 @@ impl BlueprintOperation for DocumentOperation {
                     TemplateResolution::Reuse { .. } => BlueprintActionKind::Reuse,
                 },
                 format!("template/{}/{}", template.name, template.source_sha256),
-                "immutable document template version",
+                "immutable document template revision",
             ),
             Self::Enable { enabled, .. } => action(
                 BlueprintActionKind::Add,
@@ -826,7 +826,7 @@ fn validate_contract(
         }
         let declared = template_fields
             .get(&key)
-            .expect("validated template version");
+            .expect("validated template revision");
         let bound = blueprint.invoice_bindings.iter()
             .filter(|binding| {
                 common::alias::canonical_table_name(&binding.template_name) == key.0
@@ -1036,7 +1036,7 @@ async fn plan_templates(
                 "SELECT id FROM doc_versions WHERE template_id = $1 AND source_sha256 = $2 AND source_code = $3 AND renderer_version = $4 AND pdf_layout IS NOT DISTINCT FROM $5 ORDER BY version LIMIT 1",
                 template_id, &template.source_sha256, &template.source_code, &template.renderer_version, template.pdf_layout.as_ref().map(sqlx::types::Json) as _,
             )
-                .fetch_optional(&mut **tx).await.map_err(internal("Failed to inspect destination template version"))?;
+                .fetch_optional(&mut **tx).await.map_err(internal("Failed to inspect destination template revision"))?;
             if let Some(version_id) = version_id {
                 // Reuse the library's suggestion when verifying the imported design.
                 // Each installation retains its own reviewed root and bindings.
@@ -1140,7 +1140,7 @@ async fn plan_document_configuration(
                 if row == enabled && templates.contains(&expected) {
                     BlueprintStep::Reuse {
                         resource,
-                        detail: "identical template version and table family are enabled".into(),
+                        detail: "identical template revision and table family are enabled".into(),
                     }
                 } else {
                     BlueprintStep::Conflict {
@@ -1217,7 +1217,7 @@ async fn execute_template(
                 "INSERT INTO doc_versions (template_id, version, source_code, source_sha256, renderer_version, created_by, pdf_layout) VALUES ($1, 1, $2, $3, $4, NULL, $5)",
                 template_id, &template.source_code, &template.source_sha256, &template.renderer_version, template.pdf_layout.as_ref().map(sqlx::types::Json) as _,
             )
-                .execute(&mut **tx).await.map_err(internal("Failed to create imported template version"))?;
+                .execute(&mut **tx).await.map_err(internal("Failed to create imported template revision"))?;
             Ok(BlueprintApplyResult {
                 templates_created: 1,
                 ..Default::default()
@@ -1311,7 +1311,7 @@ async fn apply_invoice_bindings(
     template_ids: &HashMap<(String, String), (i64, i64)>,
 ) -> Result<(), Status> {
     for binding in invoice_bindings {
-        let (_, version_id) = template_ids
+        let (_, template_revision_id) = template_ids
             .get(&(
                 common::alias::canonical_table_name(&binding.template_name),
                 binding.template_source_sha256.clone(),
@@ -1357,7 +1357,7 @@ async fn apply_invoice_bindings(
             tx,
             repo::ResolvedTemplateBinding {
                 schema_id,
-                version_id,
+                template_revision_id,
                 field_path: &binding.field_path,
                 ordinal: binding.ordinal,
                 table_id: target_table_id,
@@ -1461,21 +1461,21 @@ async fn linked_table_id(
 pub(crate) async fn copy_bindings(
     tx: &mut Transaction<'_, Postgres>,
     context: &crate::capabilities::contracts::ProfileCopyContext<'_>,
-    version_id: i64,
+    template_revision_id: i64,
     attached: bool,
 ) -> Result<(), Status> {
     let rows = sqlx::query_as::<_, (String, i32, i64, Option<ModuleColumnRole>)>(
         "SELECT field_path, ordinal, column_definition_id, module_role FROM doc_bindings
          WHERE schema_id = $1 AND template_version_id = $2 ORDER BY ordinal",
-    ).bind(context.source_schema_id).bind(version_id)
+    ).bind(context.source_schema_id).bind(template_revision_id)
         .fetch_all(&mut **tx).await.map_err(internal("Failed to load copied document bindings"))?;
-    let routes = repo::source_routes(tx, context.source_schema_id, version_id).await?;
+    let routes = repo::source_routes(tx, context.source_schema_id, template_revision_id).await?;
     for (field_path, ordinal, column, module_role) in rows {
         let (table_id, column_id) = copied_column(tx, context, column).await?;
         let mut sources = Vec::new();
         if let Some(route) = routes.get(&field_path) {
             if route.lost {
-                return Err(repo::lost_column(tx, version_id, attached, &field_path).await);
+                return Err(repo::lost_column(tx, template_revision_id, attached, &field_path).await);
             }
             for step in &route.columns {
                 sources.push(copied_column(tx, context, step.column).await?);
@@ -1485,7 +1485,7 @@ pub(crate) async fn copy_bindings(
             tx,
             repo::ResolvedTemplateBinding {
                 schema_id: context.target_schema_id,
-                version_id,
+                template_revision_id,
                 field_path: &field_path,
                 ordinal,
                 table_id,

@@ -285,7 +285,7 @@ async fn shipped_warehouse_forms_match_xml_before_and_after_issue_without_a_temp
         let version = attach_to(db, "einvoices", YEAR, name, &source, layout.clone()).await.unwrap();
         let choice = api::InvoiceTemplate {
             profile_name: YEAR.into(), template_name: name.into(),
-            template_version_id: version, may_use: true, format: docs::DocumentFormat::PlainText as i32,
+            template_revision_id: version, may_use: true, format: docs::DocumentFormat::PlainText as i32,
         };
         let live = case.preview(actor, current, Some(&choice)).await.unwrap();
         let expected = common::text_template::render(&source, &from_xml(&live.xml)).unwrap();

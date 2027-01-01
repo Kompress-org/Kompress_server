@@ -1176,7 +1176,7 @@ async fn interrupted_delivery_stays_locked_without_background_replay(pool: sqlx:
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn legacy_acceptance_seals_and_archives_xml_without_issuing_the_saved_template(pool: sqlx::PgPool) {
-    use crate::documents::{self, DocumentFormat, DocumentTemplateVersionInput};
+    use crate::documents::{self, DocumentFormat, DocumentTemplateRevisionInput};
     use common::proto::kompress::{document_data::TextTemplateAttachment, table_definition::ApplyInvoiceTemplateTableRequest};
     use common::proto::kompress::tables_data::{RecordDelivery, RecordLockState};
 
@@ -1188,13 +1188,13 @@ async fn legacy_acceptance_seals_and_archives_xml_without_issuing_the_saved_temp
     let (schema, channel) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
     let doc = invoice(&db, sender, sender, "LEGACY", today(), Case::Single, invoices::Validator::Fixture).await;
     let name = "Legacy invoice";
-    let version = documents::register_document_template_version(&db, DocumentTemplateVersionInput {
+    let version = documents::register_document_template_revision(&db, DocumentTemplateRevisionInput {
         template_name: name.into(), input_table_name: "einvoices".into(), format: DocumentFormat::PlainText,
         source_code: "Invoice {{ einvoices.Number }}".into(), renderer_version: common::text_template::VERSION.into(),
         pdf_layout: None, created_by: None,
     }).await.unwrap();
     crate::table_definition::apply_invoice_template_table(&db, ApplyInvoiceTemplateTableRequest {
-        profile_name: super::PROFILE.into(), template_name: name.into(), template_version_id: version.id,
+        profile_name: super::PROFILE.into(), template_name: name.into(), template_revision_id: version.id,
         existing_tables: Some(TextTemplateAttachment { root_table: "einvoices".into(), lists: vec![] }),
         ..Default::default()
     }).await.unwrap();

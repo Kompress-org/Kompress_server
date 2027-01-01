@@ -10,7 +10,7 @@ use crate::auth::rbac;
 use crate::tables_data::write_transaction;
 
 #[derive(Clone, Debug)]
-pub struct DocumentTemplateVersionInput {
+pub struct DocumentTemplateRevisionInput {
     pub template_name: String,
     pub input_table_name: String,
     pub format: DocumentFormat,
@@ -21,7 +21,7 @@ pub struct DocumentTemplateVersionInput {
 }
 
 #[derive(Clone, Debug)]
-pub struct DocumentTemplateVersionRow {
+pub struct DocumentTemplateRevisionRow {
     pub id: i64,
     pub template_id: i64,
     pub(super) profile_id: Option<i64>,
@@ -69,16 +69,16 @@ pub(crate) async fn require_available(
     Ok(())
 }
 
-pub async fn register_document_template_version(
+pub async fn register_document_template_revision(
     db: &PgPool,
-    input: DocumentTemplateVersionInput,
-) -> Result<DocumentTemplateVersionRow> {
+    input: DocumentTemplateRevisionInput,
+) -> Result<DocumentTemplateRevisionRow> {
     write_transaction::retry(|| async {
         let mut tx = write_transaction::begin(db).await?;
         require_available(&mut tx).await.map_err(super::repo::status)?;
-        let version = register_on(&mut tx, &input, Registration::Library).await.map_err(super::repo::status)?;
+        let revision = register_on(&mut tx, &input, Registration::Library).await.map_err(super::repo::status)?;
         write_transaction::commit(tx, input.created_by).await?;
-        Ok(version)
+        Ok(revision)
     }).await.map_err(Into::into)
 }
 
@@ -97,9 +97,9 @@ enum Registration {
 
 async fn register_on(
     connection: &mut PgConnection,
-    input: &DocumentTemplateVersionInput,
+    input: &DocumentTemplateRevisionInput,
     registration: Registration,
-) -> Result<DocumentTemplateVersionRow> {
+) -> Result<DocumentTemplateRevisionRow> {
     let name = input.template_name.trim();
     if name.is_empty() || name.len() > 512 {
         return Err(
@@ -171,7 +171,7 @@ async fn register_on(
     ).bind(template_id).bind(id).execute(&mut *connection).await?;
     get_on(connection, id)
         .await?
-        .ok_or_else(|| anyhow::anyhow!("Inserted template version was not found"))
+        .ok_or_else(|| anyhow::anyhow!("Inserted template revision was not found"))
 }
 
 /// Both RPCs execute the same transaction. Only a confirmation with the exact
@@ -332,9 +332,9 @@ pub(super) async fn save_profile(
     role: &str,
     actor: Uuid,
     request: SaveProfileDocumentTemplateRequest,
-) -> Result<DocumentTemplateVersionRow, Status> {
+) -> Result<DocumentTemplateRevisionRow, Status> {
     if !rbac::may_manage_area(role, rbac::area::TABLE)? {
-        if request.expected_template_version_id.is_some() {
+        if request.expected_template_revision_id.is_some() {
             return Err(denied());
         }
         require_template_grant(role, &request.profile_name)?;
@@ -348,7 +348,7 @@ pub(super) async fn save_profile(
         crate::capabilities::runtime::configuration::lock_configuration(&mut tx).await?;
         let profile = repo::profile_context(&mut tx, &request.profile_name).await.map_err(repo::status)?;
         let schema = profile.schema_id;
-        let editing = match request.expected_template_version_id {
+        let editing = match request.expected_template_revision_id {
             Some(id) => Some(lock_profile_revision(&mut tx, schema, id, None).await?),
             None => None,
         };
@@ -363,7 +363,7 @@ pub(super) async fn save_profile(
             rbac::authorize_catalogue_read_on(&mut tx, role, table).await?;
             root.get_or_insert(table);
         }
-        let version = register_on(&mut tx, &DocumentTemplateVersionInput {
+        let revision = register_on(&mut tx, &DocumentTemplateRevisionInput {
             template_name: request.template_name.clone(),
             input_table_name: tables.root_table.clone(),
             source_code: request.template_source.clone(),
@@ -372,14 +372,14 @@ pub(super) async fn save_profile(
             pdf_layout: layout.clone(),
             created_by: Some(actor),
         }, Registration::Profile { schema, editing }).await.map_err(repo::status)?;
-        super::table_definition::attach_profile_template(&mut tx, schema, &version, &tables).await?;
+        super::table_definition::attach_profile_template(&mut tx, schema, &revision, &tables).await?;
         // The resolved plan includes projections and every hop of linked fields.
         super::autogenerate::authorize_attachment(
-            &mut tx, role, schema, version.id, root.ok_or_else(denied)?,
+            &mut tx, role, schema, revision.id, root.ok_or_else(denied)?,
         ).await.map_err(repo::status)?;
         super::tables::reindex_configuration(&mut tx, &profile.profile_name).await?;
         write_transaction::commit(tx, Some(actor)).await?;
-        Ok(version)
+        Ok(revision)
     }).await
 }
 
@@ -402,8 +402,8 @@ pub(super) async fn release(connection: &mut PgConnection, revision: i64) -> Res
 pub(crate) async fn get_on(
     connection: &mut PgConnection,
     id: i64,
-) -> Result<Option<DocumentTemplateVersionRow>> {
-    let row = sqlx::query_as::<_, TemplateVersionRecord>(
+) -> Result<Option<DocumentTemplateRevisionRow>> {
+    let row = sqlx::query_as::<_, TemplateRevisionRecord>(
         r#"SELECT version_row.id, version_row.template_id, COALESCE(issued.version_number, 0) AS version,
                   version_row.source_code,
                   version_row.source_sha256, version_row.renderer_version,
@@ -422,17 +422,17 @@ pub(crate) async fn get_on(
     Ok(row.map(decode))
 }
 
-pub async fn get_document_template_version(
+pub async fn get_document_template_revision(
     db: &PgPool,
     profile: &str,
     id: i64,
-) -> Result<Option<DocumentTemplateVersionRow>> {
+) -> Result<Option<DocumentTemplateRevisionRow>> {
     let mut tx = db.begin().await?;
     let context = super::repo::profile_context(&mut tx, profile).await?;
-    let version = get_on(&mut tx, id).await?
-        .filter(|version| version.profile_id.is_none_or(|schema| schema == context.schema_id));
+    let revision = get_on(&mut tx, id).await?
+        .filter(|revision| revision.profile_id.is_none_or(|schema| schema == context.schema_id));
     tx.commit().await?;
-    Ok(version)
+    Ok(revision)
 }
 
 pub async fn list_document_templates(
@@ -440,10 +440,10 @@ pub async fn list_document_templates(
     format: DocumentFormat,
     search: &str,
     limit: i64,
-) -> Result<Vec<DocumentTemplateVersionRow>> {
+) -> Result<Vec<DocumentTemplateRevisionRow>> {
     let mut tx = db.begin().await?;
     require_available(&mut tx).await?;
-    let rows = sqlx::query_as::<_, TemplateVersionRecord>(
+    let rows = sqlx::query_as::<_, TemplateRevisionRecord>(
         r#"SELECT version_row.id, version_row.template_id, COALESCE(issued.version_number, 0) AS version,
                   version_row.source_code,
                   version_row.source_sha256, version_row.renderer_version,
@@ -467,18 +467,18 @@ pub async fn list_document_templates(
     .bind(limit.clamp(1, 1000))
     .fetch_all(&mut *tx)
     .await?;
-    let versions = rows.into_iter().map(decode).collect();
+    let revisions = rows.into_iter().map(decode).collect();
     tx.commit().await?;
-    Ok(versions)
+    Ok(revisions)
 }
 
 pub async fn list_enabled_document_templates(
     db: &PgPool,
     profile: &str,
-) -> Result<Vec<DocumentTemplateVersionRow>> {
+) -> Result<Vec<DocumentTemplateRevisionRow>> {
     let mut tx = db.begin().await?;
     let context = super::repo::profile_context(&mut tx, profile).await?;
-    let rows = sqlx::query_as::<_, TemplateVersionRecord>(
+    let rows = sqlx::query_as::<_, TemplateRevisionRecord>(
         r#"SELECT version_row.id, version_row.template_id, COALESCE(issued.version_number, 0) AS version,
                   version_row.source_code,
                   version_row.source_sha256, version_row.renderer_version,
@@ -499,15 +499,15 @@ pub async fn list_enabled_document_templates(
     .bind(context.schema_id)
     .fetch_all(&mut *tx)
     .await?;
-    let versions = rows.into_iter().map(decode).collect();
+    let revisions = rows.into_iter().map(decode).collect();
     tx.commit().await?;
-    Ok(versions)
+    Ok(revisions)
 }
 
 pub async fn list_document_template_field_bindings(
     db: &PgPool,
     profile: &str,
-    version: i64,
+    template_revision: i64,
 ) -> Result<Vec<DocumentTemplateFieldBindingRow>> {
     let mut tx = db.begin().await?;
     let context = super::repo::profile_context(&mut tx, profile).await?;
@@ -523,11 +523,11 @@ pub async fn list_document_template_field_bindings(
            LEFT JOIN schemas source_profile ON source_profile.id = source_table.schema_id
            LEFT JOIN table_definition_columns source_column ON source_column.id = binding.source_column_definition_id
            WHERE binding.schema_id = $2 AND binding.template_version_id = $1 ORDER BY binding.ordinal"#,
-        version,
+        template_revision,
         context.schema_id,
     ).fetch_all(&mut *tx).await?;
     let mut bindings = Vec::with_capacity(rows.len());
-    let routes = super::repo::source_routes(&mut tx, context.schema_id, version).await?;
+    let routes = super::repo::source_routes(&mut tx, context.schema_id, template_revision).await?;
     for row in rows {
         let field_path: String = row.field_path;
         let collection_path = common::typst_contract::collection_paths(&field_path)?
@@ -552,7 +552,7 @@ pub async fn list_document_template_field_bindings(
 }
 
 #[derive(sqlx::FromRow)]
-struct TemplateVersionRecord {
+struct TemplateRevisionRecord {
     id: i64,
     profile_id: Option<i64>,
     owner: Option<Uuid>,
@@ -571,8 +571,8 @@ struct TemplateVersionRecord {
     created_at: jiff_sqlx::Timestamp,
 }
 
-fn decode(row: TemplateVersionRecord) -> DocumentTemplateVersionRow {
-    DocumentTemplateVersionRow {
+fn decode(row: TemplateRevisionRecord) -> DocumentTemplateRevisionRow {
+    DocumentTemplateRevisionRow {
         id: row.id,
         template_id: row.template_id,
         profile_id: row.profile_id,

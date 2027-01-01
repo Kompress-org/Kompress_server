@@ -21,10 +21,10 @@ invoice-root commit. `journal_entries` contains adjacent equal debit/credit
 pairs, keeping every generated journal balanced.
 
 The invoice path exercises three separate capabilities. First,
-`RegisterDocumentTemplate` stores an immutable global template version. Second,
+`RegisterDocumentTemplate` stores an immutable global template revision. Second,
 `ApplyInvoiceTemplateTable` creates explicitly typed root/child tables and
 persists every `kompress_fields` binding. Finally, `SaveDocument` stores nested
-invoice JSON with source-row provenance and the exact template version. PDF
+invoice JSON with source-row provenance and the exact template revision. PDF
 rendering remains a client action; the Typst source exports the GUI-required
 `kompress_render(data)` entry point.
 

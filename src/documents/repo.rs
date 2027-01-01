@@ -7,8 +7,8 @@ use sqlx::{PgPool, Postgres, Transaction};
 use tonic::Status;
 use uuid::Uuid;
 
-use super::{DocumentFormat, DocumentTemplateVersionRow, rendering, templates};
-use common::proto::kompress::document_data::{DocumentEdition, DocumentOutput, DocumentPdf, PrepareDocumentRequest, SourceRecord, TextTemplateAttachment};
+use super::{DocumentFormat, DocumentTemplateRevisionRow, rendering, templates};
+use common::proto::kompress::document_data::{DocumentVersion, DocumentOutput, DocumentPdf, PrepareDocumentRequest, SourceRecord, TextTemplateAttachment};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, sqlx::Type)]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
@@ -31,7 +31,7 @@ impl From<DocumentDataChangeKind>
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DocumentState {
     Draft,
-    Finalized,
+    Issued,
 }
 
 #[derive(Clone, Debug)]
@@ -41,41 +41,41 @@ pub struct DocumentDataSnapshotRow {
     pub schema_id: i64,
     pub profile_name: String,
     pub source_records: Vec<SourceRecord>,
-    pub template_version_id: i64,
+    pub template_revision_id: i64,
     pub data: Value,
     pub data_sha256: String,
     pub change_kind: DocumentDataChangeKind,
-    pub version_number: i32,
+    pub revision: i32,
     pub document_version: i32,
-    pub draft_version: i32,
-    pub history: Vec<DocumentEdition>,
+    pub draft_revision: i32,
+    pub history: Vec<DocumentVersion>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     pub state: DocumentState,
-    pub finalized_at: Option<Timestamp>,
+    pub issued_at: Option<Timestamp>,
 }
 
 impl DocumentDataSnapshotRow {
     /// Earlier drafts of an issue are history and no longer need their template.
     pub fn is_working_draft(&self) -> bool {
-        self.state == DocumentState::Draft && !self.history.iter().any(|edition| {
-            edition.finalized && (edition.first_revision..=edition.last_revision).contains(&self.version_number)
+        self.state == DocumentState::Draft && !self.history.iter().any(|version| {
+            version.issued && (version.first_revision..=version.last_revision).contains(&self.revision)
         })
     }
 }
 
 #[derive(Clone, Debug)]
-pub struct FinalizeDocumentInput {
+pub struct DocumentRevisionInput {
     pub profile_name: String,
     pub document_run_id: i64,
-    pub expected_version_number: i32,
+    pub expected_revision: i32,
 }
 
-/// A finalized revision with its output, ready for the legal archive.
+/// An issued revision with its output, ready for the legal archive.
 #[derive(Clone, Debug)]
 pub(crate) struct IssuedDocument {
     pub snapshot: DocumentDataSnapshotRow,
-    pub template_version: DocumentTemplateVersionRow,
+    pub template_revision: DocumentTemplateRevisionRow,
     pub output: DocumentOutput,
 }
 
@@ -129,9 +129,9 @@ pub(super) async fn enabled_root(
     tx: &mut Transaction<'_, Postgres>,
     context: &ProfileContext,
     name: &str,
-    expected_version: i64,
+    expected_template_revision: i64,
 ) -> Result<i64> {
-    if expected_version <= 0 {
+    if expected_template_revision <= 0 {
         return Err(
             crate::i18n::status(tonic::Code::InvalidArgument, "server-18a8417bf4b0").into(),
         );
@@ -144,9 +144,9 @@ pub(super) async fn enabled_root(
     let selected = selected.ok_or_else(|| {
         crate::i18n::status(tonic::Code::FailedPrecondition, "server-5ae78ac553a4")
     })?;
-    let version_id = selected.applied_template_version_id;
+    let template_revision = selected.applied_template_version_id;
     let root_id = selected.root_table_definition_id;
-    if version_id != expected_version {
+    if template_revision != expected_template_revision {
         return Err(
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-974d13f37c62").into(),
         );
@@ -195,7 +195,7 @@ async fn record_document_on(
     request: &PrepareDocumentRequest,
 ) -> Result<Option<DocumentDataSnapshotRow>> {
     let context = profile_context(tx, &request.profile_name).await?;
-    let template = request.expected_template_version_id;
+    let template = request.expected_template_revision_id;
     let root = enabled_root(tx, &context, &request.template_name, template).await?;
     crate::auth::rbac::authorize_catalogue_read_on(tx, role, root).await?;
     let attached = saved_attachment(tx, context.schema_id, template).await?.is_some();
@@ -252,7 +252,7 @@ async fn lock_latest(
     lock_run(tx, context, run).await?;
     let snapshot = snapshot_on(tx, context, run, SnapshotSelection::Working).await?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-2717993aecde"))?;
-    require_version(&snapshot, expected)?;
+    require_revision(&snapshot, expected)?;
     Ok(snapshot)
 }
 
@@ -265,38 +265,38 @@ fn require_draft(snapshot: &DocumentDataSnapshotRow) -> Result<()> {
 
 pub async fn refresh_document_draft(
     db: &PgPool,
-    input: FinalizeDocumentInput,
-    apply_template_version_id: Option<i64>,
+    input: DocumentRevisionInput,
+    apply_template_revision_id: Option<i64>,
     actor: Option<Uuid>,
 ) -> Result<DocumentDataSnapshotRow> {
     write_transaction::retry(|| async {
-        refresh_attempt(db, &input, apply_template_version_id, actor).await.map_err(status)
+        refresh_attempt(db, &input, apply_template_revision_id, actor).await.map_err(status)
     }).await.map_err(Into::into)
 }
 
 async fn refresh_attempt(
     db: &PgPool,
-    input: &FinalizeDocumentInput,
-    apply_template_version_id: Option<i64>,
+    input: &DocumentRevisionInput,
+    apply_template_revision_id: Option<i64>,
     actor: Option<Uuid>,
 ) -> Result<DocumentDataSnapshotRow> {
     let mut tx = write_transaction::begin(db).await?;
     let context = profile_context(&mut tx, &input.profile_name).await?;
     let run = input.document_run_id;
-    let head = lock_latest(&mut tx, &context, run, input.expected_version_number).await?;
-    let template = if let Some(selected) = apply_template_version_id {
+    let head = lock_latest(&mut tx, &context, run, input.expected_revision).await?;
+    let template = if let Some(selected) = apply_template_revision_id {
         let enabled: i64 = sqlx::query_scalar(
             "SELECT enabled.applied_template_version_id FROM active_templates enabled
              JOIN doc_versions previous ON previous.template_id = enabled.template_id
              WHERE enabled.schema_id = $1 AND previous.id = $2 FOR SHARE OF enabled",
-        ).bind(context.schema_id).bind(head.template_version_id).fetch_one(&mut *tx).await?;
+        ).bind(context.schema_id).bind(head.template_revision_id).fetch_one(&mut *tx).await?;
         if enabled != selected {
             let stale = crate::i18n::status(tonic::Code::Aborted, "server-974d13f37c62");
             return Err(crate::modules::stale_change(stale).into());
         }
         selected
     } else {
-        head.template_version_id
+        head.template_revision_id
     };
     let draft = super::autogenerate::refresh(&mut tx, &context, &head, template, actor).await?;
     write_transaction::commit(tx, actor).await?;
@@ -310,7 +310,7 @@ pub(super) async fn next_draft_revision(
     head: &DocumentDataSnapshotRow,
 ) -> Result<i32> {
     if head.state == DocumentState::Draft {
-        return next_number(head.version_number);
+        return next_number(head.revision);
     }
     let run = head.document_run_id;
     let last: i32 = sqlx::query_scalar(
@@ -323,7 +323,7 @@ pub(super) async fn next_draft_revision(
 
 pub async fn discard_document_draft(
     db: &PgPool,
-    input: FinalizeDocumentInput,
+    input: DocumentRevisionInput,
 ) -> Result<DocumentDataSnapshotRow> {
     write_transaction::retry(|| async {
         discard_attempt(db, &input).await.map_err(status)
@@ -332,30 +332,30 @@ pub async fn discard_document_draft(
 
 async fn discard_attempt(
     db: &PgPool,
-    input: &FinalizeDocumentInput,
+    input: &DocumentRevisionInput,
 ) -> Result<DocumentDataSnapshotRow> {
     let mut tx = write_transaction::begin(db).await?;
     let context = profile_context(&mut tx, &input.profile_name).await?;
     let run = input.document_run_id;
-    let draft = lock_latest(&mut tx, &context, run, input.expected_version_number).await?;
+    let draft = lock_latest(&mut tx, &context, run, input.expected_revision).await?;
     require_draft(&draft)?;
     if draft.document_version == 1 {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-eaf7a715ee6a").into());
     }
     let issued = snapshot_on(&mut tx, &context, run, SnapshotSelection::Current).await?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-2717993aecde"))?;
-    if issued.template_version_id == draft.template_version_id {
+    if issued.template_revision_id == draft.template_revision_id {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-document-edit-record").into());
     }
     // Undo only the layout choice. Record edits must remain visible.
     let result = super::autogenerate::refresh(
-        &mut tx, &context, &draft, issued.template_version_id, None,
+        &mut tx, &context, &draft, issued.template_revision_id, None,
     ).await?;
     write_transaction::commit(tx, None).await?;
     Ok(result)
 }
 
-pub(super) async fn retire_draft(
+pub(super) async fn discard_draft(
     tx: &mut Transaction<'_, Postgres>,
     context: &ProfileContext,
     draft: &DocumentDataSnapshotRow,
@@ -364,7 +364,7 @@ pub(super) async fn retire_draft(
         "UPDATE doc_draft_cycles SET discarded_at = CURRENT_TIMESTAMP
          WHERE schema_id = $1 AND document_run_id = $2 AND last_revision = $3
            AND finalized_at IS NULL AND discarded_at IS NULL",
-    ).bind(context.schema_id).bind(draft.document_run_id).bind(draft.version_number)
+    ).bind(context.schema_id).bind(draft.document_run_id).bind(draft.revision)
         .execute(&mut **tx).await?;
     Ok(())
 }
@@ -374,15 +374,15 @@ fn next_number(number: i32) -> Result<i32> {
         .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-dfca77b4076d").into())
 }
 
-fn require_version(snapshot: &DocumentDataSnapshotRow, expected: i32) -> Result<()> {
-    if expected <= 0 || snapshot.version_number != expected {
+fn require_revision(snapshot: &DocumentDataSnapshotRow, expected: i32) -> Result<()> {
+    if expected <= 0 || snapshot.revision != expected {
         let stale = crate::i18n::status(tonic::Code::Aborted, "server-eaf7a715ee6a");
         return Err(crate::modules::stale_change(stale).into());
     }
     Ok(())
 }
 
-pub(super) fn ensure_visible(context: &ProfileContext, template: &DocumentTemplateVersionRow) -> Result<()> {
+pub(super) fn ensure_visible(context: &ProfileContext, template: &DocumentTemplateRevisionRow) -> Result<()> {
     if template.profile_id.is_some_and(|schema| schema != context.schema_id) {
         return Err(crate::i18n::status(tonic::Code::NotFound, "server-d35ccdf171cb").into());
     }
@@ -430,7 +430,7 @@ async fn issued_output_on(
            AND c.finalized_at IS NOT NULL AND c.discarded_at IS NULL",
     ).bind(context.schema_id).bind(run).bind(revision)
         .fetch_optional(&mut **tx).await?
-        .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-document-finalize-first"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-document-issue-first"))?;
     if sha256_hex(&stored.issued_output) != stored.output_sha256 {
         return Err(crate::error::data_loss("Issued document output digest mismatch").into());
     }
@@ -453,50 +453,50 @@ async fn issued_output_on(
 }
 
 /// Publish only the latest revision of the active draft.
-pub async fn finalize_document(
+pub async fn issue_document(
     db: &PgPool,
-    input: FinalizeDocumentInput,
+    input: DocumentRevisionInput,
     actor: Uuid,
     expected_closure: Option<common::proto::kompress::document_data::IssueClosure>,
 ) -> Result<Timestamp> {
     let prepared = prepare_issue(db, &input).await?;
-    let finalized = write_transaction::retry(|| async {
-        finalize_attempt(db, &input, actor, prepared.as_ref(), expected_closure.as_ref()).await.map_err(status)
+    let issued = write_transaction::retry(|| async {
+        issue_attempt(db, &input, actor, prepared.as_ref(), expected_closure.as_ref()).await.map_err(status)
     }).await?;
     // The replacement draft is committed. A fresh review belongs to the caller.
-    finalized.ok_or_else(|| crate::i18n::status(tonic::Code::Aborted, "server-document-review-again").into())
+    issued.ok_or_else(|| crate::i18n::status(tonic::Code::Aborted, "server-document-review-again").into())
 }
 
-async fn finalize_attempt(
+async fn issue_attempt(
     db: &PgPool,
-    input: &FinalizeDocumentInput,
+    input: &DocumentRevisionInput,
     actor: Uuid,
     prepared: Option<&PreparedOutput>,
     expected_closure: Option<&common::proto::kompress::document_data::IssueClosure>,
 ) -> Result<Option<Timestamp>> {
     let mut tx = write_transaction::begin(db).await?;
-    let finalized = finalize_on(&mut tx, db, input, actor, prepared, expected_closure).await?;
-    if finalized.is_some() && expected_closure.is_some() {
+    let issued = issue_on(&mut tx, db, input, actor, prepared, expected_closure).await?;
+    if issued.is_some() && expected_closure.is_some() {
         write_transaction::commit_rows(tx, Some(actor), &input.profile_name).await?;
     } else {
         write_transaction::commit(tx, Some(actor)).await?;
     }
-    Ok(finalized)
+    Ok(issued)
 }
 
 /// Without a time nothing was issued. The current data are saved as a new
 /// draft to review, so the transaction still has to be committed.
-async fn finalize_on(
+async fn issue_on(
     tx: &mut Transaction<'_, Postgres>,
     db: &PgPool,
-    input: &FinalizeDocumentInput,
+    input: &DocumentRevisionInput,
     actor: Uuid,
     prepared: Option<&PreparedOutput>,
     expected_closure: Option<&common::proto::kompress::document_data::IssueClosure>,
 ) -> Result<Option<Timestamp>> {
     let context = profile_context(tx, &input.profile_name).await?;
     let run = input.document_run_id;
-    let draft = lock_latest(tx, &context, run, input.expected_version_number).await?;
+    let draft = lock_latest(tx, &context, run, input.expected_revision).await?;
     let closure = super::issue::action(tx, &draft, true).await?;
     require_draft(&draft)?;
     if closure.as_ref().map(|action| &action.rule) != expected_closure {
@@ -507,14 +507,14 @@ async fn finalize_on(
     };
     let output = prepared.filter(|output| output.snapshot_id == draft.id)
         .ok_or_else(|| crate::i18n::status(tonic::Code::Aborted, "server-document-review-again"))?;
-    let finalized_at = mark_finalized(tx, &context, &draft, sources, output).await?;
+    let issued_at = mark_issued(tx, &context, &draft, sources, output).await?;
     if let Some(closure) = closure {
-        closure.apply(tx, db, &context, actor, run, finalized_at).await?;
+        closure.apply(tx, db, &context, actor, run, issued_at).await?;
     }
-    Ok(Some(finalized_at))
+    Ok(Some(issued_at))
 }
 
-async fn mark_finalized(
+async fn mark_issued(
     tx: &mut Transaction<'_, Postgres>,
     context: &ProfileContext,
     draft: &DocumentDataSnapshotRow,
@@ -522,14 +522,14 @@ async fn mark_finalized(
     output: &PreparedOutput,
 ) -> Result<Timestamp> {
     let printable = output.printable_pdf.as_ref();
-    templates::release(tx, draft.template_version_id).await?;
+    templates::release(tx, draft.template_revision_id).await?;
     let at: jiff_sqlx::Timestamp = sqlx::query_scalar(
         "UPDATE doc_draft_cycles SET finalized_at = CURRENT_TIMESTAMP, issued_sources = $4,
              issued_output = $5, output_sha256 = $6, printable_pdf = $7,
              printable_sha256 = $8, printable_pages = $9, pdf_renderer_version = $10, issued_graph = $11
          WHERE schema_id = $1 AND document_run_id = $2 AND last_revision = $3
            AND finalized_at IS NULL AND discarded_at IS NULL RETURNING finalized_at",
-    ).bind(context.schema_id).bind(draft.document_run_id).bind(draft.version_number)
+    ).bind(context.schema_id).bind(draft.document_run_id).bind(draft.revision)
         .bind(serde_json::to_value(sources.records)?).bind(&output.content).bind(sha256_hex(&output.content))
         .bind(printable.map(|pdf| pdf.content.as_slice())).bind(printable.map(|pdf| sha256_hex(&pdf.content)))
         .bind(printable.map(|pdf| i32::try_from(pdf.pages)).transpose()?).bind(output.compiler.as_deref()).bind(sources.graph)
@@ -560,10 +560,10 @@ pub(crate) async fn issued_document_for_archive(
     let snapshot = snapshot_on(tx, &context, run, SnapshotSelection::Revision(revision))
         .await?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-2717993aecde"))?;
-    let template_version = templates::get_on(tx, snapshot.template_version_id)
+    let template_revision = templates::get_on(tx, snapshot.template_revision_id)
         .await?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-138a80aa6486"))?;
-    Ok(IssuedDocument { snapshot, template_version, output })
+    Ok(IssuedDocument { snapshot, template_revision, output })
 }
 
 struct PreparedOutput {
@@ -574,7 +574,7 @@ struct PreparedOutput {
 }
 
 impl PreparedOutput {
-    fn text(snapshot: &DocumentDataSnapshotRow, template: &DocumentTemplateVersionRow) -> Result<Self> {
+    fn text(snapshot: &DocumentDataSnapshotRow, template: &DocumentTemplateRevisionRow) -> Result<Self> {
         if template.format != DocumentFormat::PlainText {
             return Err(Status::failed_precondition("This document requires a prepared PDF").into());
         }
@@ -589,8 +589,8 @@ async fn read_template(
     tx: &mut Transaction<'_, Postgres>,
     context: &ProfileContext,
     snapshot: &DocumentDataSnapshotRow,
-) -> Result<DocumentTemplateVersionRow> {
-    let template = templates::get_on(tx, snapshot.template_version_id)
+) -> Result<DocumentTemplateRevisionRow> {
+    let template = templates::get_on(tx, snapshot.template_revision_id)
         .await?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-138a80aa6486"))?;
     ensure_visible(context, &template)?;
@@ -599,13 +599,13 @@ async fn read_template(
 
 /// Release the read transaction before starting a compiler. The write transaction
 /// then checks the immutable snapshot ID, draft revision, rules and source rows.
-async fn prepare_issue(db: &PgPool, input: &FinalizeDocumentInput) -> Result<Option<PreparedOutput>> {
+async fn prepare_issue(db: &PgPool, input: &DocumentRevisionInput) -> Result<Option<PreparedOutput>> {
     let mut tx = db.begin().await?;
     let context = profile_context(&mut tx, &input.profile_name).await?;
     let draft = snapshot_on(&mut tx, &context, input.document_run_id, SnapshotSelection::Working)
         .await?.ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-2717993aecde"))?;
-    require_version(&draft, input.expected_version_number)?;
-    if draft.state == DocumentState::Finalized {
+    require_revision(&draft, input.expected_revision)?;
+    if draft.state == DocumentState::Issued {
         // Preserve the locked distinction between a closed record and an
         // already-issued revision without rendering either of them again.
         return Ok(None);
@@ -639,7 +639,7 @@ pub async fn get_latest_snapshot_for_run(
     profile: &str,
     run: i64,
 ) -> Result<Option<DocumentDataSnapshotRow>> {
-    get_snapshot_version_for_run(db, profile, run, None).await
+    get_snapshot_revision_for_run(db, profile, run, None).await
 }
 
 pub(super) async fn last_issue(
@@ -648,19 +648,19 @@ pub(super) async fn last_issue(
     run: i64,
 ) -> Result<Option<DocumentDataSnapshotRow>> {
     let Some(mut issue) = get_latest_snapshot_for_run(db, profile, run).await?
-        .filter(|snapshot| snapshot.state == DocumentState::Finalized)
+        .filter(|snapshot| snapshot.state == DocumentState::Issued)
     else { return Ok(None) };
-    issue.history.retain(|edition| edition.finalized);
+    issue.history.retain(|version| version.issued);
     Ok(Some(issue))
 }
 
-pub async fn get_snapshot_version_for_run(
+pub async fn get_snapshot_revision_for_run(
     db: &PgPool,
     profile: &str,
     run: i64,
-    version: Option<i32>,
+    revision: Option<i32>,
 ) -> Result<Option<DocumentDataSnapshotRow>> {
-    if run <= 0 || version.is_some_and(|version| version <= 0) {
+    if run <= 0 || revision.is_some_and(|revision| revision <= 0) {
         return Err(
             crate::i18n::status(tonic::Code::InvalidArgument, "server-22104cfc3a60").into(),
         );
@@ -668,7 +668,7 @@ pub async fn get_snapshot_version_for_run(
     let mut tx = db.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").execute(&mut *tx).await?;
     let context = profile_context(&mut tx, profile).await?;
-    let selection = version.map_or(SnapshotSelection::Current, SnapshotSelection::Revision);
+    let selection = revision.map_or(SnapshotSelection::Current, SnapshotSelection::Revision);
     let snapshot = snapshot_on(&mut tx, &context, run, selection).await?;
     tx.commit().await?;
     Ok(snapshot)
@@ -731,7 +731,7 @@ pub(super) async fn snapshot_on(
     run: i64,
     selection: SnapshotSelection,
 ) -> Result<Option<DocumentDataSnapshotRow>> {
-    let version = match selection {
+    let revision = match selection {
         SnapshotSelection::Revision(number) => Some(number),
         SnapshotSelection::Current | SnapshotSelection::Working => None,
     };
@@ -750,7 +750,7 @@ pub(super) async fn snapshot_on(
          WHERE cycle.schema_id = $3 AND cycle.document_run_id = $1 AND cycle.discarded_at IS NULL
            AND snapshot.version_number BETWEEN cycle.first_revision AND cycle.last_revision
          ORDER BY ($4 AND cycle.finalized_at IS NOT NULL) DESC, cycle.document_version DESC LIMIT 1",
-    ).bind(run).bind(version).bind(context.schema_id).bind(matches!(selection, SnapshotSelection::Current))
+    ).bind(run).bind(revision).bind(context.schema_id).bind(matches!(selection, SnapshotSelection::Current))
         .fetch_optional(&mut **tx).await?;
     let Some(row) = row else { return Ok(None) };
     let mut snapshot = decode_snapshot(row, context)?;
@@ -780,10 +780,10 @@ async fn load_history(
          WHERE cycle.schema_id = $1 AND cycle.document_run_id = ANY($2) AND cycle.discarded_at IS NULL
          ORDER BY cycle.document_run_id, cycle.document_version",
     ).bind(context.schema_id).bind(&runs).fetch_all(&mut **tx).await?;
-    for (run, document_version, first_revision, last_revision, finalized, template_version) in cycles {
+    for (run, document_version, first_revision, last_revision, issued, template_version) in cycles {
         if let Some(history) = histories.get_mut(&run) {
-            history.push(DocumentEdition {
-                document_version, first_revision, last_revision, finalized, template_version,
+            history.push(DocumentVersion {
+                document_version, first_revision, last_revision, issued, template_version,
             });
         }
     }
@@ -808,33 +808,33 @@ pub(super) async fn insert_snapshot(
     tx: &mut Transaction<'_, Postgres>,
     context: &ProfileContext,
     run: i64,
-    version: i32,
+    revision: i32,
     template: i64,
     sources: &super::autogenerate::DocumentSources,
     data: &Value,
     actor: Option<Uuid>,
 ) -> Result<DocumentDataSnapshotRow> {
-    if version == 1 {
+    if revision == 1 {
         begin_cycle(tx, context, run, 1, 1).await?;
     }
     let hash = sha256_hex(&serde_json::to_vec(data)?);
     let _: i64 = sqlx::query_scalar!(
         "INSERT INTO doc_snapshots (document_run_id, template_version_id, source_records, data, data_sha256, change_kind, version_number, created_by, schema_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
         run, template, serde_json::to_value(&sources.records)?, data, hash,
-        DocumentDataChangeKind::Generated as _, version, actor, context.schema_id,
+        DocumentDataChangeKind::Generated as _, revision, actor, context.schema_id,
     )
         .fetch_one(&mut **tx).await?;
-    let edition: i32 = sqlx::query_scalar(
+    let document_version: i32 = sqlx::query_scalar(
         "UPDATE doc_draft_cycles SET last_revision = $3
          WHERE schema_id = $1 AND document_run_id = $2 AND finalized_at IS NULL AND discarded_at IS NULL
            AND last_revision IN ($3, $3 - 1) RETURNING document_version",
-    ).bind(context.schema_id).bind(run).bind(version)
+    ).bind(context.schema_id).bind(run).bind(revision)
         .fetch_one(&mut **tx).await?;
-    if edition == 1 {
+    if document_version == 1 {
         sqlx::query("UPDATE doc_runs SET updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND schema_id = $2")
             .bind(run).bind(context.schema_id).execute(&mut **tx).await?;
     }
-    snapshot_on(tx, context, run, SnapshotSelection::Revision(version))
+    snapshot_on(tx, context, run, SnapshotSelection::Revision(revision))
         .await?
         .ok_or_else(|| anyhow::anyhow!("Inserted snapshot not found"))
 }
@@ -859,7 +859,7 @@ fn decode_snapshot(
     row: SnapshotRecord,
     context: &ProfileContext,
 ) -> Result<DocumentDataSnapshotRow> {
-    let finalized_at = row.finalized_at.map(|at| at.to_jiff());
+    let issued_at = row.finalized_at.map(|at| at.to_jiff());
     let created = row.created_at.to_jiff();
     Ok(DocumentDataSnapshotRow {
         id: row.id,
@@ -867,26 +867,26 @@ fn decode_snapshot(
         schema_id: context.schema_id,
         profile_name: context.profile_name.clone(),
         source_records: serde_json::from_value(row.source_records)?,
-        template_version_id: row.template_version_id,
+        template_revision_id: row.template_version_id,
         data: row.data,
         data_sha256: row.data_sha256,
         change_kind: row.change_kind,
-        version_number: row.version_number,
+        revision: row.version_number,
         document_version: row.document_version,
-        draft_version: row.version_number - row.first_revision + 1,
+        draft_revision: row.version_number - row.first_revision + 1,
         history: Vec::new(),
         created_at: created,
         updated_at: created,
-        state: if finalized_at.is_some() {
-            DocumentState::Finalized
+        state: if issued_at.is_some() {
+            DocumentState::Issued
         } else {
             DocumentState::Draft
         },
-        finalized_at,
+        issued_at,
     })
 }
 
-pub(super) fn validate_data(template: &DocumentTemplateVersionRow, data: &Value) -> Result<()> {
+pub(super) fn validate_data(template: &DocumentTemplateRevisionRow, data: &Value) -> Result<()> {
     if !data.is_object() || serde_json::to_vec(data)?.len() > 16 * 1024 * 1024 {
         return Err(
             crate::i18n::status(tonic::Code::InvalidArgument, "server-bf86e89e03df").into(),
@@ -935,7 +935,7 @@ pub(crate) fn status(error: anyhow::Error) -> Status {
 
 pub(crate) struct ResolvedTemplateBinding<'a> {
     pub schema_id: i64,
-    pub version_id: i64,
+    pub template_revision_id: i64,
     pub field_path: &'a str,
     pub ordinal: i32,
     pub table_id: i64,
@@ -1031,7 +1031,7 @@ pub(super) struct SourceRoute {
 pub(super) async fn source_routes(
     connection: &mut sqlx::PgConnection,
     schema: i64,
-    version: i64,
+    template_revision: i64,
 ) -> Result<std::collections::HashMap<String, SourceRoute>, Status> {
     let steps = sqlx::query_as::<_, (String, Option<i64>, Option<i64>)>(
         "SELECT b.field_path, t.id, c.id FROM doc_bindings b
@@ -1040,7 +1040,7 @@ pub(super) async fn source_routes(
            ON c.id = step.id
          WHERE b.schema_id = $1 AND b.template_version_id = $2 AND b.source_column_definition_id IS NOT NULL
          ORDER BY b.ordinal, step.place",
-    ).bind(schema).bind(version).fetch_all(connection).await.map_err(crate::error::database)?;
+    ).bind(schema).bind(template_revision).fetch_all(connection).await.map_err(crate::error::database)?;
     let mut routes = std::collections::HashMap::new();
     for (path, table, column) in steps {
         let route = routes.entry(path).or_insert_with(|| SourceRoute { columns: Vec::new(), lost: false });
@@ -1052,10 +1052,10 @@ pub(super) async fn source_routes(
     Ok(routes)
 }
 
-pub(super) async fn lost_column(connection: &mut sqlx::PgConnection, version: i64, attached: bool, field: &str) -> Status {
+pub(super) async fn lost_column(connection: &mut sqlx::PgConnection, template_revision: i64, attached: bool, field: &str) -> Status {
     let template = sqlx::query_scalar::<_, String>(
         "SELECT t.template_name FROM doc_templates t JOIN doc_versions v ON v.template_id = t.id WHERE v.id = $1",
-    ).bind(version).fetch_one(connection).await;
+    ).bind(template_revision).fetch_one(connection).await;
     match template {
         Ok(template) => crate::i18n::status_args(
             tonic::Code::FailedPrecondition,
@@ -1106,9 +1106,9 @@ pub(super) struct SavedAttachment {
 pub(super) async fn attachment(
     connection: &mut sqlx::PgConnection,
     schema: i64,
-    version: i64,
+    template_revision: i64,
 ) -> Result<Option<TextTemplateAttachment>, Status> {
-    let Some(saved) = saved_attachment(connection, schema, version).await? else { return Ok(None) };
+    let Some(saved) = saved_attachment(connection, schema, template_revision).await? else { return Ok(None) };
     if let Some(list) = saved.lost_lists.first() {
         return Err(crate::i18n::status_args(
             tonic::Code::FailedPrecondition, "server-document-lost-column",
@@ -1121,12 +1121,12 @@ pub(super) async fn attachment(
 pub(super) async fn saved_attachment(
     connection: &mut sqlx::PgConnection,
     schema: i64,
-    version: i64,
+    template_revision: i64,
 ) -> Result<Option<SavedAttachment>, Status> {
     let Some((template, root_table, sqlx::types::Json(stored))) = sqlx::query_as::<_, (String, String, sqlx::types::Json<Vec<StoredList>>)>(
         "SELECT a.template_name, a.input_table_name, a.existing_tables FROM active_templates a JOIN doc_versions v ON v.template_id = a.template_id
          WHERE a.schema_id = $1 AND v.id = $2 AND a.existing_tables IS NOT NULL",
-    ).bind(schema).bind(version).fetch_optional(&mut *connection).await.map_err(crate::error::database)?
+    ).bind(schema).bind(template_revision).fetch_optional(&mut *connection).await.map_err(crate::error::database)?
     else { return Ok(None) };
     resolve_attachment(connection, schema, template, root_table, stored).await.map(Some)
 }
@@ -1161,14 +1161,14 @@ pub(super) async fn resolve_attachment(
 }
 
 /// Include empty parent collections even if the template has fields only on their children.
-pub(super) async fn bound_tables(db: &PgPool, schema: i64, version: i64) -> Result<Vec<i64>, Status> {
+pub(super) async fn bound_tables(db: &PgPool, schema: i64, template_revision: i64) -> Result<Vec<i64>, Status> {
     sqlx::query_scalar(
         "SELECT table_definition_id FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2
          UNION SELECT c.table_definition_id FROM active_templates a
          CROSS JOIN LATERAL jsonb_to_recordset(a.existing_tables) l(link_column_id BIGINT)
          JOIN table_definition_columns c ON c.id = l.link_column_id
          WHERE a.schema_id = $1 AND a.applied_template_version_id = $2",
-    ).bind(schema).bind(version).fetch_all(db).await.map_err(crate::error::database)
+    ).bind(schema).bind(template_revision).fetch_all(db).await.map_err(crate::error::database)
 }
 
 /// The columns of a table that show a live value through a link: the column, its
@@ -1304,7 +1304,7 @@ pub(super) async fn persist_binding(
         "SELECT ordinal, table_definition_id, column_definition_id, source_table_definition_id,
                 source_column_definition_id, later_column_ids, module_role
          FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2 AND field_path = $3 FOR UPDATE",
-    ).bind(binding.schema_id).bind(binding.version_id).bind(binding.field_path)
+    ).bind(binding.schema_id).bind(binding.template_revision_id).bind(binding.field_path)
         .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
     let expected = (
         binding.ordinal,
@@ -1329,7 +1329,7 @@ pub(super) async fn persist_binding(
                (schema_id, template_version_id, field_path, ordinal, table_definition_id, column_definition_id,
                 source_table_definition_id, source_column_definition_id, later_column_ids, module_role)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
-        ).bind(binding.schema_id).bind(binding.version_id).bind(binding.field_path).bind(binding.ordinal)
+        ).bind(binding.schema_id).bind(binding.template_revision_id).bind(binding.field_path).bind(binding.ordinal)
             .bind(binding.table_id).bind(binding.column_id).bind(binding.source_table_id).bind(binding.source_column_id)
             .bind(&binding.later_column_ids).bind(binding.module_role)
             .execute(&mut **tx).await.map_err(crate::error::internal)?;
@@ -1341,7 +1341,7 @@ pub(crate) async fn ensure_enabled_template(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
     template_id: i64,
-    version_id: i64,
+    template_revision_id: i64,
     template_name: &str,
     input_table_name: &str,
     root_table_id: i64,
@@ -1355,10 +1355,10 @@ pub(crate) async fn ensure_enabled_template(
     ).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
     if let Some(existing) = existing {
         if existing.template_id != template_id
-            || existing.applied_template_version_id != version_id
+            || existing.applied_template_version_id != template_revision_id
             || existing.input_table_name != input_table_name
             || existing.root_table_definition_id != root_table_id
-            || attachment(tx, schema_id, version_id).await?.as_ref() != existing_tables
+            || attachment(tx, schema_id, template_revision_id).await?.as_ref() != existing_tables
         {
             return Err(crate::i18n::status_args(
                 tonic::Code::FailedPrecondition,
@@ -1388,7 +1388,7 @@ pub(crate) async fn ensure_enabled_template(
            (template_id, applied_template_version_id, template_name, input_table_name,
             root_table_definition_id, schema_id, existing_tables, generated_table_ids)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
-    ).bind(template_id).bind(version_id).bind(template_name).bind(input_table_name)
+    ).bind(template_id).bind(template_revision_id).bind(template_name).bind(input_table_name)
         .bind(root_table_id).bind(schema_id).bind(links)
         .bind(generated)
         .execute(&mut **tx).await.map_err(crate::error::internal)?;

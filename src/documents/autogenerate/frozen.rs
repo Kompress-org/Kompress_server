@@ -104,10 +104,10 @@ pub(crate) async fn template(
     template: &crate::documents::attached::Attached,
     root: i64,
 ) -> Result<Template> {
-    let plan = load_plan(tx, template.schema, template.version, root).await?;
+    let plan = load_plan(tx, template.schema, template.template_revision_id, root).await?;
     authorize_plan(tx, role, &plan).await?;
     let missing = || crate::i18n::status(tonic::Code::FailedPrecondition, "server-printed-template");
-    let version = templates::get_on(tx, template.version).await?.ok_or_else(missing)?;
+    let revision = templates::get_on(tx, template.template_revision_id).await?.ok_or_else(missing)?;
     let ids = plan.bindings.iter().flat_map(|binding| {
         std::iter::once(binding.column).chain(binding.source.iter().map(|step| step.target.column))
     }).collect::<Vec<_>>();
@@ -133,5 +133,5 @@ pub(crate) async fn template(
             source,
         });
     }
-    Ok(Template { scopes, source: version.source_code, format: version.format, layout: version.pdf_layout })
+    Ok(Template { scopes, source: revision.source_code, format: revision.format, layout: revision.pdf_layout })
 }
