@@ -1220,7 +1220,7 @@ async fn account_import_modes_validate_ids_and_preserve_numeric_paths() {
         .unwrap();
     assert!(account_field.module_reference);
     assert!(account_field.link.is_none());
-    assert_eq!(account_field.storage_type, "TEXT");
+    assert_eq!(account_field.accepted_kinds, [common::proto::kompress::common::CellKind::Text as i32]);
     let _ = server::auth::rbac::init_rbac(&pool).await;
     let actor: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE role = 'superadmin'")
         .fetch_one(&pool)

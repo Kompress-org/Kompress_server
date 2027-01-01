@@ -349,15 +349,15 @@ impl BankReconciliation for BankReconciliationService {
             .fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
         result.history = rows
             .into_iter()
-            .map(|row| api::AuditEvent {
+            .map(|row| Ok(api::AuditEvent {
                 id: row.id.to_string(),
                 actor: row.actor,
-                action: row.action,
+                action: storage::audit_action(&row.action)? as i32,
                 reason: row.reason,
                 created_at: row.created_at.to_jiff().to_string(),
                 match_id: row.match_id.map(|id| id.to_string()).unwrap_or_default(),
-            })
-            .collect();
+            }))
+            .collect::<Result<_, Status>>()?;
         result
         })?;
         Ok(Response::new(result))

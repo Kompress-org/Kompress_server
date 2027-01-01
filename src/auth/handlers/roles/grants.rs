@@ -6,9 +6,9 @@ use crate::auth::audit::{self, AuthEvent, AuthEventRecord};
 use crate::auth::rbac::{self, RoleKind};
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use common::proto::kompress::auth::{
-    GrantPermissionRequest, GrantableObject, ListGrantableObjectsRequest,
-    ListGrantableObjectsResponse, ListRolePermissionsRequest, Permission, RevokePermissionRequest,
-    RolePermissions,
+    GrantPermissionRequest, GrantableObject, GrantableObjectKind, ListGrantableObjectsRequest,
+    ListGrantableObjectsResponse, ListRolePermissionsRequest, Permission, PermissionAction,
+    RevokePermissionRequest, RolePermissions,
 };
 use sqlx::PgPool;
 use std::collections::BTreeMap;
@@ -30,8 +30,9 @@ pub async fn grant_permission(
     let actor_id = rbac::claims(&request)?.sub;
     let payload = request.into_inner();
     let target = validate_role_name(&payload.role)?.to_string();
+    let action = requested_action(payload.action)?;
 
-    validate_grant(pool, &actor, &target, &payload.object, &payload.action).await?;
+    validate_grant(pool, &actor, &target, &payload.object, action).await?;
 
     // The permission mutation and session revocation are one PostgreSQL
     // statement, so users can never retain a session after a committed change.
@@ -57,7 +58,7 @@ pub async fn grant_permission(
            SELECT EXISTS (SELECT 1 FROM inserted) AS "inserted!""#,
         &target,
         &payload.object,
-        &payload.action,
+        action,
     )
     .fetch_one(pool)
     .await
@@ -72,7 +73,7 @@ pub async fn grant_permission(
                 .subject_name(target.as_str())
                 .detail(format!(
                     "Granted '{}' on '{}'",
-                    payload.action, payload.object
+                    action, payload.object
                 )),
         )
         .await;
@@ -94,6 +95,7 @@ pub async fn revoke_permission(
     let actor_id = rbac::claims(&request)?.sub;
     let payload = request.into_inner();
     let target = validate_role_name(&payload.role)?.to_string();
+    let action = requested_action(payload.action)?;
 
     if !rbac::outranks(&actor, &target) {
         return Err(crate::i18n::status_args(
@@ -124,7 +126,7 @@ pub async fn revoke_permission(
            SELECT EXISTS (SELECT 1 FROM removed) AS "removed!""#,
         &target,
         &payload.object,
-        &payload.action,
+        action,
     )
     .fetch_one(pool)
     .await
@@ -136,7 +138,7 @@ pub async fn revoke_permission(
             "server-template-d44e3f4d322b",
             &[
                 ("v0", format!("{}", target)),
-                ("v1", format!("{}", payload.action)),
+                ("v1", format!("{}", action)),
                 ("v2", format!("{}", payload.object)),
             ],
         ));
@@ -150,7 +152,7 @@ pub async fn revoke_permission(
             .subject_name(target.as_str())
             .detail(format!(
                 "Revoked '{}' on '{}'",
-                payload.action, payload.object
+                action, payload.object
             )),
     )
     .await;
@@ -193,24 +195,14 @@ pub async fn list_grantable_objects(
 
     let target_kind =
         RoleKind::parse(&target_role.kind).map_err(|e| crate::error::internal(e.to_string()))?;
-    let allowed_actions: Vec<String> = match target_kind {
-        RoleKind::Structural => rbac::STRUCTURAL_ACTIONS
-            .iter()
-            .map(|action| (*action).to_string())
-            .collect(),
-        RoleKind::Data => rbac::DATA_ACTIONS
-            .iter()
-            .chain(rbac::DENY_ACTIONS.iter())
-            .map(|action| (*action).to_string())
-            .collect(),
+    let allowed_actions = match target_kind {
+        RoleKind::Structural => contract_actions(&rbac::STRUCTURAL_ACTIONS)?,
+        RoleKind::Data => [contract_actions(&rbac::DATA_ACTIONS)?, contract_actions(&rbac::DENY_ACTIONS)?].concat(),
     };
 
     // Exchange-rate conversion data is imported by the server, so read is the only thing
     // that can be granted on it regardless of the target role's kind.
-    let exchange_rate_actions: Vec<String> = rbac::EXCHANGE_RATE_ACTIONS
-        .iter()
-        .map(|action| (*action).to_string())
-        .collect();
+    let exchange_rate_actions = contract_actions(&rbac::EXCHANGE_RATE_ACTIONS)?;
 
     let rows = sqlx::query_as!(
         GrantableObjectRow,
@@ -259,30 +251,30 @@ pub async fn list_grantable_objects(
             object: rbac::ALL_DATA.to_string(),
             profile_name: String::new(),
             table_name: String::new(),
-            kind: "global_data".to_string(),
+            kind: GrantableObjectKind::AllData as i32,
             allowed_actions: allowed_actions.clone(),
         },
         GrantableObject {
             object: rbac::ALL_JOURNALS.to_string(),
             profile_name: String::new(),
             table_name: String::new(),
-            kind: "global_journal".to_string(),
+            kind: GrantableObjectKind::AllJournals as i32,
             allowed_actions: allowed_actions.clone(),
         },
         GrantableObject {
             object: rbac::ALL_EXCHANGE_RATES.to_string(),
             profile_name: String::new(),
             table_name: String::new(),
-            kind: "global_exchange_rates".to_string(),
+            kind: GrantableObjectKind::AllExchangeRates as i32,
             allowed_actions: exchange_rate_actions.clone(),
         },
         GrantableObject {
             object: rbac::INTERNAL_ERROR_DETAILS.to_string(),
             profile_name: String::new(),
             table_name: String::new(),
-            kind: "diagnostics".to_string(),
+            kind: GrantableObjectKind::Diagnostics as i32,
             allowed_actions: if target_kind == RoleKind::Data {
-                vec![rbac::action::DENY_READ.to_string()]
+                vec![PermissionAction::DenyRead as i32]
             } else {
                 Vec::new()
             },
@@ -293,7 +285,7 @@ pub async fn list_grantable_objects(
         object: rbac::profile_object(GLOBAL_SCHEMA_NAME),
         profile_name: GLOBAL_SCHEMA_NAME.to_string(),
         table_name: String::new(),
-        kind: "profile".to_string(),
+        kind: GrantableObjectKind::Profile as i32,
         allowed_actions: allowed_actions.clone(),
     });
     for table in global_tables {
@@ -301,7 +293,7 @@ pub async fn list_grantable_objects(
             object: rbac::table_object(GLOBAL_SCHEMA_NAME, &table),
             profile_name: GLOBAL_SCHEMA_NAME.to_string(),
             table_name: table,
-            kind: "table".to_string(),
+            kind: GrantableObjectKind::Table as i32,
             allowed_actions: allowed_actions.clone(),
         });
     }
@@ -312,29 +304,29 @@ pub async fn list_grantable_objects(
                 object: rbac::templates_object(&profile),
                 profile_name: profile.clone(),
                 table_name: String::new(),
-                kind: "templates".into(),
-                allowed_actions: vec![rbac::action::CREATE_DELETE.into()],
+                kind: GrantableObjectKind::Templates as i32,
+                allowed_actions: vec![PermissionAction::CreateDelete as i32],
             });
         }
         objects.push(GrantableObject {
             object: rbac::profile_object(&profile),
             profile_name: profile.clone(),
             table_name: String::new(),
-            kind: "profile".to_string(),
+            kind: GrantableObjectKind::Profile as i32,
             allowed_actions: allowed_actions.clone(),
         });
         objects.push(GrantableObject {
             object: rbac::journal_object(&profile),
             profile_name: profile.clone(),
             table_name: String::new(),
-            kind: "journal".to_string(),
+            kind: GrantableObjectKind::Journal as i32,
             allowed_actions: allowed_actions.clone(),
         });
         objects.push(GrantableObject {
             object: rbac::exchange_rate_object(&profile),
             profile_name: profile.clone(),
             table_name: String::new(),
-            kind: "exchange_rates".to_string(),
+            kind: GrantableObjectKind::ExchangeRates as i32,
             allowed_actions: exchange_rate_actions.clone(),
         });
         for table in tables {
@@ -342,13 +334,44 @@ pub async fn list_grantable_objects(
                 object: rbac::table_object(&profile, &table),
                 profile_name: profile.clone(),
                 table_name: table,
-                kind: "table".to_string(),
+                kind: GrantableObjectKind::Table as i32,
                 allowed_actions: allowed_actions.clone(),
             });
         }
     }
 
     Ok(Response::new(ListGrantableObjectsResponse { objects }))
+}
+
+/// The word the policy store keeps for an action of the contract.
+fn requested_action(action: i32) -> Result<&'static str, Status> {
+    common::permission::action_name(action).ok_or_else(|| {
+        crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-e8512c5c8d73",
+            &[("v0", format!("{:?}", rbac::DATA_ACTIONS))],
+        )
+    })
+}
+
+fn contract_actions(names: &[&str]) -> Result<Vec<i32>, Status> {
+    names.iter().map(|name| contract_action(name)).collect()
+}
+
+fn contract_action(name: &str) -> Result<i32, Status> {
+    common::permission::parse_action(name)
+        .map(i32::from)
+        .ok_or_else(|| crate::error::internal(format!("Unknown stored permission action '{name}'")))
+}
+
+/// What the policy store holds, as the contract carries it.
+pub(in crate::auth::handlers) fn permissions(
+    stored: impl IntoIterator<Item = (String, String)>,
+) -> Result<Vec<Permission>, Status> {
+    stored
+        .into_iter()
+        .map(|(object, action)| Ok(Permission { object, action: contract_action(&action)? }))
+        .collect()
 }
 
 /// Validates a proposed grant against every rule that keeps the two planes
@@ -422,7 +445,7 @@ async fn verify_object_exists(pool: &PgPool, object: &str) -> Result<(), Status>
 }
 
 async fn role_permissions(pool: &PgPool, role: &str) -> Result<RolePermissions, Status> {
-    let direct = sqlx::query!(
+    let direct = permissions(sqlx::query!(
         "SELECT object, action FROM role_permissions WHERE role = $1 ORDER BY object, action",
         role,
     )
@@ -430,14 +453,11 @@ async fn role_permissions(pool: &PgPool, role: &str) -> Result<RolePermissions, 
     .await
     .map_err(database_error)?
     .into_iter()
-    .map(|row| Permission { object: row.object, action: row.action })
-    .collect();
+    .map(|row| (row.object, row.action)))?;
 
-    let effective = rbac::effective_permissions(role)
-        .map_err(|e| crate::error::internal(e.to_string()))?
-        .into_iter()
-        .map(|(object, action)| Permission { object, action })
-        .collect();
+    let effective = permissions(
+        rbac::effective_permissions(role).map_err(|e| crate::error::internal(e.to_string()))?,
+    )?;
 
     Ok(RolePermissions {
         role: role.to_string(),

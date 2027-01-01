@@ -24,7 +24,7 @@ use common::blueprint::{
 };
 use common::proto::kompress::table_definition::{
     AddTableColumnsRequest, BlueprintColumnDifference, BlueprintCopySuggestion, BlueprintTableDifferences,
-    BlueprintTablePart, BlueprintTableRef, ExportProfileBlueprintRequest,
+    BlueprintImportActionKind, BlueprintTablePart, BlueprintTableRef, ExportProfileBlueprintRequest,
     ExportProfileBlueprintResponse, ImportProfileBlueprintRequest, ImportProfileBlueprintResponse,
     LinkMode, LinkedValueDefinition, PlanProfileBlueprintImportRequest,
     PlanProfileBlueprintImportResponse, ProfileBlueprintImportAction,
@@ -2760,7 +2760,7 @@ fn plan_response(plan: Plan, blueprint: &Blueprint) -> PlanProfileBlueprintImpor
             .actions
             .into_iter()
             .map(|item| ProfileBlueprintImportAction {
-                action: item.action.as_str().to_owned(),
+                action: BlueprintImportActionKind::from(item.action) as i32,
                 resource: item.resource,
                 detail: item.detail,
                 differences: item.differences,

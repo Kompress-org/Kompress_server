@@ -289,7 +289,6 @@ impl CandidateIndex {
                     reference: record.payment_reference.clone(),
                     counterparty: record.counterparty.clone(),
                     date: record.date.clone(),
-                    evidence: Vec::new(),
                     evidence_codes: codes,
                 },
             ));

@@ -2105,7 +2105,7 @@ async fn revaluation_rules_use_shared_storage_with_profile_scoped_links_and_sear
                 .iter()
                 .find(|column| column.name == physical)
                 .unwrap();
-            assert_eq!(column.logical_type, logical);
+            assert_eq!(column.field_type, logical);
         }
         let stored_types: Vec<(i64, String, String)> = sqlx::query_as(
             "SELECT id, physical_name, field_type FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY ordinal",

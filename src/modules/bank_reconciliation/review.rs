@@ -180,7 +180,6 @@ fn groups(
                                 reference: linked.invoice.payment_reference.clone(),
                                 counterparty: linked.invoice.counterparty.clone(),
                                 date: linked.invoice.date.clone(),
-                                evidence: Vec::new(),
                                 evidence_codes: vec![api::MatchEvidence::RecordLink as i32],
                             }
                         })
@@ -233,7 +232,6 @@ fn groups(
                                     reference: record.payment_reference.clone(),
                                     counterparty: record.counterparty.clone(),
                                     date: record.date.clone(),
-                                    evidence: Vec::new(),
                                     evidence_codes: vec![api::MatchEvidence::RecordLink as i32],
                                 })
                             })

@@ -4,7 +4,8 @@
 // administration need: loading one, naming one, and reporting a database
 // failure the same way everywhere.
 
-use common::proto::kompress::auth::Role;
+use crate::auth::rbac::RoleKind;
+use common::proto::kompress::auth::{self as api, Role};
 use sqlx::PgPool;
 use tonic::Status;
 
@@ -17,14 +18,18 @@ pub(super) struct StoredRole {
     pub(super) parent: Option<String>,
 }
 
-impl From<StoredRole> for Role {
-    fn from(role: StoredRole) -> Self {
-        Role {
+impl TryFrom<StoredRole> for Role {
+    type Error = Status;
+
+    fn try_from(role: StoredRole) -> Result<Self, Status> {
+        let kind =
+            RoleKind::parse(&role.kind).map_err(|e| crate::error::internal(e.to_string()))?;
+        Ok(Role {
             name: role.name,
-            kind: role.kind,
+            kind: api::RoleKind::from(kind) as i32,
             built_in: role.built_in,
             parent: role.parent.unwrap_or_default(),
-        }
+        })
     }
 }
 

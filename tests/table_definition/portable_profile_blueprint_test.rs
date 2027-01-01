@@ -2,7 +2,7 @@ use crate::common::{setup_isolated_db, superadmin_request, unique_profile_name};
 use common::carry::{CarryDestination, CarryRule, CarryRules, CarryTransfer};
 use common::proto::kompress::carry_rules::SetCarryRulesRequest;
 use common::proto::kompress::table_definition::{
-    BlueprintCopySuggestion, BlueprintTableRef, ColumnDefinition, ExportProfileBlueprintRequest, GetProfileDetailsRequest,
+    BlueprintCopySuggestion, BlueprintImportActionKind, BlueprintTableRef, ColumnDefinition, ExportProfileBlueprintRequest, GetProfileDetailsRequest,
     ImportProfileBlueprintRequest, PlanProfileBlueprintImportRequest, PostTableDefinitionRequest,
 };
 use server::auth::{error::AuthError, rbac};
@@ -54,7 +54,7 @@ async fn import_prepared_blueprint(
         blueprint_json: blueprint_json.clone(),
         keep_existing_tables: Vec::new(),
     }).await.expect("production profile preflight");
-    let conflicts: Vec<_> = plan.actions.iter().filter(|action| action.action == "conflict").collect();
+    let conflicts: Vec<_> = plan.actions.iter().filter(|action| action.action() == BlueprintImportActionKind::Conflict).collect();
     assert!(plan.can_import, "{source} conflicts: {conflicts:?}");
     import_profile_blueprint(pool, ImportProfileBlueprintRequest {
         target_profile_name: target.into(),
@@ -424,7 +424,7 @@ async fn portable_ledger_dependency_requires_account_catalog_in_export_and_impor
     .await
     .expect("edited blueprint preflight");
     assert!(!plan.can_import);
-    assert!(plan.actions.iter().any(|action| action.action == "conflict"
+    assert!(plan.actions.iter().any(|action| action.action() == BlueprintImportActionKind::Conflict
         && action.detail.contains("ACCOUNT")
         && action.detail.contains(LOCAL_TABLE)));
     let error = import_profile_blueprint(
@@ -890,7 +890,7 @@ async fn differing_global_contract_blocks_the_entire_import() {
     assert!(
         plan.actions
             .iter()
-            .any(|action| action.action == "conflict" && action.resource.contains(GLOBAL_TABLE))
+            .any(|action| action.action() == BlueprintImportActionKind::Conflict && action.resource.contains(GLOBAL_TABLE))
     );
 
     let error = import_profile_blueprint(

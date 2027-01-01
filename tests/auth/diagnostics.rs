@@ -1,6 +1,6 @@
 use common::proto::kompress::auth::{
     GetInternalErrorRequest, GrantPermissionRequest, ListInternalErrorsRequest,
-    RevokePermissionRequest,
+    PermissionAction, RevokePermissionRequest,
 };
 use server::auth::{
     error::AuthError,
@@ -125,7 +125,7 @@ async fn diagnostic_visibility_uses_existing_role_grants() {
         let permission = GrantPermissionRequest {
             role: "accountant".into(),
             object: object.clone(),
-            action: rbac::action::DENY_READ.into(),
+            action: PermissionAction::DenyRead as i32,
         };
         assert_eq!(
             grant_permission(&db, authenticated_request(guest, permission.clone()))
@@ -143,7 +143,7 @@ async fn diagnostic_visibility_uses_existing_role_grants() {
                 .permissions
                 .iter()
                 .any(|permission| permission.object == object
-                    && permission.action == rbac::action::DENY_READ)
+                    && permission.action() == PermissionAction::DenyRead)
         );
         for user in [accountant, junior] {
             assert_eq!(
@@ -174,7 +174,7 @@ async fn diagnostic_visibility_uses_existing_role_grants() {
                 RevokePermissionRequest {
                     role: "accountant".into(),
                     object,
-                    action: rbac::action::DENY_READ.into(),
+                    action: PermissionAction::DenyRead as i32,
                 },
             ),
         )

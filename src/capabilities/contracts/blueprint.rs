@@ -96,14 +96,16 @@ pub(crate) enum BlueprintActionKind {
     Conflict,
 }
 
-impl BlueprintActionKind {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Create => "create",
-            Self::Reuse => "reuse",
-            Self::Add => "add",
-            Self::Enable => "enable",
-            Self::Conflict => "conflict",
+impl From<BlueprintActionKind>
+    for common::proto::kompress::table_definition::BlueprintImportActionKind
+{
+    fn from(kind: BlueprintActionKind) -> Self {
+        match kind {
+            BlueprintActionKind::Create => Self::Create,
+            BlueprintActionKind::Reuse => Self::Reuse,
+            BlueprintActionKind::Add => Self::Add,
+            BlueprintActionKind::Enable => Self::Enable,
+            BlueprintActionKind::Conflict => Self::Conflict,
         }
     }
 }

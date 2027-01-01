@@ -155,7 +155,7 @@ pub(in crate::modules::connect_tables) async fn import_year(
         .unwrap();
         assert!(!plan.can_import);
         assert!(plan.actions.iter().any(|item| {
-            item.action == "conflict" && item.resource == "global/received_lines"
+            item.action() == proto::BlueprintImportActionKind::Conflict && item.resource == "global/received_lines"
         }));
     }
     import(db, "global", received.to_string(), actor).await;

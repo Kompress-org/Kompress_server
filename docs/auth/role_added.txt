@@ -44,7 +44,7 @@ nothing.
 ❯ grpcurl -plaintext -H "authorization: Bearer $ADMIN_TOKEN" -d '{
   "role": "invoice_clerk",
   "object": "data:acme/invoices",
-  "action": "insert"
+  "action": "PERMISSION_ACTION_INSERT"
 }' localhost:50051 kompress.auth.AuthService/GrantPermission
 
 The object covers the whole template family: granting `data:acme/invoices`

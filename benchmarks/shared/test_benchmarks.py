@@ -70,7 +70,7 @@ class WorkloadTests(unittest.TestCase):
         def load():
             self.assertEqual(fixture.tokens["data"], "data-token")
             self.assertIn(("kompress.auth.AuthService/GrantPermission",
-                           {"role": "accountant", "object": "data:bench/*", "action": "import"}, "admin-token"), calls)
+                           {"role": "accountant", "object": "data:bench/*", "action": "PERMISSION_ACTION_IMPORT"}, "admin-token"), calls)
         with patch.object(fixture, "load", side_effect=load), patch.object(fixture, "prepare_journal"), patch.object(fixture, "verify"):
             fixture.prepare()
 

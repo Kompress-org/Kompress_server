@@ -46,6 +46,15 @@ impl RoleKind {
     }
 }
 
+impl From<RoleKind> for common::proto::kompress::auth::RoleKind {
+    fn from(kind: RoleKind) -> Self {
+        match kind {
+            RoleKind::Structural => Self::Structural,
+            RoleKind::Data => Self::Data,
+        }
+    }
+}
+
 pub fn is_structural(role: &str) -> bool {
     STRUCTURAL_ROLES.contains(&role)
 }

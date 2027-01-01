@@ -1,5 +1,5 @@
 use crate::db::{self, DatabaseConfig, DatabaseMode, MIGRATOR};
-use common::proto::kompress::backup::{DatabaseInfo, ListDatabasesResponse};
+use common::proto::kompress::backup::{self as api, DatabaseInfo, DatabaseState, ListDatabasesResponse};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
@@ -54,7 +54,7 @@ pub async fn list_databases(
     }
 
     Ok(ListDatabasesResponse {
-        mode: mode.as_str().to_string(),
+        mode: api::DatabaseMode::from(mode) as i32,
         databases,
     })
 }
@@ -299,20 +299,20 @@ async fn inspect_database(
         !application_database && applied_migrations > 0 && pending_migrations == 0;
     let migration_dirty =
         migration_history_dirty || unmanaged_objects || incomplete_application_schema;
-    let status = if unmanaged_objects {
-        "Contains unmanaged objects; migrations are disabled"
+    let state = if unmanaged_objects {
+        DatabaseState::UnmanagedObjects
     } else if incomplete_application_schema {
-        "Required Kompress tables are missing"
+        DatabaseState::TablesMissing
     } else if migration_history_dirty {
-        "Migration history is inconsistent"
+        DatabaseState::MigrationHistoryInconsistent
     } else if !has_objects {
-        "Empty database"
+        DatabaseState::Empty
     } else if pending_migrations > 0 {
-        "SQLx migrations are pending"
+        DatabaseState::MigrationsPending
     } else if application_database {
-        "Ready"
+        DatabaseState::Ready
     } else {
-        "Empty database"
+        DatabaseState::Empty
     };
 
     Ok(DatabaseInfo {
@@ -324,8 +324,9 @@ async fn inspect_database(
         pending_migrations,
         migration_dirty,
         application_database,
-        status: status.to_string(),
+        state: state as i32,
         empty: !has_objects,
+        error: String::new(),
     })
 }
 
@@ -362,7 +363,7 @@ async fn database_has_application_objects(pool: &PgPool) -> Result<bool, Status>
     .map_err(crate::error::internal)
 }
 
-fn unavailable_database(name: String, active: bool, status: &str) -> DatabaseInfo {
+fn unavailable_database(name: String, active: bool, error: &str) -> DatabaseInfo {
     DatabaseInfo {
         database_name: name,
         active,
@@ -372,7 +373,8 @@ fn unavailable_database(name: String, active: bool, status: &str) -> DatabaseInf
         pending_migrations: 0,
         migration_dirty: false,
         application_database: false,
-        status: status.to_string(),
+        state: DatabaseState::Unavailable as i32,
         empty: false,
+        error: error.to_string(),
     }
 }

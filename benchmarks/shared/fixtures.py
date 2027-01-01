@@ -62,9 +62,9 @@ class Fixture:
                 "indexes": indexes, "rowDisplayColumns": display, "accountingCurrency": "EUR",
                 "rateSourceId": "ecb"})
         for obj in ("data:bench/*", "journal:bench"):
-            for action in ("read", "insert"):
+            for action in ("PERMISSION_ACTION_READ", "PERMISSION_ACTION_INSERT"):
                 self.rpc(auth, "GrantPermission", {"role": "accountant", "object": obj, "action": action})
-        self.rpc(auth, "GrantPermission", {"role": "accountant", "object": "data:bench/*", "action": "import"})
+        self.rpc(auth, "GrantPermission", {"role": "accountant", "object": "data:bench/*", "action": "PERMISSION_ACTION_IMPORT"})
         self.tokens["data"] = self.rpc(auth, "Login", {"identifier": "bench_user", "password": password})["accessToken"]
         catalog = self.rpc("table_definition.TableDefinition", "GetTableCatalog", {"profileName": "bench"})
         self.table_ids = {table["name"]: int(table["id"]) for table in catalog["tables"]}

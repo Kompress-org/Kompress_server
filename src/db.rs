@@ -66,11 +66,13 @@ impl DatabaseMode {
             }
         }
     }
+}
 
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Embedded => "embedded",
-            Self::External => "external",
+impl From<DatabaseMode> for common::proto::kompress::backup::DatabaseMode {
+    fn from(mode: DatabaseMode) -> Self {
+        match mode {
+            DatabaseMode::Embedded => Self::Embedded,
+            DatabaseMode::External => Self::External,
         }
     }
 }

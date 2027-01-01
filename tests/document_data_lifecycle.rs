@@ -1467,12 +1467,12 @@ mod single_entry_scenarios {
             assert_eq!(accounts, 0, "cash accounts are the entity's own and are not copied");
 
             let again = plan_import(&fixture.db, &imported, blueprint.clone()).await;
-            assert!(again.actions.iter().any(|action| action.action == "reuse" && action.resource.ends_with("single-entry-setup")), "{:?}", again.actions);
+            assert!(again.actions.iter().any(|action| action.action() == td::BlueprintImportActionKind::Reuse && action.resource.ends_with("single-entry-setup")), "{:?}", again.actions);
             let mut changed: serde_json::Value = serde_json::from_str(&blueprint).unwrap();
             changed["profile"]["single_entry_accounting"]["settings"]["allow_reopening"] = json!(true);
             let conflict = plan_import(&fixture.db, &imported, changed.to_string()).await;
             assert!(!conflict.can_import);
-            assert!(conflict.actions.iter().any(|action| action.action == "conflict" && action.resource.ends_with("single-entry-setup")), "{:?}", conflict.actions);
+            assert!(conflict.actions.iter().any(|action| action.action() == td::BlueprintImportActionKind::Conflict && action.resource.ends_with("single-entry-setup")), "{:?}", conflict.actions);
 
             let koruna = unique_profile_name();
             post_table_definition(&fixture.db, PostTableDefinitionRequest {
@@ -1483,7 +1483,7 @@ mod single_entry_scenarios {
             sqlx::query("UPDATE schemas SET accounting_currency = 'CZK' WHERE name = $1").bind(&koruna).execute(&fixture.db).await.unwrap();
             let other = plan_import(&fixture.db, &koruna, blueprint).await;
             assert!(!other.can_import);
-            assert!(other.actions.iter().any(|action| action.action == "conflict" && action.resource.ends_with("accounting_currency")), "{:?}", other.actions);
+            assert!(other.actions.iter().any(|action| action.action() == td::BlueprintImportActionKind::Conflict && action.resource.ends_with("accounting_currency")), "{:?}", other.actions);
         }).await;
     }
 

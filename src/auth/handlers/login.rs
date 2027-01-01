@@ -3,9 +3,7 @@ use crate::auth::audit::{self, AuthEvent, AuthEventRecord};
 use crate::auth::identity::verify_password;
 use crate::auth::rbac;
 use crate::db::PgPool;
-use common::proto::kompress::auth::{
-    AuthorizationSnapshot, LoginRequest, LoginResponse, Permission,
-};
+use common::proto::kompress::auth::{AuthorizationSnapshot, LoginRequest, LoginResponse};
 use tonic::{Response, Status};
 
 struct LoginUser {
@@ -235,11 +233,9 @@ mod tests {
 }
 
 pub fn authorization_snapshot(role: &str) -> Result<AuthorizationSnapshot, Status> {
-    let permissions = rbac::effective_permissions(role)
-        .map_err(|e| crate::error::internal(e.to_string()))?
-        .into_iter()
-        .map(|(object, action)| Permission { object, action })
-        .collect();
+    let permissions = super::roles::grants::permissions(
+        rbac::effective_permissions(role).map_err(|e| crate::error::internal(e.to_string()))?,
+    )?;
 
     Ok(AuthorizationSnapshot {
         role: role.to_string(),

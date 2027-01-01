@@ -33,6 +33,19 @@ impl AuditAction {
     }
 }
 
+/// The stored label of an audit event, as the contract carries it.
+pub(super) fn audit_action(label: &str) -> Result<api::AuditAction, Status> {
+    match label {
+        "binding_saved" => Ok(api::AuditAction::BindingSaved),
+        "imported" => Ok(api::AuditAction::Imported),
+        "confirmed" => Ok(api::AuditAction::Confirmed),
+        "reversed" => Ok(api::AuditAction::Reversed),
+        "reconciled" => Ok(api::AuditAction::Reconciled),
+        "duplicate_resolved" => Ok(api::AuditAction::DuplicateResolved),
+        _ => Err(crate::error::internal(format!("Unknown bank audit action '{label}'"))),
+    }
+}
+
 pub(super) fn decode<T: Message + Default>(bytes: &[u8]) -> Result<T, Status> {
     T::decode(bytes).map_err(crate::error::internal)
 }

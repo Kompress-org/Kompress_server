@@ -254,10 +254,10 @@ pub(super) mod database {
         };
         let same = preview(presets::warehouse_preset()).await;
         assert!(same.can_import, "{:?}", same.actions);
-        assert!(same.actions.iter().any(|a| a.resource == "global/adresar" && a.action == "reuse"));
+        assert!(same.actions.iter().any(|a| a.resource == "global/adresar" && a.action() == td::BlueprintImportActionKind::Reuse));
         let wrong = preview(presets::SK_EFAKTURA).await;
         assert!(!wrong.can_import);
-        assert!(wrong.actions.iter().any(|a| a.resource == "global/einvoices" && a.action == "conflict"));
+        assert!(wrong.actions.iter().any(|a| a.resource == "global/einvoices" && a.action() == td::BlueprintImportActionKind::Conflict));
 
         let company = async |name: &str, country: &str, number: &str, tax: &str| {
             sqlx::query_scalar::<_, i64>(

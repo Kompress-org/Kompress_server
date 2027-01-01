@@ -26,8 +26,8 @@ pub async fn list_roles(
     .await
     .map_err(database_error)?
     .into_iter()
-    .map(Role::from)
-    .collect();
+    .map(Role::try_from)
+    .collect::<Result<_, _>>()?;
 
     Ok(Response::new(ListRolesResponse { roles }))
 }
@@ -143,7 +143,7 @@ pub async fn add_role(
         .await
         .map_err(|e| crate::error::internal(e.to_string()))?;
 
-    Ok(Response::new(role.into()))
+    Ok(Response::new(role.try_into()?))
 }
 
 pub async fn remove_role(
@@ -209,5 +209,5 @@ pub async fn remove_role(
         .await
         .map_err(|e| crate::error::internal(e.to_string()))?;
 
-    Ok(Response::new(role.into()))
+    Ok(Response::new(role.try_into()?))
 }

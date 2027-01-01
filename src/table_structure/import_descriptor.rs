@@ -115,14 +115,9 @@ pub async fn get_table_import_descriptor(
                     .find(|binding| binding.physical_name == mapping.physical_name)
             });
             let module_reference = binding.is_some_and(|binding| binding.reference);
-            let storage_type = if binding.is_some() {
-                "TEXT".to_string()
-            } else {
-                column.data_type
-            };
-            let logical_type = mapping
+            let field_type = mapping
                 .map(|mapping| mapping.field_type.clone())
-                .or_else(|| system_logical_type(&column.name));
+                .or_else(|| system_field_type(&column.name));
             // Imported rows are created live, so no system column is writable.
             let writable = !column.is_primary_key && !column.read_only && !system;
             let calculated = mapping.is_some_and(|mapping| script_targets.contains(&mapping.physical_name));
@@ -140,8 +135,7 @@ pub async fn get_table_import_descriptor(
             Ok(ImportFieldDescriptor {
                 column_id: column.column_id,
                 name: column.name,
-                logical_type: logical_type.map_or_else(|| "system".into(), |kind| kind.to_string()),
-                storage_type,
+                field_type: field_type.map(|kind| kind.to_string()).unwrap_or_default(),
                 writable,
                 required,
                 required_by,
@@ -248,7 +242,7 @@ fn import_presence(writable: bool, required: bool, calculated: bool) -> (bool, b
     (writable && (!required || calculated), writable && !required)
 }
 
-fn system_logical_type(name: &str) -> Option<FieldType> {
+fn system_field_type(name: &str) -> Option<FieldType> {
     match name {
         "id" | "row_revision" => Some(FieldType::BigInt),
         "deleted" => Some(FieldType::Boolean),

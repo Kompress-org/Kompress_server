@@ -24,6 +24,7 @@ grant_erp_data_permissions() {
     "journal:${profile} read"; do
     object="${permission% *}"
     action="${permission##* }"
+    action="PERMISSION_ACTION_${action^^}"
     if grpcurl -plaintext \
       -H "authorization: $(<"$ERP_TOKEN_DIR/admin.bearer")" \
       -d '{"role":"accountant"}' "$ERP_AUTH_SERVER" \

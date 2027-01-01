@@ -218,7 +218,7 @@ impl Fixture {
     async fn grant_templates(&self) {
         let request = self.admin(common::proto::kompress::auth::GrantPermissionRequest {
             role: "row_writer".into(), object: rbac::templates_object(&self.profile),
-            action: rbac::action::CREATE_DELETE.into(),
+            action: common::proto::kompress::auth::PermissionAction::CreateDelete as i32,
         }).await;
         server::auth::handlers::roles::grant_permission(&self.db, request).await.unwrap();
     }
@@ -606,7 +606,7 @@ const LINES: &str = "{{ Zakazka.Number }} {{ #items }}{{ Tovar.Name }}{{ /items 
 #[tokio::test]
 #[serial_test::serial]
 async fn one_profile_grant_allows_creation_and_own_unused_deletion_but_never_editing() {
-    use common::proto::kompress::auth::{ListGrantableObjectsRequest, RevokePermissionRequest};
+    use common::proto::kompress::auth::{GrantableObjectKind, ListGrantableObjectsRequest, PermissionAction, RevokePermissionRequest};
     use server::auth::handlers::roles::{list_grantable_objects, revoke_permission};
     let f = Fixture::new().await;
     f.table("Zakazka", &[("Number", Text)]).await;
@@ -616,8 +616,8 @@ async fn one_profile_grant_allows_creation_and_own_unused_deletion_but_never_edi
     assert!(!choices.iter().any(|o| o.object == "templates:global"));
     let object = rbac::templates_object(&f.profile);
     let choice = choices.iter().find(|o| o.object == object).unwrap();
-    assert_eq!(choice.kind, "templates");
-    assert_eq!(choice.allowed_actions, ["create_delete"]);
+    assert_eq!(choice.kind(), GrantableObjectKind::Templates);
+    assert_eq!(choice.allowed_actions, [PermissionAction::CreateDelete as i32]);
     let create = f.local("{{ Zakazka.Number }}", None);
     assert_eq!(f.save(create.clone()).await.unwrap_err().code(), Code::PermissionDenied);
     f.grant_templates().await;
@@ -650,7 +650,7 @@ async fn one_profile_grant_allows_creation_and_own_unused_deletion_but_never_edi
 
     let reviewed = f.review_local(current.id).await.unwrap();
     revoke_permission(&f.db, f.admin(RevokePermissionRequest {
-        role: "row_writer".into(), object: object.clone(), action: rbac::action::CREATE_DELETE.into(),
+        role: "row_writer".into(), object: object.clone(), action: PermissionAction::CreateDelete as i32,
     }).await).await.unwrap();
     assert_eq!(f.save(create).await.unwrap_err().code(), Code::PermissionDenied);
     assert_eq!(f.remove_local_review(current.id, reviewed).await.unwrap_err().code(), Code::PermissionDenied);
@@ -1260,7 +1260,7 @@ async fn a_renamed_parent_link_survives_and_another_blueprint_link_conflicts_in_
         target_profile_name: f.profile.clone(), blueprint_json: blueprint.to_string(), keep_existing_tables: vec![],
     }).await.unwrap();
     assert!(!plan.can_import);
-    assert!(plan.actions.iter().any(|action| action.action == "conflict" && action.resource.ends_with("/enabled-template/invoice")));
+    assert!(plan.actions.iter().any(|action| action.action() == td::BlueprintImportActionKind::Conflict && action.resource.ends_with("/enabled-template/invoice")));
 }
 
 #[tokio::test]

@@ -3,7 +3,7 @@ use super::runtime::selection::*;
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::db::DatabaseContext;
 use common::proto::kompress::table_definition::{
-    ColumnDefinition, ExportProfileBlueprintRequest, GetModuleConfigurationRequest, ImportProfileBlueprintRequest,
+    BlueprintImportActionKind, ColumnDefinition, ExportProfileBlueprintRequest, GetModuleConfigurationRequest, ImportProfileBlueprintRequest,
     ModuleScope as ProtoScope, PlanProfileBlueprintImportRequest, PostTableDefinitionRequest,
     SetModuleConfigurationRequest, module_scope,
 };
@@ -1680,7 +1680,7 @@ async fn blueprint_module_operations_restore_rates_and_reject_stale_plans(pool: 
         .unwrap();
     assert!(plan.can_import);
     assert!(plan.actions.iter().any(
-        |action| action.resource == "profile-currency-source/USD/ecb" && action.action == "add"
+        |action| action.resource == "profile-currency-source/USD/ecb" && action.action() == BlueprintImportActionKind::Add
     ));
     let mut import = ImportProfileBlueprintRequest {
         keep_existing_tables: vec![],
@@ -1703,7 +1703,7 @@ async fn blueprint_module_operations_restore_rates_and_reject_stale_plans(pool: 
         .unwrap();
     assert!(plan.can_import);
     assert!(plan.actions.iter().any(
-        |action| action.resource == "profile-currency-source/USD/ecb" && action.action == "reuse"
+        |action| action.resource == "profile-currency-source/USD/ecb" && action.action() == BlueprintImportActionKind::Reuse
     ));
     sqlx::query("DELETE FROM exchange_rate_coverage WHERE source_id = 'ecb' AND accounting_currency = 'EUR' AND foreign_currency = 'USD'")
         .execute(&pool).await.unwrap();
