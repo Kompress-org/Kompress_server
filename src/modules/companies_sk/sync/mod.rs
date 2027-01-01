@@ -71,7 +71,7 @@ async fn idle(pool: &PgPool, feed: Feed) {
 /// `accounting` says whether any profile enables the module; everything else is in `data`.
 pub(crate) fn spawn(accounting: PgPool, data: PgPool, updates: std::sync::Arc<tokio::sync::Notify>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let client = match Client::builder()
+        let client = match common::http_client::builder()
             .connect_timeout(Duration::from_secs(30))
             .read_timeout(Duration::from_secs(120))
             .user_agent("kompress company sync")

@@ -18,7 +18,7 @@ async fn require_sandbox(db: &DatabaseContext, participant: &str, key: &str) {
     assert_eq!(IPOSTAR_ENDPOINT, "https://ipostar.app/api/v1");
     let client = checked(
         "validator client",
-        reqwest::Client::builder()
+        common::http_client::builder()
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(20))

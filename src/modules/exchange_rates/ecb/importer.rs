@@ -30,7 +30,7 @@ pub struct EcbImporter {
 
 impl EcbImporter {
     pub fn new(pool: PgPool) -> Result<Self, ExchangeRateError> {
-        let client = Client::builder()
+        let client = common::http_client::builder()
             .timeout(Duration::from_secs(60))
             .user_agent("kompress-ecb-reference-rate-importer")
             // The ECB data service intermittently terminates large HTTP/2
