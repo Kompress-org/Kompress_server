@@ -2,16 +2,15 @@ use std::time::Duration;
 
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use sqlx::PgPool;
-use sqlx::postgres::{PgListener, PgPoolOptions};
 use tokio::{sync::Notify, task::JoinHandle};
 
 use super::{EcbImporter, ExchangeRateError};
+use crate::db::notices::Notices;
 use crate::modules::exchange_rates::application::settings::RATES_REQUESTED;
 
 const BRATISLAVA_TIME_ZONE: &str = "Europe/Bratislava";
 const IMPORT_HOUR: i8 = 17;
 const RETRY_DELAYS_SECONDS: [u64; 3] = [60, 300, 900];
-const RECONNECT_DELAY: Duration = Duration::from_secs(5);
 
 pub fn latest_verifiable_date() -> Result<Date, ExchangeRateError> {
     latest_verifiable_date_at(Timestamp::now())
@@ -54,24 +53,13 @@ async fn import(importer: &EcbImporter, pool: &PgPool, requested: &Notify) {
 /// A new connection counts as a request too, because a notice may have been
 /// missed before it. An import with nothing to do ends at once.
 async fn listen(pool: &PgPool, requested: &Notify) {
-    // LISTEN holds a connection for its lifetime, so it stays out of the application pool.
-    let connections = PgPoolOptions::new()
-        .max_connections(1)
-        .connect_lazy_with((*pool.connect_options()).clone());
+    let mut notices = Notices::new(pool, &[RATES_REQUESTED]);
     loop {
-        if let Err(error) = forward_requests(&connections, requested).await {
-            tracing::warn!(%error, "ECB importer lost its database notices; reconnecting");
-        }
-        tokio::time::sleep(RECONNECT_DELAY).await;
-    }
-}
-
-async fn forward_requests(connections: &PgPool, requested: &Notify) -> Result<(), sqlx::Error> {
-    let mut listener = PgListener::connect_with(connections).await?;
-    listener.listen(RATES_REQUESTED).await?;
-    loop {
+        notices.reconnect().await;
         requested.notify_one();
-        listener.try_recv().await?;
+        while notices.next().await.is_some() {
+            requested.notify_one();
+        }
     }
 }
 
@@ -198,6 +186,11 @@ mod tests {
             assert!(!woken(Duration::from_millis(300)).await, "nothing is asked for before the commit");
             tx.commit().await.unwrap();
             assert!(woken(soon).await, "adding a currency");
+
+            crate::db::notices::break_listeners(&pool).await;
+            assert!(woken(soon).await, "a new connection looks for requests missed before it");
+            sqlx::query("SELECT pg_notify($1, '')").bind(RATES_REQUESTED).execute(&pool).await.unwrap();
+            assert!(woken(soon).await, "the new connection listens");
         };
         tokio::select! {
             _ = listen(&pool, &requested) => unreachable!(),

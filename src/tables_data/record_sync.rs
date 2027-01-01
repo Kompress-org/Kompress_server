@@ -5,7 +5,6 @@ use common::proto::kompress::tables_data::{
     RecordChange, RecordChangeKind, WatchRecordChangesRequest,
 };
 use sqlx::PgPool;
-use sqlx::postgres::{PgListener, PgPoolOptions};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::time::Duration;
 use tokio::sync::{Mutex, broadcast, mpsc};
@@ -16,7 +15,7 @@ use uuid::Uuid;
 use super::data_menu;
 use crate::auth::{middleware, rbac};
 use crate::catalog::shared::table_resolution::require_data_scope;
-use crate::db::DatabaseContext;
+use crate::db::{DatabaseContext, notices::Notices};
 use crate::error::internal;
 
 const CHANNEL: &str = "kompress_record_change";
@@ -24,6 +23,9 @@ const CHANNEL: &str = "kompress_record_change";
 /// sends nothing when searches are ready after a start.
 pub(crate) const SEARCH_CHANNEL: &str = "kompress_search_index";
 const CAPACITY: usize = 512;
+/// How long it tries to listen again. Then the streams end, which shows the
+/// clients that they are disconnected.
+const RECONNECT_LIMIT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Notice {
@@ -72,36 +74,33 @@ impl RecordChanges {
         if let Some(sender) = current.as_ref().and_then(broadcast::WeakSender::upgrade) {
             return Ok(sender.subscribe());
         }
-        // LISTEN holds a connection for its lifetime. Keep even a single-slot
-        // application pool available to service the reads that notices trigger.
-        let pool = PgPoolOptions::new()
-            .max_connections(1)
-            .connect_lazy_with((*db.connect_options()).clone());
-        let mut listener = PgListener::connect_with(&pool).await.map_err(internal)?;
-        listener.listen(CHANNEL).await.map_err(internal)?;
-        listener.listen(data_menu::CHANNEL).await.map_err(internal)?;
-        listener.listen(SEARCH_CHANNEL).await.map_err(internal)?;
+        let mut notices = Notices::new(db, &[CHANNEL, data_menu::CHANNEL, SEARCH_CHANNEL]);
+        notices.connect().await.map_err(internal)?;
         let (sender, receiver) = broadcast::channel(CAPACITY);
         *current = Some(sender.downgrade());
         let closed = db.close_event();
         tokio::spawn(async move {
             tokio::pin!(closed);
             loop {
+                let next = async {
+                    match notices.next().await {
+                        Some(event) => Ok(parse(event.channel(), event.payload())),
+                        // Listen again before reporting the gap.
+                        None => tokio::time::timeout(RECONNECT_LIMIT, notices.reconnect())
+                            .await
+                            .map(|()| Some(Notice::Resync)),
+                    }
+                };
                 let result = tokio::select! {
                     _ = &mut closed => break,
                     _ = sender.closed() => break,
-                    result = listener.try_recv() => result,
+                    result = next => result,
                 };
-                let notice = match result {
-                    Ok(Some(event)) => parse(event.channel(), event.payload()),
-                    // PgListener re-LISTENs before reporting the gap.
-                    Ok(None) => Some(Notice::Resync),
-                    Err(error) => {
-                        // Closing the broadcast ends all streams. A reconnect
-                        // creates a new listener before sending its first resync.
-                        tracing::warn!(%error, "Lost record change listener");
-                        break;
-                    }
+                let Ok(notice) = result else {
+                    // Closing the broadcast ends all streams. A reconnect
+                    // creates a new listener before sending its first resync.
+                    tracing::warn!("Record changes are not followed until a client asks again");
+                    break;
                 };
                 if let Some(notice) = notice {
                     let _ = sender.send(notice);
@@ -351,6 +350,22 @@ pub(super) async fn watch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::notices::break_listeners;
+    use tokio::time::timeout;
+
+    const SOON: Duration = Duration::from_secs(10);
+
+    #[sqlx::test(migrations = false)]
+    async fn watchers_start_over_after_the_listener_reconnects(pool: PgPool) {
+        let changes = RecordChanges::default();
+        let mut watcher = changes.subscribe(&pool).await.unwrap();
+        break_listeners(&pool).await;
+        assert_eq!(timeout(SOON, watcher.recv()).await.unwrap(), Ok(Notice::Resync));
+
+        sqlx::query("SELECT pg_notify($1, '2:0')").bind(CHANNEL).execute(&pool).await.unwrap();
+        let change = Notice::Records { table: 2, scope: ChangeScope::Table };
+        assert_eq!(timeout(SOON, watcher.recv()).await.unwrap(), Ok(change));
+    }
 
     #[test]
     fn only_valid_invalidation_ids_cross_the_channel() {

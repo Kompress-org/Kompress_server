@@ -13,14 +13,16 @@ use std::{
 };
 
 use common::proto::kompress::eshop as api;
-use sqlx::postgres::{PgListener, PgPoolOptions};
 use tokio::{
     sync::{broadcast, mpsc},
-    time::{Instant, sleep, sleep_until},
+    time::{Instant, sleep_until},
 };
 
 use super::{storage, sync};
-use crate::{db::DatabaseContext, search::IndexCommand};
+use crate::{
+    db::{DatabaseContext, notices::Notices},
+    search::IndexCommand,
+};
 
 const RETRY_AFTER: [Duration; 3] = [
     Duration::from_secs(60),
@@ -92,30 +94,20 @@ async fn sweep(db: &DatabaseContext) -> Result<Vec<i64>, sqlx::Error> {
 /// Forward commit notices to the sender. A dropped connection is reopened, and
 /// everything is swept once so notices sent meanwhile are not lost.
 async fn listen(db: DatabaseContext, worker: Arc<SyncWorker>) {
-    // LISTEN holds a connection for its lifetime, so it stays out of the application pool.
-    let connections = PgPoolOptions::new()
-        .max_connections(1)
-        .connect_lazy_with((*db.connect_options()).clone());
+    let mut notices = Notices::new(db.pool(), &[CHANNEL]);
     loop {
-        let result = async {
-            let mut listener = PgListener::connect_with(&connections).await?;
-            listener.listen(CHANNEL).await?;
-            for schema in sweep(&db).await? {
+        notices.reconnect().await;
+        match sweep(&db).await {
+            Ok(schemas) => schemas.into_iter().for_each(|schema| worker.wake(schema)),
+            Err(error) => {
+                notices.lost(&error);
+                continue;
+            }
+        }
+        while let Some(notice) = notices.next().await {
+            if let Ok(schema) = notice.payload().parse::<i64>() {
                 worker.wake(schema);
             }
-            loop {
-                let notice = listener.recv().await?;
-                if let Ok(schema) = notice.payload().parse::<i64>() {
-                    worker.wake(schema);
-                }
-            }
-            #[allow(unreachable_code)]
-            Ok::<(), sqlx::Error>(())
-        }
-        .await;
-        if let Err(error) = result {
-            tracing::warn!(%error, "Eshop sender lost its database notices; reconnecting");
-            sleep(Duration::from_secs(5)).await;
         }
     }
 }
@@ -266,4 +258,70 @@ async fn attempt(
         attention: report.attention,
         ..Default::default()
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::notices::break_listeners;
+    use sqlx::PgPool;
+    use tokio::time::timeout;
+
+    const SOON: Duration = Duration::from_secs(10);
+
+    /// A marked row, without the notice that `sync::mark` sends with it.
+    async fn mark_silently(pool: &PgPool, profile: &str) -> i64 {
+        let schema: i64 = sqlx::query_scalar("INSERT INTO schemas (name) VALUES ($1) RETURNING id")
+            .bind(profile)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        let table: i64 = sqlx::query_scalar(
+            "INSERT INTO table_definitions (schema_id, table_name, columns, indexes)
+             VALUES ($1, 'products', '[]', '[]') RETURNING id",
+        )
+        .bind(schema)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO eshop_outbox (schema_id, table_id, row_id, resource) VALUES ($1, $2, 1, 'products')")
+            .bind(schema)
+            .bind(table)
+            .execute(pool)
+            .await
+            .unwrap();
+        schema
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn a_row_saved_while_disconnected_is_sent_after_the_reconnect(pool: PgPool) {
+        crate::db::migrate(&pool).await.unwrap();
+        let first = mark_silently(&pool, "first_shop").await;
+        let (wake, mut woken) = mpsc::unbounded_channel();
+        let worker = Arc::new(SyncWorker {
+            wake,
+            events: broadcast::channel(1).0,
+            retries: Mutex::default(),
+        });
+        let db = DatabaseContext::uncached(pool.clone());
+        tokio::spawn(listen(db, worker));
+        assert_eq!(timeout(SOON, woken.recv()).await.unwrap(), Some(first));
+
+        let second = mark_silently(&pool, "second_shop").await;
+        assert!(timeout(Duration::from_millis(300), woken.recv()).await.is_err());
+        break_listeners(&pool).await;
+        let mut swept = BTreeSet::new();
+        while swept.len() < 2 {
+            swept.insert(timeout(SOON, woken.recv()).await.unwrap().unwrap());
+        }
+        assert_eq!(swept, BTreeSet::from([first, second]));
+
+        sqlx::query("SELECT pg_notify($1, $2)")
+            .bind(CHANNEL)
+            .bind(first.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(timeout(SOON, woken.recv()).await.unwrap(), Some(first));
+    }
 }
