@@ -23,11 +23,12 @@ use datafusion::logical_expr::expr::{
 use datafusion::logical_expr::function::{
     AccumulatorArgs, AggregateFunctionSimplification, StateFieldsArgs,
 };
+use datafusion::logical_expr::simplify::{ExprSimplifyResult, SimplifyContext};
 use datafusion::logical_expr::utils::AggregateOrderSensitivity;
 use datafusion::logical_expr::{
-    Accumulator, AggregateUDF, AggregateUDFImpl, DistinctHandling, Documentation, Expr,
-    GroupsAccumulator, LogicalPlan, Operator, ReversedUDAF, SetMonotonicity, Signature,
-    StatisticsArgs,
+    Accumulator, AggregateUDF, AggregateUDFImpl, ColumnarValue, DistinctHandling, Documentation,
+    Expr, GroupsAccumulator, LogicalPlan, Operator, ReturnFieldArgs, ReversedUDAF,
+    ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, SetMonotonicity, Signature, StatisticsArgs,
 };
 use datafusion::prelude::SessionContext;
 use rusty_money::iso;
@@ -39,6 +40,11 @@ pub(crate) const CURRENCY: &str = "kompress.currency";
 
 /// Aggregates whose result is in the currency of their input.
 const CURRENCY_KEEPING_AGGREGATES: [&str; 3] = ["sum", "min", "max"];
+
+/// Functions that return one of their arguments. DataFusion gives the result
+/// the label of the first argument that has one, even when the value came from
+/// an argument in another currency or from a plain number.
+const CURRENCY_DROPPING_FUNCTIONS: [&str; 3] = ["coalesce", "nvl", "nvl2"];
 
 /// The currency of a money column. Only a decimal is an amount: DataFusion
 /// keeps the label through any cast, but a money column cast to an integer, a
@@ -83,9 +89,26 @@ pub(crate) fn register_currency_keeping_aggregates(
     Ok(())
 }
 
-/// A `UNION` keeps the label of a column when only some of its branches carry
-/// one, which would put a currency on values that are not in it. Branches
-/// must agree: all in the same currency, or none money.
+/// Replaces the built-in functions that would pass on the currency of one
+/// argument with versions whose result is a plain number.
+pub(crate) fn register_currency_dropping_functions(
+    context: &SessionContext,
+) -> Result<(), AnalyticsError> {
+    for name in CURRENCY_DROPPING_FUNCTIONS {
+        let builtin = context
+            .udf(name)
+            .map_err(|error| AnalyticsError::Internal(error.to_string()))?;
+        context.register_udf(ScalarUDF::new_from_impl(DropsCurrency {
+            inner: builtin.as_ref().clone(),
+        }));
+    }
+    Ok(())
+}
+
+/// A `UNION` labels its result when any branch carries a label, and the last
+/// one wins, which would put a currency on values that are not in it. Every
+/// branch must be in the currency of the result: all in the same one, or none
+/// money.
 pub(crate) fn reject_mixed_currency_unions(plan: &LogicalPlan) -> Result<(), AnalyticsError> {
     let mut mixed = None;
     plan.apply_with_subqueries(|node| {
@@ -93,15 +116,13 @@ pub(crate) fn reject_mixed_currency_unions(plan: &LogicalPlan) -> Result<(), Ana
             return Ok(TreeNodeRecursion::Continue);
         };
         for (index, column) in union.schema.fields().iter().enumerate() {
-            let mut currencies = union
+            let currency = currency_of(column);
+            let mut branches = union
                 .inputs
                 .iter()
                 .filter_map(|input| input.schema().fields().get(index))
-                .filter(|field| field.data_type() != &DataType::Null)
-                .map(|field| currency_of(field));
-            if let Some(first) = currencies.next()
-                && currencies.any(|currency| currency != first)
-            {
+                .filter(|field| field.data_type() != &DataType::Null);
+            if branches.any(|field| currency_of(field) != currency) {
                 mixed = Some(column.name().clone());
                 return Ok(TreeNodeRecursion::Stop);
             }
@@ -289,11 +310,77 @@ impl AggregateUDFImpl for KeepsCurrency {
     }
 }
 
+/// A built-in function whose result carries no currency. Everything else is
+/// the built-in's own behaviour: these are all the methods the functions in
+/// [`CURRENCY_DROPPING_FUNCTIONS`] implement.
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct DropsCurrency {
+    inner: ScalarUDF,
+}
+
+impl DropsCurrency {
+    fn builtin(&self) -> &Arc<dyn ScalarUDFImpl> {
+        self.inner.inner()
+    }
+}
+
+impl ScalarUDFImpl for DropsCurrency {
+    fn name(&self) -> &str {
+        self.builtin().name()
+    }
+
+    fn aliases(&self) -> &[String] {
+        self.builtin().aliases()
+    }
+
+    fn signature(&self) -> &Signature {
+        self.builtin().signature()
+    }
+
+    fn return_type(&self, arg_types: &[DataType]) -> Result<DataType> {
+        self.builtin().return_type(arg_types)
+    }
+
+    fn return_field_from_args(&self, args: ReturnFieldArgs) -> Result<FieldRef> {
+        let field = self.builtin().return_field_from_args(args)?;
+        let mut metadata = field.metadata().clone();
+        metadata.remove(CURRENCY);
+        Ok(Arc::new(field.as_ref().clone().with_metadata(metadata)))
+    }
+
+    fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
+        self.builtin().invoke_with_args(args)
+    }
+
+    fn simplify(&self, args: Vec<Expr>, info: &SimplifyContext) -> Result<ExprSimplifyResult> {
+        self.builtin().simplify(args, info)
+    }
+
+    fn short_circuits(&self) -> bool {
+        self.builtin().short_circuits()
+    }
+
+    fn conditional_arguments<'a>(
+        &self,
+        args: &'a [Expr],
+    ) -> Option<(Vec<&'a Expr>, Vec<&'a Expr>)> {
+        self.builtin().conditional_arguments(args)
+    }
+
+    fn coerce_types(&self, arg_types: &[DataType]) -> Result<Vec<DataType>> {
+        self.builtin().coerce_types(arg_types)
+    }
+
+    fn documentation(&self) -> Option<&Documentation> {
+        self.builtin().documentation()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        CURRENCY, currency_label, currency_of, register_currency_keeping_aggregates,
-        reject_mixed_currency_unions, result_currency,
+        CURRENCY, currency_label, currency_of, register_currency_dropping_functions,
+        register_currency_keeping_aggregates, reject_mixed_currency_unions, result_currency,
     };
     use crate::analytics::error::AnalyticsError;
     use crate::analytics::labelled_table::LabelledTable;
@@ -302,8 +389,9 @@ mod tests {
     use datafusion::arrow::record_batch::RecordBatch;
     use datafusion::arrow::util::display::array_value_to_string;
     use datafusion::catalog::TableProvider;
+    use datafusion::common::ScalarValue;
     use datafusion::datasource::MemTable;
-    use datafusion::prelude::SessionContext;
+    use datafusion::prelude::{SessionConfig, SessionContext};
     use rusty_money::iso;
     use std::collections::HashMap;
     use std::sync::Arc;
@@ -341,9 +429,12 @@ mod tests {
         Arc::new(LabelledTable::new(table, labels))
     }
 
+    /// A context that parses and computes like the one the engine builds.
     fn context() -> SessionContext {
-        let context = SessionContext::new();
+        let config = SessionConfig::new().set_str("datafusion.sql_parser.dialect", "PostgreSQL");
+        let context = SessionContext::new_with_config(config);
         register_currency_keeping_aggregates(&context).unwrap();
+        register_currency_dropping_functions(&context).unwrap();
         context.register_table("eur", money_table(iso::EUR)).unwrap();
         context.register_table("usd", money_table(iso::USD)).unwrap();
         context
@@ -376,8 +467,11 @@ mod tests {
             .collect()
     }
 
+    /// Binds the parameters first, as the engine does: until then the branches
+    /// of a `UNION BY NAME` have the schema of the whole union.
     async fn check_unions(context: &SessionContext, sql: &str) -> Result<(), AnalyticsError> {
-        let dataframe = context.sql(sql).await.unwrap();
+        let parameters = HashMap::<String, ScalarValue>::new();
+        let dataframe = context.sql(sql).await.unwrap().with_param_values(parameters).unwrap();
         reject_mixed_currency_unions(dataframe.logical_plan())
     }
 
@@ -488,6 +582,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn functions_that_pick_an_argument_drop_the_currency() {
+        let context = context();
+        assert_eq!(
+            currencies(
+                &context,
+                "SELECT COALESCE(e.amount, u.amount), COALESCE(e.plain, e.amount), NVL(e.amount, e.plain), \
+                 IFNULL(u.amount, e.amount), NVL2(e.amount, u.amount, e.amount) \
+                 FROM eur e JOIN usd u ON e.id = u.id"
+            )
+            .await,
+            [None, None, None, None, None]
+        );
+        assert_eq!(
+            currencies(&context, "SELECT SUM(COALESCE(amount, plain)) FROM eur").await,
+            [None]
+        );
+        assert_eq!(
+            rows(
+                &context,
+                "SELECT kind, SUM(COALESCE(amount, plain)), SUM(NVL2(amount, plain, amount)) FROM eur GROUP BY kind ORDER BY kind"
+            )
+            .await,
+            [["a", "31.25", "31.25"], ["b", "0.50", "0.50"]]
+        );
+    }
+
+    #[tokio::test]
     async fn negation_and_decimal_casts_keep_the_currency_and_other_casts_drop_it() {
         let context = context();
         assert_eq!(
@@ -560,6 +681,7 @@ mod tests {
             "SELECT -amount FROM eur UNION ALL SELECT CAST(amount AS DECIMAL(20, 4)) FROM eur",
             "SELECT CAST(amount AS BIGINT) FROM eur UNION ALL SELECT 1",
             "SELECT CAST(amount AS DOUBLE) FROM eur UNION ALL SELECT CAST(amount AS DOUBLE) FROM usd",
+            "SELECT amount FROM eur UNION ALL BY NAME SELECT id, amount FROM eur",
         ] {
             assert!(check_unions(&context, sql).await.is_ok(), "{sql}");
         }
@@ -581,6 +703,12 @@ mod tests {
             "SELECT amount FROM eur UNION ALL SELECT amount FROM eur UNION ALL SELECT amount FROM usd",
             "WITH amounts AS (SELECT amount FROM eur UNION ALL SELECT plain FROM eur) SELECT COUNT(*) FROM amounts",
             "SELECT id FROM eur WHERE amount IN (SELECT amount FROM eur UNION ALL SELECT amount FROM usd)",
+            "SELECT amount FROM eur UNION ALL BY NAME SELECT amount FROM usd",
+            "SELECT amount FROM eur UNION BY NAME SELECT plain AS amount FROM eur",
+            "WITH amounts AS MATERIALIZED (SELECT amount FROM eur UNION ALL SELECT amount FROM usd) SELECT amount FROM amounts",
+            // A cast to an integer keeps the label, and the union makes it a decimal again.
+            "SELECT CAST(amount AS BIGINT) FROM eur UNION ALL SELECT plain FROM eur",
+            "SELECT plain FROM eur UNION ALL SELECT CAST(amount AS BIGINT) FROM eur",
         ] {
             assert!(
                 matches!(
