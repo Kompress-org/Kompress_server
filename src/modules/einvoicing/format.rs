@@ -41,15 +41,15 @@ pub(crate) struct Format {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Issue {
+pub(crate) struct InvoiceProblem {
     pub severity: Severity,
     pub path: String,
     pub message: String,
 }
 
-impl Issue {
-    pub(crate) fn to_proto(&self) -> api::Issue {
-        api::Issue {
+impl InvoiceProblem {
+    pub(crate) fn to_proto(&self) -> api::InvoiceProblem {
+        api::InvoiceProblem {
             severity: self.severity.to_proto() as i32,
             path: self.path.clone(),
             message: self.message.clone(),
@@ -58,14 +58,14 @@ impl Issue {
 }
 
 pub(crate) struct Checked {
-    pub issues: Vec<Issue>,
+    pub problems: Vec<InvoiceProblem>,
 }
 
 impl Checked {
     pub(crate) fn can_send(&self) -> bool {
-        self.issues
+        self.problems
             .iter()
-            .all(|issue| issue.severity != Severity::Error)
+            .all(|problem| problem.severity != Severity::Error)
     }
 }
 
@@ -114,9 +114,9 @@ impl Format {
     }
 
     pub(crate) fn check(&self, document: &XmlElement) -> Checked {
-        let mut issues = Vec::new();
+        let mut problems = Vec::new();
         if document.name.namespace != self.root_namespace || document.name.local != self.root.local {
-            issues.push(Issue {
+            problems.push(InvoiceProblem {
                 severity: Severity::Error,
                 path: String::new(),
                 message: format!(
@@ -125,6 +125,6 @@ impl Format {
                 ),
             });
         }
-        Checked { issues }
+        Checked { problems }
     }
 }

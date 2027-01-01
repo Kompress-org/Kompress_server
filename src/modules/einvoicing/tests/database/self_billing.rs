@@ -34,7 +34,7 @@ async fn self_billed_documents_cannot_be_submitted_on_a_supplier_channel(pool: s
         assert!(!xml.contains("<cbc:Note>"));
         let document = parse(&xml).unwrap();
         let checked = buyer.check(&document);
-        assert!(checked.can_send(), "{:?}", checked.issues);
+        assert!(checked.can_send(), "{:?}", checked.problems);
         let now = jiff::Timestamp::now();
         let route = routing::Metadata::for_sender(&document, now, "0245:2020654321").unwrap();
         assert_eq!(route.receiver_participant_id, "0245:2020123456");
@@ -57,7 +57,7 @@ async fn bundled_self_billed_debit_note_names_the_buyer_as_sender(pool: sqlx::Pg
         ("Invoice", &invoice.to_string()), ("Original invoice number", "SB-41"), ("Purpose", "change"),
     ]).await;
     let seen = preview(&db, profile, invoice).await.unwrap();
-    assert!(seen.can_issue && !seen.requires_validation_override, "{:?}", seen.issues);
+    assert!(seen.can_issue && !seen.requires_validation_override, "{:?}", seen.problems);
     assert!(seen.xml.contains("<cbc:InvoiceTypeCode>527</cbc:InvoiceTypeCode>"));
     let document = crate::modules::xml::parse(&seen.xml).unwrap();
     let route = routing::Metadata::for_sender(&document, jiff::Timestamp::now(), "0245:2020654321").unwrap();

@@ -257,7 +257,7 @@ impl Sale {
             ("ORDER-1", CUSTOMER)
         );
         let seen = preview(&db, PROFILE, draft.record_id).await.unwrap();
-        assert!(seen.can_issue && !seen.requires_validation_override, "{}", report::issues(&seen));
+        assert!(seen.can_issue && !seen.requires_validation_override, "{}", report::problems(&seen));
         let document = crate::modules::xml::parse(&seen.xml).unwrap();
         assert_eq!(
             postman::routing::participant(&document, "AccountingCustomerParty").unwrap(),

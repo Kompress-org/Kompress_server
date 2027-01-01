@@ -68,7 +68,11 @@ fn archived_metadata_keeps_its_keys() {
     let saved = archived(&template, "template_revision_id", "template_version_id");
     assert_eq!(saved["template_version_id"], 7);
     assert!(saved.get("template_revision_id").is_none());
-    assert!(archived(&None::<api::InvoiceTemplate>, "template_revision_id", "template_version_id").is_null());
+    let report = Some(api::OfficialValidation { version: "3.1.0".into(), problems: vec![Default::default()] });
+    let saved = archived(&report, "problems", "issues");
+    assert_eq!(saved["issues"].as_array().unwrap().len(), 1);
+    assert!(saved.get("problems").is_none());
+    assert!(archived(&None::<api::OfficialValidation>, "problems", "issues").is_null());
 }
 
 #[sqlx::test(migrations = false)]

@@ -1342,8 +1342,8 @@ printf '{"version":"%s","issues":[{"layer":"en16931","severity":"error","rule_id
         assert!(seen.can_issue && seen.requires_validation_override, "{seen:?}");
         assert!(!seen.pdf.is_empty() && !seen.xml.is_empty());
         let report = seen.official_validation.as_ref().unwrap();
-        assert_eq!(report.issues[0].severity(), api::Severity::Error);
-        assert_eq!(report.issues[0].rule_id, "BR-07");
+        assert_eq!(report.problems[0].severity(), api::Severity::Error);
+        assert_eq!(report.problems[0].rule_id, "BR-07");
         let checked = std::path::PathBuf::from(std::env::var_os(FIXTURE).unwrap()).join("checked.xml");
         assert_eq!(std::fs::read(checked).unwrap(), seen.xml.as_bytes());
 
@@ -1360,7 +1360,9 @@ printf '{"version":"%s","issues":[{"layer":"en16931","severity":"error","rule_id
         let entry = archive::get_entry(db, PROFILE, issued.archive_id).await.unwrap();
         let metadata: serde_json::Value = serde_json::from_str(&entry.metadata_json).unwrap();
         assert_eq!(metadata["accepted_validation_errors"], true);
-        assert_eq!(metadata["official_validation"], serde_json::json!(report));
+        assert_eq!(metadata["official_validation"], serde_json::json!({
+            "version": report.version, "issues": report.problems,
+        }));
     }
 }
 

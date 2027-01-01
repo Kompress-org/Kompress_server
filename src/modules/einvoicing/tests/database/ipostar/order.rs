@@ -40,7 +40,7 @@ async fn an_invoice_follows_its_order_until_it_was_handed_over(pool: sqlx::PgPoo
 
     // The invoice stays open while it follows the order, and can be issued all the same.
     let first = preview(&db, PROFILE, draft.record_id).await.unwrap();
-    assert!(first.can_issue && !first.requires_validation_override, "{}", report::issues(&first));
+    assert!(first.can_issue && !first.requires_validation_override, "{}", report::problems(&first));
     assert_eq!(record_state(&db, PROFILE, draft.record_id).await, (RecordLockState::Unlocked, RecordDelivery::None));
 
     // The order changes after the preview. Nothing is issued.

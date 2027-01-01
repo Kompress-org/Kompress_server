@@ -119,10 +119,10 @@ impl Report {
     pub(in crate::modules::einvoicing) fn to_proto(&self) -> api::OfficialValidation {
         api::OfficialValidation {
             version: self.version.version().into(),
-            issues: self
+            problems: self
                 .issues
                 .iter()
-                .map(|issue| api::OfficialIssue {
+                .map(|issue| api::OfficialProblem {
                     layer: match issue.layer {
                         Layer::Xsd => api::OfficialLayer::Xsd,
                         Layer::En16931 => api::OfficialLayer::En16931,
@@ -232,11 +232,11 @@ mod tests {
             .unwrap();
         assert_eq!(saved.to_proto(), report.to_proto());
         assert_eq!(
-            saved.to_proto().issues[0].layer(),
+            saved.to_proto().problems[0].layer(),
             api::OfficialLayer::Peppol
         );
         assert_eq!(
-            saved.to_proto().issues[0].severity(),
+            saved.to_proto().problems[0].severity(),
             api::Severity::Warning
         );
         let mut changed = report.clone();
@@ -254,7 +254,7 @@ mod tests {
             assert_eq!(result.unwrap_err().code(), Code::DataLoss);
         }
         let saved = Report::issued(&xml, Some(&blocked), Some(&blocked_digest)).unwrap().unwrap();
-        assert_eq!(saved.to_proto().issues[0].severity(), api::Severity::Error);
+        assert_eq!(saved.to_proto().problems[0].severity(), api::Severity::Error);
         assert!(Report::issued(&xml, None, None).unwrap().is_none());
     }
 }

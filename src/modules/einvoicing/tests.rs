@@ -44,7 +44,7 @@ fn formats_match_only_the_declared_root_and_namespace() {
     let format = Format::from_proto(&small_format()).unwrap();
     assert_eq!(format.to_proto(), small_format());
     let check = |xml: &str| format.check(&parse(xml).unwrap());
-    assert!(check(r#"<Invoice xmlns="urn:inv"/>"#).issues.is_empty());
+    assert!(check(r#"<Invoice xmlns="urn:inv"/>"#).problems.is_empty());
     assert!(!check(r#"<CreditNote xmlns="urn:inv"/>"#).can_send());
     assert!(!check(r#"<Invoice xmlns="urn:other"/>"#).can_send());
 
@@ -815,7 +815,7 @@ pub(super) mod database {
             EXPECTED.replace(r#"schemeID="0245""#, r#"schemeID="9950""#),
         ] {
             assert_ne!(xml, EXPECTED);
-            assert!(format.check(&super::parse(&xml).unwrap()).issues.is_empty());
+            assert!(format.check(&super::parse(&xml).unwrap()).problems.is_empty());
         }
     }
 
@@ -987,7 +987,7 @@ pub(super) mod database {
         assert!(review.xml.contains("<cac:BillingReferenceLine>"));
         assert!(!review.can_issue);
         assert_eq!(record_state(&db, PROFILE, note).await.0, RecordLockState::Unlocked);
-        assert!(review.issues.iter().any(|issue| issue.message == crate::i18n::text("server-invoice-original-required")));
+        assert!(review.problems.iter().any(|problem| problem.message == crate::i18n::text("server-invoice-original-required")));
     }
 
     #[sqlx::test(migrations = false)]
@@ -997,7 +997,7 @@ pub(super) mod database {
         let [.., note, _] = fill_credit_note(&db).await;
         let review = preview(&db, PROFILE, note).await.unwrap();
         assert!(review.can_issue && !review.requires_validation_override);
-        assert!(review.issues.is_empty(), "{:?}", review.issues);
+        assert!(review.problems.is_empty(), "{:?}", review.problems);
         assert_eq!(review.xml, expected_credit_note());
     }
 
@@ -1208,7 +1208,7 @@ pub(super) mod database {
             assert_eq!(document.matches("currencyID=").count(), EXPECTED.matches("currencyID=").count() + usize::from(code != "EUR"));
             if std::env::var_os("KOMPRESS_PEPPOL_VALIDATORS").is_some() {
                 let report = LocalValidators::load(&pool).await.validate(&document).await.expect("offline validation").to_proto();
-                assert!(!report.issues.iter().any(|issue| issue.severity() == api::Severity::Error), "{code}: {report:?}");
+                assert!(!report.problems.iter().any(|problem| problem.severity() == api::Severity::Error), "{code}: {report:?}");
             }
         }
     }
@@ -3293,7 +3293,7 @@ pub(super) mod database {
         let review = preview(&db, PROFILE, record_id).await.unwrap();
         assert!(!review.xml.contains("Hlavná 1"));
         assert!(review.can_issue && review.requires_validation_override);
-        assert!(review.issues.iter().any(|issue| issue.severity() == api::Severity::Error));
+        assert!(review.problems.iter().any(|problem| problem.severity() == api::Severity::Error));
         assert_eq!(record_state(&db, PROFILE, record_id).await.0, RecordLockState::Unlocked);
         type_over(&db, "einvoices", record_id, &[("Number", "FIX-1")]).await;
     }
