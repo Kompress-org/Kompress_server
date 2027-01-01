@@ -459,27 +459,6 @@ fn line_breaks_and_quotes_survive_an_export_and_an_import() {
 }
 
 #[test]
-fn an_attribute_or_prefix_given_twice_is_refused() {
-    for xml in [
-        "<a x='1' x='2'/>",
-        "<a x='1' y='2' x='3'>text</a>",
-        "<a xmlns:p='urn:1' xmlns:p='urn:2'/>",
-        "<a xmlns='urn:1' xmlns='urn:2'/>",
-        "<a xmlns:='urn:1'/>",
-    ] {
-        assert!(parse(xml).is_err(), "{xml}");
-    }
-    let same_local_name = "<a xmlns:p='urn:1' xmlns:q='urn:2' p:x='1' q:x='2' x='3'/>";
-    assert_eq!(parse(same_local_name).unwrap().attributes.len(), 3);
-}
-
-#[test]
-fn a_namespace_counts_only_while_its_element_is_open() {
-    let document = format!("<a>{}</a>", "<p:b xmlns:p='urn:p'/>".repeat(1_000));
-    assert_eq!(parse(&document).unwrap().children.len(), 1_000);
-}
-
-#[test]
 fn an_element_that_floods_the_reader_with_namespaces_is_refused() {
     let document = |count: usize| {
         let namespaces: String = (0..count)

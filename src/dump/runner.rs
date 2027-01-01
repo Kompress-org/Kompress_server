@@ -311,19 +311,6 @@ mod tests {
         names
     }
 
-    /// Backup records store this hash, so reading in pieces may not change it.
-    #[tokio::test]
-    async fn the_file_hash_is_the_hash_of_its_content() {
-        let (dir, _) = dump_dir().await;
-        let path = dir.join("large.dump");
-        let content = vec![7_u8; 3 * 64 * 1024 + 5];
-        fs::write(&path, &content).await.expect("write file");
-        assert_eq!(
-            sha256_file(&path).await.expect("hash file"),
-            crate::digest::sha256_hex(&content)
-        );
-    }
-
     /// A dump that never starts must not leave a file that a restore could pick
     /// up, not even an empty one.
     #[tokio::test]

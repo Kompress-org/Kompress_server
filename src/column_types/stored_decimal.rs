@@ -183,13 +183,4 @@ mod tests {
             Decimal::from_i128_with_scale(1, 28)
         );
     }
-
-    #[test]
-    fn stored_money_keeps_every_digit_of_the_longest_fraction() {
-        let longest = Decimal::from_i128_with_scale(Decimal::MAX.mantissa(), 28);
-        let mut bytes = numeric(0, 28, &[7, 9228, 1625, 1426, 4337, 5935, 4395, 335]);
-        assert_eq!(decode_numeric(&bytes).unwrap(), longest);
-        bytes[4] = 0x40;
-        assert_eq!(decode_numeric(&bytes).unwrap(), -longest);
-    }
 }

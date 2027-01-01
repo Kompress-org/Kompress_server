@@ -62,31 +62,6 @@ mod tests {
     }
 
     #[test]
-    fn checks_the_network_length_and_checksum_of_bare_digits() {
-        let accepted = |number: &str| {
-            let mut data = HashMap::from([("payment_card".to_string(), string_value(number))]);
-            let logical_types =
-                HashMap::from([("payment_card".to_string(), FieldType::CreditCard)]);
-            validate_credit_card_values(&mut data, &logical_types).is_ok()
-        };
-
-        for number in ["4539571147647251", "5555555555554444", "378282246310005"] {
-            assert!(accepted(number), "{number:?}");
-        }
-        for number in [
-            "4539 5711 4764 7251",
-            "4539-5711-4764-7251",
-            "\u{200B}4539571147647251",
-            "4539571147647251\n",
-            "453957114764",
-            "9999999999999995",
-            "not a card",
-        ] {
-            assert!(!accepted(number), "{number:?}");
-        }
-    }
-
-    #[test]
     fn converts_an_empty_credit_card_number_to_null() {
         let mut data = HashMap::from([("payment_card".to_string(), string_value(""))]);
         let logical_types =

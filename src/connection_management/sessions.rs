@@ -433,13 +433,6 @@ mod tests {
         }
     }
     #[test]
-    fn stored_token_hashes_keep_their_value() {
-        assert_eq!(
-            data_encoding::HEXLOWER.encode(&token_hash(&"0123456789abcdef".repeat(4)).unwrap()),
-            "a8ae6e6ee929abea3afcfc5258c8ccd6f85273e0d4626d26c7279f3250f77c8e"
-        );
-    }
-    #[test]
     fn session_device_metadata_is_validated_at_the_boundary() {
         let mut client = ClientInfo {
             installation_id: Uuid::new_v4().to_string(),

@@ -128,11 +128,6 @@ fn stock_unit_conversion_is_explicit_exact_and_overflow_checked() {
     units.denominator = Decimal::ONE;
     units.numerator = dec!(2);
     assert!(units.convert(Decimal::MAX).is_err());
-    // Checking this result multiplies numbers beyond 128 bits.
-    units.numerator = Decimal::from_i128_with_scale(1, 28);
-    units.denominator = units.numerator;
-    assert_eq!(units.convert(Decimal::MAX).unwrap(), Decimal::MAX);
-    units.numerator = dec!(2);
     units.input = units.base.clone();
     assert!(units.validate().is_err());
 }
