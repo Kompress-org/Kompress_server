@@ -256,7 +256,7 @@ impl AnalyticsEngine {
         let dataframe = dataframe
             .with_param_values(parameters)
             .map_err(map_query_error)?;
-        super::money::reject_mixed_currency_unions(dataframe.logical_plan())?;
+        let dataframe = super::money::settle_union_currencies(dataframe)?;
         let columns = dataframe
             .schema()
             .fields()
@@ -395,7 +395,7 @@ async fn describe_in_context(
     let dataframe = dataframe
         .with_param_values(parameters)
         .map_err(map_query_error)?;
-    super::money::reject_mixed_currency_unions(dataframe.logical_plan())?;
+    let dataframe = super::money::settle_union_currencies(dataframe)?;
     Ok(dataframe.schema().inner().clone())
 }
 

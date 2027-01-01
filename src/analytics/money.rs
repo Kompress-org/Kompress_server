@@ -14,9 +14,10 @@ use std::sync::Arc;
 
 use common::iso_money::require_iso_currency_code;
 use datafusion::arrow::datatypes::{DataType, Field, FieldRef};
-use datafusion::common::tree_node::TreeNodeRecursion;
-use datafusion::common::{DataFusionError, Result, ScalarValue};
+use datafusion::common::tree_node::{Transformed, TreeNodeRecursion};
+use datafusion::common::{Column, DataFusionError, Result, ScalarValue};
 use datafusion::execution::FunctionRegistry;
+use datafusion::functions::core::coalesce;
 use datafusion::logical_expr::expr::{
     AggregateFunction, AggregateFunctionParams, WindowFunctionParams,
 };
@@ -27,10 +28,11 @@ use datafusion::logical_expr::simplify::{ExprSimplifyResult, SimplifyContext};
 use datafusion::logical_expr::utils::AggregateOrderSensitivity;
 use datafusion::logical_expr::{
     Accumulator, AggregateUDF, AggregateUDFImpl, ColumnarValue, DistinctHandling, Documentation,
-    Expr, GroupsAccumulator, LogicalPlan, Operator, ReturnFieldArgs, ReversedUDAF,
+    Expr, GroupsAccumulator, LogicalPlan, Operator, Projection, ReturnFieldArgs, ReversedUDAF,
     ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, SetMonotonicity, Signature, StatisticsArgs,
+    Union,
 };
-use datafusion::prelude::SessionContext;
+use datafusion::prelude::{DataFrame, SessionContext};
 use rusty_money::iso;
 
 use crate::analytics::error::AnalyticsError;
@@ -108,8 +110,91 @@ pub(crate) fn register_currency_dropping_functions(
 /// A `UNION` labels its result when any branch carries a label, and the last
 /// one wins, which would put a currency on values that are not in it. Every
 /// branch must be in the currency of the result: all in the same one, or none
-/// money.
-pub(crate) fn reject_mixed_currency_unions(plan: &LogicalPlan) -> Result<(), AnalyticsError> {
+/// money. Returns the query to run, in which a branch of plain numbers has no
+/// label left.
+pub(crate) fn settle_union_currencies(dataframe: DataFrame) -> Result<DataFrame, AnalyticsError> {
+    let (state, plan) = dataframe.into_parts();
+    let plan = drop_leftover_labels(plan)
+        .map_err(|error| AnalyticsError::Internal(error.to_string()))?;
+    reject_mixed_currency_unions(&plan)?;
+    Ok(DataFrame::new(state, plan))
+}
+
+/// Takes the label off `UNION` branches that are no longer money. A cast to an
+/// integer keeps the label, see [`currency_of`], and a union with decimals
+/// would turn that integer back into an amount.
+fn drop_leftover_labels(plan: LogicalPlan) -> Result<LogicalPlan> {
+    if has_fixed_fields(&plan)? {
+        return Ok(plan);
+    }
+    let plan = plan.transform_up_with_subqueries(|node| {
+        let node = match node {
+            LogicalPlan::Union(Union { inputs, .. }) => {
+                let inputs = inputs
+                    .into_iter()
+                    .map(without_leftover_labels)
+                    .collect::<Result<Vec<_>>>()?;
+                LogicalPlan::Union(Union::try_new_with_loose_types(inputs)?)
+            }
+            // A union below it may have lost a label.
+            node => node.recompute_schema()?,
+        };
+        Ok(Transformed::yes(node))
+    })?;
+    Ok(plan.data)
+}
+
+/// Whether parts of the plan keep the fields they were planned with, whatever
+/// changes below them: a reader of a materialized or recursive CTE, and a
+/// subquery that uses a column of the query around it. A label could stay
+/// there, so these queries are only checked and not changed.
+fn has_fixed_fields(plan: &LogicalPlan) -> Result<bool> {
+    let mut fixed = false;
+    plan.apply_with_subqueries(|node| {
+        fixed = match node {
+            LogicalPlan::MaterializedCte(_) | LogicalPlan::RecursiveQuery(_) => true,
+            LogicalPlan::Subquery(subquery) => !subquery.outer_ref_columns.is_empty(),
+            _ => false,
+        };
+        Ok(if fixed {
+            TreeNodeRecursion::Stop
+        } else {
+            TreeNodeRecursion::Continue
+        })
+    })?;
+    Ok(fixed)
+}
+
+fn without_leftover_labels(branch: Arc<LogicalPlan>) -> Result<Arc<LogicalPlan>> {
+    let is_leftover =
+        |field: &Field| field.metadata().contains_key(CURRENCY) && currency_of(field).is_none();
+    if !branch.schema().fields().iter().any(|field| is_leftover(field)) {
+        return Ok(branch);
+    }
+    let columns = branch
+        .schema()
+        .iter()
+        .map(|(relation, field)| {
+            let column = Expr::Column(Column::from((relation, field)));
+            if is_leftover(field) {
+                plain_number(column).alias_qualified(relation.cloned(), field.name())
+            } else {
+                column
+            }
+        })
+        .collect::<Vec<_>>();
+    Ok(Arc::new(LogicalPlan::Projection(Projection::try_new(columns, branch)?)))
+}
+
+/// `value` without its label. `COALESCE` of one argument returns that argument.
+fn plain_number(value: Expr) -> Expr {
+    ScalarUDF::new_from_impl(DropsCurrency {
+        inner: coalesce().as_ref().clone(),
+    })
+    .call(vec![value])
+}
+
+fn reject_mixed_currency_unions(plan: &LogicalPlan) -> Result<(), AnalyticsError> {
     let mut mixed = None;
     plan.apply_with_subqueries(|node| {
         let LogicalPlan::Union(union) = node else {
@@ -352,8 +437,19 @@ impl ScalarUDFImpl for DropsCurrency {
         self.builtin().invoke_with_args(args)
     }
 
+    /// The built-in functions become a `CASE` or one of their arguments, and a
+    /// `CASE` whose outcome is known becomes that argument too. It would bring
+    /// its label back, so the result stays inside a [`plain_number`].
     fn simplify(&self, args: Vec<Expr>, info: &SimplifyContext) -> Result<ExprSimplifyResult> {
-        self.builtin().simplify(args, info)
+        if args.len() == 1 {
+            return Ok(ExprSimplifyResult::Original(args));
+        }
+        Ok(match self.builtin().simplify(args, info)? {
+            ExprSimplifyResult::Simplified(value) => {
+                ExprSimplifyResult::Simplified(plain_number(value))
+            }
+            unchanged => unchanged,
+        })
     }
 
     fn short_circuits(&self) -> bool {
@@ -380,7 +476,7 @@ impl ScalarUDFImpl for DropsCurrency {
 mod tests {
     use super::{
         CURRENCY, currency_label, currency_of, register_currency_dropping_functions,
-        register_currency_keeping_aggregates, reject_mixed_currency_unions, result_currency,
+        register_currency_keeping_aggregates, result_currency, settle_union_currencies,
     };
     use crate::analytics::error::AnalyticsError;
     use crate::analytics::labelled_table::LabelledTable;
@@ -391,7 +487,7 @@ mod tests {
     use datafusion::catalog::TableProvider;
     use datafusion::common::ScalarValue;
     use datafusion::datasource::MemTable;
-    use datafusion::prelude::{SessionConfig, SessionContext};
+    use datafusion::prelude::{DataFrame, SessionConfig, SessionContext};
     use rusty_money::iso;
     use std::collections::HashMap;
     use std::sync::Arc;
@@ -451,6 +547,18 @@ mod tests {
             .collect()
     }
 
+    /// The currency label of each column of the rows that `dataframe` returns,
+    /// after the optimizer has rewritten the query.
+    async fn returned_currencies(dataframe: DataFrame) -> Vec<Option<String>> {
+        let batches = dataframe.collect().await.unwrap();
+        batches[0]
+            .schema()
+            .fields()
+            .iter()
+            .map(|field| currency_of(field).map(str::to_string))
+            .collect()
+    }
+
     async fn rows(context: &SessionContext, sql: &str) -> Vec<Vec<String>> {
         let batches = context.sql(sql).await.unwrap().collect().await.unwrap();
         batches
@@ -469,10 +577,13 @@ mod tests {
 
     /// Binds the parameters first, as the engine does: until then the branches
     /// of a `UNION BY NAME` have the schema of the whole union.
-    async fn check_unions(context: &SessionContext, sql: &str) -> Result<(), AnalyticsError> {
+    async fn check_unions(
+        context: &SessionContext,
+        sql: &str,
+    ) -> Result<DataFrame, AnalyticsError> {
         let parameters = HashMap::<String, ScalarValue>::new();
         let dataframe = context.sql(sql).await.unwrap().with_param_values(parameters).unwrap();
-        reject_mixed_currency_unions(dataframe.logical_plan())
+        settle_union_currencies(dataframe)
     }
 
     fn eur() -> Option<String> {
@@ -609,6 +720,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_function_reduced_to_one_argument_still_drops_the_currency() {
+        let context = context();
+        let sql = "SELECT COALESCE(amount), COALESCE(NULL, amount), NVL(NULL, amount), \
+             NVL2(1, amount, plain), GREATEST(amount, plain), LEAST(amount, plain) FROM eur WHERE id = 1";
+        assert_eq!(currencies(&context, sql).await, [None, None, None, None, None, None]);
+        assert_eq!(
+            returned_currencies(context.sql(sql).await.unwrap()).await,
+            [None, None, None, None, None, None]
+        );
+        assert_eq!(
+            rows(&context, sql).await,
+            [["10.50", "10.50", "10.50", "10.50", "10.50", "10.50"]]
+        );
+    }
+
+    #[tokio::test]
     async fn negation_and_decimal_casts_keep_the_currency_and_other_casts_drop_it() {
         let context = context();
         assert_eq!(
@@ -692,6 +819,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_union_of_money_cast_to_an_integer_and_plain_numbers_has_no_currency() {
+        let context = context();
+        for sql in [
+            "SELECT CAST(amount AS BIGINT) FROM eur UNION ALL SELECT plain FROM eur",
+            "SELECT plain FROM eur UNION ALL SELECT CAST(amount AS BIGINT) FROM eur",
+            "SELECT plain FROM eur UNION SELECT CAST(amount AS BIGINT) FROM usd UNION SELECT plain FROM usd",
+            "SELECT plain AS total FROM eur UNION ALL BY NAME SELECT CAST(amount AS BIGINT) AS total FROM eur",
+            "SELECT MAX(total) FROM (SELECT CAST(amount AS BIGINT) AS total FROM eur UNION ALL SELECT plain FROM eur) sub",
+        ] {
+            let dataframe = check_unions(&context, sql).await.unwrap();
+            assert_eq!(currency_of(dataframe.schema().field(0)), None, "{sql}");
+            assert_eq!(returned_currencies(dataframe).await, [None], "{sql}");
+        }
+    }
+
+    #[tokio::test]
     async fn unions_mixing_currencies_or_money_with_plain_numbers_are_rejected() {
         let context = context();
         for sql in [
@@ -706,9 +849,10 @@ mod tests {
             "SELECT amount FROM eur UNION ALL BY NAME SELECT amount FROM usd",
             "SELECT amount FROM eur UNION BY NAME SELECT plain AS amount FROM eur",
             "WITH amounts AS MATERIALIZED (SELECT amount FROM eur UNION ALL SELECT amount FROM usd) SELECT amount FROM amounts",
-            // A cast to an integer keeps the label, and the union makes it a decimal again.
-            "SELECT CAST(amount AS BIGINT) FROM eur UNION ALL SELECT plain FROM eur",
-            "SELECT plain FROM eur UNION ALL SELECT CAST(amount AS BIGINT) FROM eur",
+            "SELECT amount FROM eur UNION ALL SELECT CAST(amount AS BIGINT) FROM eur",
+            // These keep the label that the integer still had when they were planned.
+            "WITH amounts AS MATERIALIZED (SELECT CAST(amount AS BIGINT) AS total FROM eur UNION ALL SELECT plain FROM eur) SELECT total FROM amounts",
+            "SELECT (SELECT sub.total) FROM (SELECT CAST(amount AS BIGINT) AS total FROM eur UNION ALL SELECT plain FROM eur) sub",
         ] {
             assert!(
                 matches!(
