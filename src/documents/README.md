@@ -44,7 +44,12 @@ history, the frozen input preserves the values used.
    to keep. Existing rows cannot establish whether the layout was used. Warn
    the user to keep it if they used it. `DeleteDocumentTemplate` repeats the
    operation and commits only if the revision and both reviewed lists still
-   match, including row presence. Standalone detach keeps the library entry.
+   match, including row presence. Each generated table also carries the
+   `review_token` of its own deletion plan. It covers the scripts, validation
+   rules and version policies that go with the table, which the table revision
+   does not. All tokens are taken under the locks before anything is removed.
+   The profile stays, even without any table. Standalone detach keeps the
+   library entry.
 
    Only complete families recorded at creation qualify. Copied tables get
    new IDs. Reused blueprint tables cannot acquire ownership. Records including
@@ -68,8 +73,10 @@ history, the frozen input preserves the values used.
    revision. A changed LOOKUP can create a new draft even after issue. The
    current issue stays visible unless issuing the draft would close the record.
    Opening a saved revision or reading without edit access never refreshes data.
-   Applying a layout explicitly selects a new template revision. Reverting the
-   input and layout clears a pending draft unless it would close the record.
+   Applying a layout explicitly selects a new template revision.
+   `UndoDocumentTemplateChange` takes only that choice back and keeps the edits
+   of the record. Reverting the input and layout clears a pending draft unless
+   it would close the record.
 5. `IssueDocument` renders the reviewed snapshot outside the write transaction.
    The server then locks the draft, verifies its revision, source values and
    closing rule, and saves records, template and output together.
@@ -78,6 +85,9 @@ history, the frozen input preserves the values used.
    advancing its live revision. The last unlock or restore advances that revision
    before the next edit. Unchanged inputs can reuse a saved version.
 6. Default reads return the latest issue or the initial draft before first issue.
+   `issued_versions` lists what was issued, and `draft` what still waits for it.
+   A draft only names the number it will get. Discarded drafts keep their
+   revision numbers, so `document_revision` can have gaps.
    Drafts are preview-only. `GetDocumentOutput` returns the exact bytes stored at
    issue after checking their digests. The native output is UTF-8 text or a
    Typst PDF. Text templates with a saved page layout also return the exact
@@ -157,7 +167,7 @@ with action `read`; profile grants do not grant access to the global library.
 The library exposes names, format, input-table name, authors, timestamps, version
 numbers, renderer versions, and hashes. Template source stays in the dedicated
 template APIs. The catalog's `version_number` is the internal registration
-sequence. Use the template API or document history for the public issue number.
+sequence. Use the template API or `issued_versions` of a document for the public number.
 
 Role permissions determine who can read each catalog, including field bindings;
 there are no hardcoded administrator-only table grants. Editable invoice/root
