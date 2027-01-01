@@ -153,8 +153,6 @@ pub enum ExchangeRateError {
     ProviderData(String),
     #[error("Provider request failed: {0}")]
     Network(String),
-    #[error("Exchange-rate database operation failed: {0}")]
-    Database(String),
     #[error("Exchange-rate scheduling failed: {0}")]
     Scheduling(String),
     #[error(
@@ -190,9 +188,6 @@ pub enum ExchangeRateError {
 
 impl From<sqlx::Error> for ExchangeRateError {
     fn from(error: sqlx::Error) -> Self {
-        if crate::error::is_passing(&error) {
-            return Self::Internal(crate::error::database(error));
-        }
-        Self::Database(error.to_string())
+        Self::Internal(crate::error::database(error))
     }
 }

@@ -363,7 +363,7 @@ async fn post_in_transaction<A: LedgerValue>(
     .bind(entry.source.as_ref().and_then(|source| source.effect_index))
     .fetch_one(&mut **tx)
     .await
-    .map_err(crate::error::database_with("Failed to post quantity entry"))?;
+    .map_err(|error| crate::error::internal_with("Failed to post quantity entry", error))?;
     entry_from_row::<A>(relation.profile_name(), &row)
 }
 

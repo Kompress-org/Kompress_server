@@ -357,9 +357,6 @@ fn storage_error(
     {
         return status;
     }
-    if update && let Some(status) = crate::error::passing_by_code("Failed to update the row", &error) {
-        return status;
-    }
     if let Some(db) = error.as_database_error() {
         match db.code().as_deref() {
             // These errors describe the caller's own input without physical names.
@@ -388,8 +385,7 @@ fn storage_error(
         }
     }
     if update {
-        tracing::error!(error = %error, table = %table, "Row update failed");
-        internal("Failed to update the row")
+        internal_with("Failed to update the row", error)
     } else {
         internal_with(format!("Row insert failed for table '{table}'"), error)
     }

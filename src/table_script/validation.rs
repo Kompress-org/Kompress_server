@@ -392,16 +392,10 @@ pub(crate) async fn validate_math_operations_column_types(
         )
         .await
         .map_err(|e| {
-            if crate::tables_data::retry::is_passing_failure(&e) {
-                return e;
-            }
-            crate::error::internal(crate::i18n::text_args(
-                "server-detail-e8f7264dcd03",
-                &[
-                    ("v0", format!("{}", table_def.table_name)),
-                    ("detail1", format!("{}", e)),
-                ],
-            ))
+            crate::error::internal_with(
+                format!("Invalid column data for table '{}'", table_def.table_name),
+                e,
+            )
         })?;
 
         let mut column_types = HashMap::new();

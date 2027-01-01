@@ -174,7 +174,8 @@ pub(super) async fn validation(
     let Some(table) = ctx.table(table) else {
         return Ok(output);
     };
-    let rows = crate::table_validation::repo::get_validations(pool, table.id).await.map_err(internal)?;
+    let rows = crate::table_validation::repo::get_validations(pool, table.id).await
+        .map_err(|error| crate::error::from_error(error.as_ref()))?;
     for row in rows {
         if column.is_some_and(|c| *c != UserText::new(&row.display_name)) {
             continue;

@@ -2495,7 +2495,6 @@ server-detail-e58d554d677e = Závislosť od „{ $v0 }“ nebola vyriešená ako
 server-detail-44e8f5a9d41d = Chýba názov tabuľky uzla závislosti { $v0 }
 server-detail-0c687d9eec01 = Neplatné údaje stĺpcov: { $detail0 }
 server-detail-d20a639e534a = Cieľový stĺpec „{ $v0 }“ nie je definovaný v tabuľke „{ $v1 }“
-server-detail-e8f7264dcd03 = Neplatné údaje stĺpcov tabuľky „{ $v0 }“: { $detail1 }
 server-detail-3edb93968428 = Argument { $v1 } funkcie { $v0 } musí byť textový literál
 server-detail-4926593a7acd = Pravidlo overenia „{ $v0 }“ odstránené
 server-detail-970cf374e513 = Pravidlo overenia „{ $v0 }“ sa nenašlo

@@ -35,7 +35,7 @@ pub async fn load_runtime_validations(
 ) -> Result<HashMap<String, FieldValidation>, Status> {
     let rules = repo::get_validations(db_pool, table_def_id)
         .await
-        .map_err(|e| crate::error::internal_with("Failed to fetch validation rules", e))?;
+        .map_err(|e| crate::error::from_error(e.context("Failed to fetch validation rules").as_ref()))?;
 
     let mut validations = HashMap::with_capacity(rules.len());
     for rule in rules {

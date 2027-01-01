@@ -60,7 +60,7 @@ impl SearchAdminService {
         completion_rx
             .await
             .map_err(|_| crate::error::unavailable("Search indexer stopped during rebuild"))?
-            .map_err(|error| crate::error::internal_with("Search rebuild failed", error))
+            .map_err(|error| crate::error::from_error(error.context("Search rebuild failed").as_ref()))
     }
 }
 

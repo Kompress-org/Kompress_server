@@ -106,7 +106,7 @@ pub async fn list_conversion_evidence(
         &request.column_name,
     )
     .await
-    .map_err(|error| crate::error::internal_with("Column mapping failed", error))?
+    .map_err(|error| crate::error::from_error(error.context("Column mapping failed").as_ref()))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-78845169dedc"))?;
     let Some((_, conversions)) =
         super::storage::source(db_pool, &request.profile_name, super::storage::CONVERSIONS).await?

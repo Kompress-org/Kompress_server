@@ -735,7 +735,7 @@ async fn a_conflicting_update_shows_the_sqlstate_and_no_words_of_the_database(
             let (shown, reference) = status.message().split_once(" (reference: ").unwrap();
             assert_eq!(
                 shown,
-                format!("Concurrent database transaction conflict: Failed to update the row: SQLSTATE {state}")
+                format!("Concurrent database transaction conflict: Failed to update the row: error returned from database: SQLSTATE {state}")
             );
             uuid::Uuid::parse_str(reference.trim_end_matches(')')).unwrap();
             assert!(attempts > 1, "a conflict is tried again");

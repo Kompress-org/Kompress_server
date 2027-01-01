@@ -10,6 +10,7 @@ use crate::auth::{
     audit::{self, AuthEvent, AuthEventRecord},
     jwt,
 };
+use crate::error::internal;
 
 pub fn now() -> jiff::Timestamp {
     jiff::Timestamp::now()
@@ -19,9 +20,6 @@ pub(crate) fn after(seconds: i64) -> Result<jiff::Timestamp, Status> {
     now()
         .checked_add(jiff::SignedDuration::from_secs(seconds))
         .map_err(internal)
-}
-fn internal(error: impl std::fmt::Display + 'static) -> Status {
-    crate::error::internal(error)
 }
 
 pub async fn server_id(pool: &PgPool) -> Result<Uuid, Status> {

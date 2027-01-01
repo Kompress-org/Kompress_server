@@ -35,7 +35,7 @@ async fn resolve_data_key(
 ) -> Result<(String, common::field_type::FieldType), Status> {
     repo::resolve_column(db, table_def_id, alias)
         .await
-        .map_err(|e| crate::error::internal_with("Column mapping lookup failed", e))?
+        .map_err(|e| crate::error::from_error(e.context("Column mapping lookup failed").as_ref()))?
         .ok_or_else(|| {
             crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
@@ -97,7 +97,7 @@ impl TableValidationService for TableValidationSvc {
 
         let rules = repo::get_validations(&self.db, table_def_id)
             .await
-            .map_err(|e| crate::error::internal_with("Failed to fetch rules", e))?;
+            .map_err(|e| crate::error::from_error(e.context("Failed to fetch rules").as_ref()))?;
         let option_aliases =
             crate::catalog::shared::option_aliases::load_output_aliases(&self.db, table_def_id)
                 .await?;
@@ -162,7 +162,7 @@ impl TableValidationService for TableValidationSvc {
         if let Some(validation) = req.validation {
             if repo::is_field_validation_locked(&mut *tx, table_def_id, &stored_data_key)
                 .await
-                .map_err(|e| crate::error::internal_with("DB error", e))?
+                .map_err(|e| crate::error::from_error(e.context("DB error").as_ref()))?
             {
                 return Err(crate::i18n::status_args(
                     tonic::Code::FailedPrecondition,
@@ -267,7 +267,7 @@ impl TableValidationService for TableValidationSvc {
 
         if repo::has_locked_field_validations(&mut *tx, table_def_id)
             .await
-            .map_err(|e| crate::error::internal_with("DB error", e))?
+            .map_err(|e| crate::error::from_error(e.context("DB error").as_ref()))?
         {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
@@ -382,7 +382,7 @@ impl TableValidationService for TableValidationSvc {
 
         repo::upsert_reusable_rule(&self.db, &name, rule.description.as_deref(), json_value)
             .await
-            .map_err(|e| crate::error::internal_with("DB error", e))?;
+            .map_err(|e| crate::error::from_error(e.context("DB error").as_ref()))?;
 
         Ok(Response::new(UpsertValidationRuleResponse {
             success: true,
@@ -401,7 +401,7 @@ impl TableValidationService for TableValidationSvc {
         let _req = req.into_inner();
 
         let rows = repo::list_reusable_rules(&self.db).await.map_err(|e| {
-            crate::error::internal_with("Failed to fetch validation rules", e)
+            crate::error::from_error(e.context("Failed to fetch validation rules").as_ref())
         })?;
 
         let mut rules = Vec::with_capacity(rows.len());
@@ -427,7 +427,7 @@ impl TableValidationService for TableValidationSvc {
 
         let deleted = repo::delete_reusable_rule(&self.db, &name)
             .await
-            .map_err(|e| crate::error::internal_with("DB error", e))?;
+            .map_err(|e| crate::error::from_error(e.context("DB error").as_ref()))?;
 
         Ok(Response::new(DeleteValidationRuleResponse {
             success: deleted > 0,
@@ -458,7 +458,7 @@ impl TableValidationService for TableValidationSvc {
 
         repo::upsert_validation_set(&self.db, &name, set.description.as_deref(), &items)
             .await
-            .map_err(|e| crate::error::internal_with("DB error", e))?;
+            .map_err(|e| crate::error::from_error(e.context("DB error").as_ref()))?;
 
         Ok(Response::new(UpsertValidationSetResponse {
             success: true,
@@ -477,7 +477,7 @@ impl TableValidationService for TableValidationSvc {
         let _req = req.into_inner();
 
         let rows = repo::list_validation_sets(&self.db).await.map_err(|e| {
-            crate::error::internal_with("Failed to fetch validation sets", e)
+            crate::error::from_error(e.context("Failed to fetch validation sets").as_ref())
         })?;
 
         let mut sets = Vec::with_capacity(rows.len());
@@ -498,7 +498,7 @@ impl TableValidationService for TableValidationSvc {
 
         let deleted = repo::delete_validation_set(&self.db, &name)
             .await
-            .map_err(|e| crate::error::internal_with("DB error", e))?;
+            .map_err(|e| crate::error::from_error(e.context("DB error").as_ref()))?;
 
         Ok(Response::new(DeleteValidationSetResponse {
             success: deleted > 0,
@@ -529,7 +529,7 @@ impl TableValidationService for TableValidationSvc {
 
         if repo::is_field_validation_locked(&mut *tx, table_def_id, &stored_data_key)
             .await
-            .map_err(|e| crate::error::internal_with("DB error", e))?
+            .map_err(|e| crate::error::from_error(e.context("DB error").as_ref()))?
         {
             return Err(crate::i18n::status_args(
                 tonic::Code::FailedPrecondition,
@@ -540,7 +540,7 @@ impl TableValidationService for TableValidationSvc {
 
         let set = repo::get_validation_set(&mut *tx, &set_name)
             .await
-            .map_err(|e| crate::error::internal_with("Failed to fetch validation set", e))?
+            .map_err(|e| crate::error::from_error(e.context("Failed to fetch validation set").as_ref()))?
             .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b6808e1a7e77"))?;
 
         let validation = merge_reusable_validations(
@@ -794,7 +794,7 @@ enum ValidationSetItemDraft {
 async fn load_rule_maps(db: &PgPool) -> Result<RuleMaps, Status> {
     let rows = repo::list_reusable_rules(db)
         .await
-        .map_err(|e| crate::error::internal_with("Failed to fetch validation rules", e))?;
+        .map_err(|e| crate::error::from_error(e.context("Failed to fetch validation rules").as_ref()))?;
 
     let mut by_name = HashMap::with_capacity(rows.len());
     let mut by_id = HashMap::with_capacity(rows.len());

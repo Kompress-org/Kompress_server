@@ -2495,7 +2495,6 @@ server-detail-e58d554d677e = Závislost na „{ $v0 }“ nebyla vyřešena jako 
 server-detail-44e8f5a9d41d = Chybí název tabulky uzlu závislosti { $v0 }
 server-detail-0c687d9eec01 = Neplatná data sloupců: { $detail0 }
 server-detail-d20a639e534a = Cílový sloupec „{ $v0 }“ není definován v tabulce „{ $v1 }“
-server-detail-e8f7264dcd03 = Neplatná data sloupců tabulky „{ $v0 }“: { $detail1 }
 server-detail-3edb93968428 = Argument { $v1 } funkce { $v0 } musí být textový literál
 server-detail-4926593a7acd = Pravidlo ověření „{ $v0 }“ odstraněno
 server-detail-970cf374e513 = Pravidlo ověření „{ $v0 }“ nebylo nalezeno

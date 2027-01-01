@@ -37,7 +37,7 @@ pub async fn get_table_scripts(
     let scripts = get_scripts_for_table(db_pool, schema_id, &resolved.table_name)
         .await
         .map_err(|error| {
-            crate::error::internal_with("Failed to fetch table scripts", error)
+            crate::error::from_error(error.context("Failed to fetch table scripts").as_ref())
         })?;
 
     let mut stored_scripts = Vec::with_capacity(scripts.len());
@@ -45,10 +45,8 @@ pub async fn get_table_scripts(
         let dependencies = get_dependencies_for_script(db_pool, script.id)
             .await
             .map_err(|error| {
-                crate::error::internal_with(
-                    format!("Failed to fetch dependencies for script {}", script.id),
-                    error,
-                )
+                let context = format!("Failed to fetch dependencies for script {}", script.id);
+                crate::error::from_error(error.context(context).as_ref())
             })?;
 
         let mut response_dependencies = Vec::with_capacity(dependencies.len());

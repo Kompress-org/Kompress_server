@@ -485,6 +485,10 @@ mod tests {
             let error = sqlx::query(sqlx::AssertSqlSafe(failure)).execute(&pool).await.unwrap_err();
             let status = crate::error::internal_with("Failed to save the row", error);
             assert_eq!(status.code(), expected, "{state}: {status:?}");
+            // SQLx adds the line in the source of PostgreSQL to the words.
+            for hidden in ["súbežná zmena", " at line "] {
+                assert!(!status.message().contains(hidden), "{}", status.message());
+            }
         }
     }
 
