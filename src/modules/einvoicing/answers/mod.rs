@@ -77,7 +77,7 @@ fn failure(error: &Failure) -> State {
 
 impl Invoice {
     fn view(&self, state: State, may_answer: bool) -> Result<api::InvoiceAnswers, Status> {
-        let mut view = self.journal.view(self.received, self.revision, state, may_answer)?;
+        let mut view = self.journal.view(self.received, self.answer_token, state, may_answer)?;
         view.history_read = self.history_read.into();
         view.problem = self.problem.map(Problem::to_proto);
         // The postman keeps only the row of the document and already answered
@@ -205,17 +205,17 @@ pub(super) async fn resolve(
         api::InvoiceAnswerFinding::NotSent => history::Finding::NotSent,
         api::InvoiceAnswerFinding::Unspecified => return Err(invalid()),
     };
-    let revision: Uuid = input.revision.parse().map_err(|_| invalid())?;
+    let answer_token: Uuid = input.answer_token.parse().map_err(|_| invalid())?;
     // Recheck the portal before accepting a manual finding.
     let mut latest = open(db, document, true).await?;
-    if latest.revision != input.revision || !latest.can_resolve {
+    if latest.answer_token != input.answer_token || !latest.can_resolve {
         if matches!(latest.state(), State::Current | State::LimitedHistory) {
             latest.state = State::Changed.into();
         }
         return Ok(latest);
     }
     let mut invoice = Invoice::load(db, document).await?;
-    if invoice.revision != Some(revision) {
+    if invoice.answer_token != Some(answer_token) {
         return Err(postman::changed());
     }
     let name = username(db.pool(), actor).await?;

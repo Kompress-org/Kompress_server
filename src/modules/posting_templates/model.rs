@@ -279,7 +279,7 @@ pub(super) struct ConstantValue {
 #[derive(Clone, Debug)]
 pub(super) struct Template {
     pub id: i64,
-    pub version: i64,
+    pub revision: i64,
     pub name: String,
     pub active: bool,
     pub target: TargetTable,

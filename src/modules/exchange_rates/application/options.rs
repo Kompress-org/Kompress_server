@@ -68,7 +68,7 @@ pub struct Selection {
     pub source: ExchangeRateSource,
     pub specific_rate_date: Option<Date>,
     pub custom_rate_record_id: Option<i64>,
-    pub custom_rate_version: Option<i64>,
+    pub custom_rate_row_revision: Option<i64>,
     pub source_id: Option<String>,
     pub reason: String,
 }
@@ -106,7 +106,7 @@ impl Selection {
             source,
             specific_rate_date,
             custom_rate_record_id: value.custom_rate_record_id,
-            custom_rate_version: value.custom_rate_version,
+            custom_rate_row_revision: value.custom_rate_row_revision,
             source_id: value.rate_source_id,
             reason: value.reason,
         })
@@ -118,7 +118,7 @@ impl Selection {
             source: self.source.into(),
             specific_rate_date: self.specific_rate_date.map(|date| date.to_string()),
             custom_rate_record_id: self.custom_rate_record_id,
-            custom_rate_version: self.custom_rate_version,
+            custom_rate_row_revision: self.custom_rate_row_revision,
             rate_source_id: self.source_id.clone(),
             reason: self.reason.clone(),
         }

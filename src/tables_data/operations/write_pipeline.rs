@@ -394,7 +394,7 @@ impl<'a> ParsedWrite<'a> {
             return Ok(());
         }
         let cells = links.into_iter()
-            .map(|(name, id)| (name, Cell::Link { id, version: None }))
+            .map(|(name, id)| (name, Cell::Link { id, revision: None }))
             .collect();
         let supplied = self.schema.mapped_inputs(PhysicalRow::from_storage(cells))?;
         supplied.check_supplied_columns(tx, true).await?;
@@ -904,7 +904,7 @@ mod tests {
                 "product".to_string(),
                 Cell::Link {
                     id: 7,
-                    version: None,
+                    revision: None,
                 },
             ),
             ("product_version".to_string(), Cell::Integer(1)),

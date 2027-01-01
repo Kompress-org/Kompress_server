@@ -7,18 +7,18 @@ use common::proto::kompress::tables_data::{
 };
 use server::table_definition::lifecycle_policy::TableLifecyclePolicy;
 use server::table_definition::post_table_definition;
-use server::tables_data::row_locks::FreezeState;
+use server::tables_data::row_locks::LockState;
 use server::tables_data::{
-    RowLifecycleOutcome, get_adjacent_table_data, get_table_data, get_table_data_by_position,
-    get_table_data_count, retire_row, unretire_row,
+    RecordLifecycleOutcome, get_adjacent_table_data, get_table_data, get_table_data_by_position,
+    get_table_data_count, retire_record, restore_record,
 };
 use tonic::Status;
 
 use super::lifecycle_policy_test::{Fixture, assert_refused, column, copied, suffixed, text};
 use crate::common::link_cell;
 
-async fn retire(fixture: &Fixture, table: &str, id: i64) -> Result<RowLifecycleOutcome, Status> {
-    retire_row(
+async fn retire(fixture: &Fixture, table: &str, id: i64) -> Result<RecordLifecycleOutcome, Status> {
+    retire_record(
         &fixture.pool,
         &fixture.profile,
         table,
@@ -31,8 +31,8 @@ async fn retire(fixture: &Fixture, table: &str, id: i64) -> Result<RowLifecycleO
     .await
 }
 
-async fn restore(fixture: &Fixture, table: &str, id: i64) -> Result<RowLifecycleOutcome, Status> {
-    unretire_row(
+async fn restore(fixture: &Fixture, table: &str, id: i64) -> Result<RecordLifecycleOutcome, Status> {
+    restore_record(
         &fixture.pool,
         &fixture.profile,
         table,
@@ -133,12 +133,12 @@ async fn retired_rows_leave_navigation_and_restore_without_releasing_other_locks
         .post(&table, vec![("name", text("Last"))])
         .await
         .unwrap();
-    fixture.freeze(&table, middle).await.unwrap();
+    fixture.lock(&table, middle).await.unwrap();
     assert_eq!(count(&fixture, &table).await, 3);
 
     let retired = retire(&fixture, &table, middle).await.unwrap();
     assert!(retired.retired_at.is_some());
-    assert_eq!(retired.freeze_state, FreezeState::Frozen);
+    assert_eq!(retired.lock_state, LockState::Locked);
     assert_refused(retire(&fixture, &table, middle).await);
     assert_refused(
         fixture
@@ -149,11 +149,11 @@ async fn retired_rows_leave_navigation_and_restore_without_releasing_other_locks
     assert_eq!(fixture.read(&table, middle, "name").await, "Middle");
     assert_eq!(count(&fixture, &table).await, 2);
     assert_eq!(
-        fixture.unfreeze(&table, middle, "").await.unwrap(),
-        FreezeState::Frozen
+        fixture.unlock(&table, middle, "").await.unwrap(),
+        LockState::Locked
     );
     assert_eq!(count(&fixture, &table).await, 2);
-    fixture.freeze(&table, middle).await.unwrap();
+    fixture.lock(&table, middle).await.unwrap();
     assert_eq!(at_position(&fixture, &table, 2).await, last.to_string());
     let next = get_adjacent_table_data(
         &fixture.pool,
@@ -173,13 +173,13 @@ async fn retired_rows_leave_navigation_and_restore_without_releasing_other_locks
     let restored = restore(&fixture, &table, middle).await.unwrap();
     assert!(restored.retired_at.is_none());
     assert!(restored.row_revision > retired.row_revision);
-    assert_eq!(restored.freeze_state, FreezeState::Frozen);
+    assert_eq!(restored.lock_state, LockState::Locked);
     assert_eq!(count(&fixture, &table).await, 3);
     assert_eq!(at_position(&fixture, &table, 2).await, middle.to_string());
     assert_refused(restore(&fixture, &table, middle).await);
     assert_eq!(
-        fixture.unfreeze(&table, middle, "").await.unwrap(),
-        FreezeState::Open
+        fixture.unlock(&table, middle, "").await.unwrap(),
+        LockState::Open
     );
 }
 
@@ -330,20 +330,20 @@ async fn retiring_and_restoring_advance_the_row_revision_once() {
         .post(&table, vec![("name", text("Open"))])
         .await
         .unwrap();
-    let frozen = fixture
-        .post(&table, vec![("name", text("Frozen"))])
+    let locked = fixture
+        .post(&table, vec![("name", text("Locked"))])
         .await
         .unwrap();
-    fixture.freeze(&table, frozen).await.unwrap();
+    fixture.lock(&table, locked).await.unwrap();
 
-    // Whether or not retiring changes the row's freeze state.
-    for id in [open, frozen] {
+    // Whether or not retiring changes the row's lock state.
+    for id in [open, locked] {
         let before = fixture.revision(&table, id).await;
         let retired = retire(&fixture, &table, id).await.unwrap();
         assert_eq!(retired.row_revision, before + 1);
         assert_eq!(fixture.revision(&table, id).await, before + 1);
         assert!(retired.retired_at.is_some());
-        assert_eq!(retired.freeze_state, FreezeState::Frozen);
+        assert_eq!(retired.lock_state, LockState::Locked);
 
         let restored = restore(&fixture, &table, id).await.unwrap();
         assert_eq!(restored.row_revision, before + 2);
@@ -362,10 +362,10 @@ async fn retiring_and_restoring_advance_the_row_revision_once() {
     assert_eq!(
         restore(&fixture, &table, open)
             .await
-            .map(|outcome| outcome.freeze_state)
+            .map(|outcome| outcome.lock_state)
             .unwrap_err()
             .code(),
         tonic::Code::FailedPrecondition
     );
-    assert_eq!(fixture.read(&table, frozen, "name").await, "Frozen");
+    assert_eq!(fixture.read(&table, locked, "name").await, "Locked");
 }

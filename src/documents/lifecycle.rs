@@ -208,13 +208,13 @@ pub(crate) async fn copy(
         "SELECT id FROM table_definitions WHERE is_global AND NOT deleted
            AND id IN (SELECT root_table_definition_id FROM active_templates WHERE schema_id = $1)",
     ).bind(context.source_schema_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
-    for (template, version, name, input, root, owned) in rows {
+    for (template, revision, name, input, root, owned) in rows {
         // The copied year goes on with the same shared table.
         let is_shared = shared.contains(&root);
         let Some(target_root) = context.table_id_map.get(&root).or_else(|| is_shared.then_some(&root)) else {
             continue;
         };
-        let attachment = super::repo::attachment(tx, context.source_schema_id, version).await?;
+        let attachment = super::repo::attachment(tx, context.source_schema_id, revision).await?;
         for list in attachment.iter().filter(|_| !is_shared).flat_map(|tables| &tables.lists) {
             let table = super::blueprint::copied_table_id(tx, context.target_schema_id, &list.table_name).await?;
             // A table the profile already had can not link to one copied just now.
@@ -230,7 +230,7 @@ pub(crate) async fn copy(
             tx,
             context.target_schema_id,
             template,
-            version,
+            revision,
             &name,
             &input,
             *target_root,
@@ -238,7 +238,7 @@ pub(crate) async fn copy(
             &created,
         )
         .await?;
-        super::blueprint::copy_bindings(tx, context, version, attachment.is_some()).await?;
+        super::blueprint::copy_bindings(tx, context, revision, attachment.is_some()).await?;
         let writer = sqlx::query_scalar::<_, i64>(
             "SELECT c.table_definition_id FROM active_templates a
              JOIN doc_issue_rules r ON r.enabled_id = a.id
@@ -311,7 +311,7 @@ pub(super) async fn remove(
          WHERE a.template_id = $1 ORDER BY a.id FOR SHARE OF s",
     ).bind(template).fetch_all(&mut **tx).await.map_err(crate::error::database)?;
     let mut review = Review::default();
-    for (attachment_id, schema, profile, version, name, root, owned, existing, closing) in installs {
+    for (attachment_id, schema, profile, revision, name, root, owned, existing, closing) in installs {
         let target = format!("{profile}.{name}");
         if closing {
             return Err(blocked("server-document-delete-closure", target));
@@ -323,12 +323,12 @@ pub(super) async fn remove(
             Some(lists)
         } else if !owned.is_empty() && family_used(tx, Some(template), &owned).await? {
             // Keep the entire family if any member is still being read.
-            Some(super::autogenerate::generated_lists(tx, schema, version, root).await.map_err(super::repo::status)?)
+            Some(super::autogenerate::generated_lists(tx, schema, revision, root).await.map_err(super::repo::status)?)
         } else {
             None
         };
         if let Some(lists) = lists {
-            super::autogenerate::authorize_attachment(tx, role, schema, version, root).await.map_err(super::repo::status)?;
+            super::autogenerate::authorize_attachment(tx, role, schema, revision, root).await.map_err(super::repo::status)?;
             let sources = std::iter::once((String::new(), None)).chain(
                 lists.into_iter().map(|list| (list.collection_path, Some(list.link_column_id))),
             );
@@ -348,7 +348,7 @@ pub(super) async fn remove(
                 crate::auth::rbac::authorize_catalogue_read_on(tx, role, id).await?;
                 review.retained_tables.push(RetainedTable {
                     attachment_id, attachment_schema_id: schema, attachment_profile_name: profile.clone(),
-                    applied_template_version_id: version, collection_path, parent_link_column_id,
+                    applied_template_revision_id: revision, collection_path, parent_link_column_id,
                     table_definition_id: id, schema_id, profile_name, table_name, table_revision, has_rows: false,
                 });
             }
@@ -371,7 +371,7 @@ pub(super) async fn remove(
             for (table_definition_id, table_name, table_revision, _) in rows {
                 review.deletion_tables.push(DeletionTable {
                     table_definition_id, schema_id: schema, profile_name: profile.clone(), table_name, table_revision,
-                    applied_template_version_id: version,
+                    applied_template_revision_id: revision,
                 });
             }
         }

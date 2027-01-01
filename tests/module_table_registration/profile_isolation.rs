@@ -489,7 +489,7 @@ async fn historical_versions_and_soft_deletion_preserve_the_other_profiles_rows_
         let create = reviewed_version(&fixture.db, profile, "entries", entry.inserted_id, entry.row_revision).await;
         let saved = fixture.rows.create_record_version(request(fixture.writer, create)).await.unwrap().into_inner();
         assert_eq!(saved.number, 1);
-        snapshots.push(saved.snapshot_id);
+        snapshots.push(saved.version_id);
         entries.push(entry);
     }
     let second_before = fixture.snapshot("second").await;
@@ -552,7 +552,7 @@ async fn historical_versions_and_soft_deletion_preserve_the_other_profiles_rows_
                     profile_name: "first".into(),
                     table_name: "entries".into(),
                     id: entries[0].inserted_id,
-                    snapshot_id: if version == 1 { snapshots[0] } else { saved.snapshot_id },
+                    version_id: if version == 1 { snapshots[0] } else { saved.version_id },
                 },
             ))
             .await
@@ -575,7 +575,7 @@ async fn historical_versions_and_soft_deletion_preserve_the_other_profiles_rows_
                             profile_name: profile.into(),
                             table_name: "entries".into(),
                             id: entries[1 - index].inserted_id,
-                            snapshot_id: version,
+                            version_id: version,
                         }
                     ))
                     .await
@@ -969,7 +969,7 @@ async fn a_profile_grant_cannot_be_used_to_address_another_profiles_catalog_or_r
                     profile_name: "second".into(),
                     table_name: "entries".into(),
                     id: foreign.inserted_id,
-                    snapshot_id: 1,
+                    version_id: 1,
                 }
             ))
             .await

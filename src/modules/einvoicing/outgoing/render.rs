@@ -70,7 +70,7 @@ pub(super) fn choose(
 ) -> Result<api::InvoiceTemplate, Status> {
     let mut usable = templates.iter().filter(|template| template.may_use);
     if let Some(named) = requested {
-        return usable.find(|candidate| candidate.template_version_id == named.template_version_id
+        return usable.find(|candidate| candidate.template_revision_id == named.template_revision_id
             && candidate.profile_name == named.profile_name && candidate.template_name == named.template_name
             && candidate.format == named.format)
             .cloned().ok_or_else(|| crate::i18n::status(Code::FailedPrecondition, "server-printed-template"));
@@ -90,7 +90,7 @@ pub(super) async fn template(
 ) -> Result<frozen::Template, Status> {
     let attachment = attached::attached_to(tx, table).await?.into_iter()
         .find(|a| a.profile == choice.profile_name && a.template == choice.template_name
-            && a.version == choice.template_version_id)
+            && a.template_revision_id == choice.template_revision_id)
         .ok_or_else(|| crate::i18n::status(Code::FailedPrecondition, "server-printed-template"))?;
     frozen::template(tx, role, &attachment, table).await.map_err(documents::status)
 }

@@ -59,11 +59,11 @@ impl LegalArchive for LegalArchiveService {
             .authorize(&request, &input.profile_name, action::INSERT)
             .await?;
         let role = rbac::role_of(&self.db_pool, &request).await?;
-        let snapshot = crate::documents::get_snapshot_version_for_run(
+        let snapshot = crate::documents::get_snapshot_revision_for_run(
             &self.db_pool,
             &input.profile_name,
             input.document_id,
-            Some(input.expected_version_number),
+            Some(input.expected_revision),
         )
         .await
         .map_err(crate::documents::status)?

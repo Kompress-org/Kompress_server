@@ -722,7 +722,7 @@ pub async fn get_profile_details(
             Ok(TableDetail {
                 name: table_name,
                 id: rec.id,
-                row_version: rec.row_revision,
+                table_revision: rec.row_revision,
                 owner_link_column: rec.owner_link
                     .and_then(|physical| column_public_names.get(&(rec.id, physical)).cloned())
                     .filter(|alias| visibility.is_visible(alias)),

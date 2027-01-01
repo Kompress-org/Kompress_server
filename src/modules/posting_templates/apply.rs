@@ -55,7 +55,7 @@ pub(super) async fn describe(
     tx.rollback().await.map_err(crate::error::internal)?;
     Ok(api::PostingTemplateDescription {
         template_id: template.id,
-        template_version: template.version,
+        template_revision: template.revision,
         name: template.name.clone(),
         table_id: template.target.id,
         table_name: template.target.name.clone(),
@@ -245,7 +245,7 @@ async fn reserve(
          ON CONFLICT (actor_id, idempotency_key) DO NOTHING RETURNING id",
         schema_id,
         template.id,
-        template.version,
+        template.revision,
         writer.actor,
         writer.idempotency_key,
         request_hash,
@@ -342,7 +342,7 @@ fn physical_row(
 fn preview_proto(template: &Template, generated: &Generated) -> api::PostingTemplatePreview {
     api::PostingTemplatePreview {
         template_id: template.id,
-        template_version: template.version,
+        template_revision: template.revision,
         table_name: template.target.name.clone(),
         currency: template.target.currency.clone(),
         rows: generated

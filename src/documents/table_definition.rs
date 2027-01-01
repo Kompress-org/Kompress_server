@@ -34,7 +34,7 @@ async fn apply_invoice_template_table_attempt(
             "server-daeed4c50d96",
         ));
     }
-    if request.template_version_id <= 0 {
+    if request.template_revision_id <= 0 {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-70b831bc5a71",
@@ -63,7 +63,7 @@ async fn apply_invoice_template_table_attempt(
             crate::error::internal_with("Failed to lock document template", error)
         })?;
     let template = load_applicable_template(
-        &mut tx, selected_template_name, request.template_version_id,
+        &mut tx, selected_template_name, request.template_revision_id,
         request.detach.then_some(profile_name.as_str()),
     ).await?;
     let change_rule = request.issue_closure.is_some() || request.clear_issue_closure;
@@ -88,7 +88,7 @@ async fn apply_invoice_template_table_attempt(
         super::tables::reindex_configuration(&mut tx, &profile_name).await?;
         write_transaction::commit_schema(tx, None, schema_change).await?;
         return Ok(CreateInvoiceTemplateTableResponse {
-            success: true, tables: Vec::new(), template_version_id: template.version_id,
+            success: true, tables: Vec::new(), template_revision_id: template.revision_id,
         });
     }
     let contract = template.format.fields(&template.source_code)?;
@@ -98,7 +98,7 @@ async fn apply_invoice_template_table_attempt(
             let schema = sqlx::query_scalar::<_, i64>(
                 "SELECT a.schema_id FROM active_templates a JOIN schemas s ON s.id = a.schema_id
                  WHERE s.name = $1 AND a.template_id = $2 AND a.applied_template_version_id = $3 FOR UPDATE OF a",
-            ).bind(&profile_name).bind(template.template_id).bind(template.version_id)
+            ).bind(&profile_name).bind(template.template_id).bind(template.revision_id)
                 .fetch_optional(&mut *tx).await.map_err(crate::error::database)?
                 .ok_or_else(|| crate::i18n::status(tonic::Code::Aborted, "server-974d13f37c62"))?;
             super::issue::set(&mut tx, schema, template.template_id, request.issue_closure.as_ref()).await?;
@@ -109,7 +109,7 @@ async fn apply_invoice_template_table_attempt(
         return Ok(CreateInvoiceTemplateTableResponse {
             success: true,
             tables: Vec::new(),
-            template_version_id: template.version_id,
+            template_revision_id: template.revision_id,
         });
     }
     let root_table_name = request.tables.iter()
@@ -188,17 +188,17 @@ async fn apply_invoice_template_table_attempt(
     Ok(CreateInvoiceTemplateTableResponse {
         success: true,
         tables,
-        template_version_id: template.version_id,
+        template_revision_id: template.revision_id,
     })
 }
 
 /// An existing table family can adopt new presentation without recreating
 /// its tables. The bindings are the data contract of the document and its XML.
-/// The new version keeps all of them, including fields it no longer shows.
+/// The new revision keeps all of them, including fields it no longer shows.
 async fn apply_layout_revision(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     profile: &str,
-    template: &TemplateVersion,
+    template: &TemplateRevision,
     fields: &[String],
 ) -> Result<(), Status> {
     let (schema, previous) = sqlx::query_as::<_, (i64, i64)>(
@@ -208,14 +208,14 @@ async fn apply_layout_revision(
     ).bind(profile).bind(template.template_id).fetch_optional(&mut **tx).await
         .map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-5ae78ac553a4"))?;
-    if previous == template.version_id {
+    if previous == template.revision_id {
         return Ok(());
     }
     copy_layout_bindings(tx, schema, previous, template, fields).await?;
     sqlx::query(
         "UPDATE active_templates SET applied_template_version_id = $3
          WHERE schema_id = $1 AND template_id = $2",
-    ).bind(schema).bind(template.template_id).bind(template.version_id)
+    ).bind(schema).bind(template.template_id).bind(template.revision_id)
         .execute(&mut **tx).await.map_err(crate::error::internal)?;
     super::tables::reindex_configuration(tx, profile).await
 }
@@ -224,7 +224,7 @@ async fn apply_layout_revision(
 async fn keep_bindings(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     schema: i64,
-    template: &TemplateVersion,
+    template: &TemplateRevision,
 ) -> Result<bool, Status> {
     let previous = sqlx::query_scalar::<_, i64>(
         "SELECT v.id FROM active_templates a JOIN doc_versions v ON v.id = a.applied_template_version_id
@@ -240,14 +240,14 @@ async fn copy_layout_bindings(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     schema: i64,
     previous: i64,
-    template: &TemplateVersion,
+    template: &TemplateRevision,
     fields: &[String],
 ) -> Result<HashMap<String, i32>, Status> {
     // On a revert the destination already has its own field order and bindings.
     // Copying newly introduced fields into it would also change old drafts.
     let restored: HashMap<_, _> = sqlx::query_as::<_, (String, i32)>(
         "SELECT field_path, ordinal FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2",
-    ).bind(schema).bind(template.version_id).fetch_all(&mut **tx).await.map_err(crate::error::database)?
+    ).bind(schema).bind(template.revision_id).fetch_all(&mut **tx).await.map_err(crate::error::database)?
         .into_iter().collect();
     let mut missing = fields.iter().filter(|path| !restored.contains_key(*path)).cloned().collect::<Vec<_>>();
     if restored.is_empty() && !missing.is_empty() {
@@ -273,7 +273,7 @@ async fn copy_layout_bindings(
          SELECT schema_id, $3, field_path, ordinal, table_definition_id,
                 column_definition_id, source_table_definition_id, source_column_definition_id, later_column_ids, module_role
          FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2",
-    ).bind(schema).bind(previous).bind(template.version_id)
+    ).bind(schema).bind(previous).bind(template.revision_id)
         .execute(&mut **tx).await.map_err(crate::error::internal)?;
     Ok(restored)
 }
@@ -281,15 +281,15 @@ async fn copy_layout_bindings(
 pub(super) async fn generated_tables(
     db: &DatabaseContext,
     schema: i64,
-    version: i64,
+    template_revision: i64,
 ) -> Result<Option<TextTemplateAttachment>, Status> {
     let mut tx = db.begin().await.map_err(crate::error::database)?;
     let Some((name, root_table, root)) = sqlx::query_as::<_, (String, String, i64)>(
         "SELECT template_name, input_table_name, root_table_definition_id FROM active_templates
          WHERE schema_id = $1 AND applied_template_version_id = $2 AND existing_tables IS NULL",
-    ).bind(schema).bind(version).fetch_optional(&mut *tx).await.map_err(crate::error::database)?
+    ).bind(schema).bind(template_revision).fetch_optional(&mut *tx).await.map_err(crate::error::database)?
     else { return Ok(None) };
-    let lists = super::autogenerate::generated_lists(&mut tx, schema, version, root).await.map_err(super::repo::status)?;
+    let lists = super::autogenerate::generated_lists(&mut tx, schema, template_revision, root).await.map_err(super::repo::status)?;
     let saved = super::repo::resolve_attachment(&mut tx, schema, name, root_table, lists).await?;
     tx.commit().await.map_err(crate::error::database)?;
     Ok(Some(saved.tables))
@@ -298,7 +298,7 @@ pub(super) async fn generated_tables(
 async fn attach_existing(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     schema: i64,
-    template: &TemplateVersion,
+    template: &TemplateRevision,
     tables: &TextTemplateAttachment,
     bindings: Vec<InvoiceTemplateFieldBinding>,
 ) -> Result<(), Status> {
@@ -325,7 +325,7 @@ async fn attach_existing(
         let missing: Vec<_> = scopes.into_iter().flat_map(|scope| scope.fields)
             .filter(|field| !existing.iter().any(|(path, _)| path == field)).collect();
         let mut additions = validate_bindings(&missing, bindings, None)?;
-        if additions.is_empty() || previous == template.version_id {
+        if additions.is_empty() || previous == template.revision_id {
             return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-974d13f37c62"));
         }
         let restored = copy_layout_bindings(tx, schema, previous, template, &[]).await?;
@@ -342,10 +342,10 @@ async fn attach_existing(
         }
         group_fields_by_scope(existing.into_iter().map(|(path, _)| path).chain(missing.iter().cloned()).collect())?;
         // These columns were added separately. The original creation record stays intact.
-        bind_existing_tables(tx, schema, template.version_id, group_fields_by_scope(missing)?, tables, &additions, false).await?;
+        bind_existing_tables(tx, schema, template.revision_id, group_fields_by_scope(missing)?, tables, &additions, false).await?;
         sqlx::query(
             "UPDATE active_templates SET applied_template_version_id = $3 WHERE schema_id = $1 AND template_id = $2",
-        ).bind(schema).bind(template.template_id).bind(template.version_id)
+        ).bind(schema).bind(template.template_id).bind(template.revision_id)
             .execute(&mut **tx).await.map_err(crate::error::database)?;
         return Ok(());
     }
@@ -364,23 +364,23 @@ async fn attach_existing(
 async fn bind_tables(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     schema: i64,
-    template: &TemplateVersion,
+    template: &TemplateRevision,
     tables: &TextTemplateAttachment,
     scopes: Vec<TableScope>,
     bindings: &[ApprovedBinding],
     created: bool,
 ) -> Result<(), Status> {
-    let existing = super::repo::attachment(tx, schema, template.version_id).await?;
+    let existing = super::repo::attachment(tx, schema, template.revision_id).await?;
     if existing.as_ref().is_some_and(|saved| saved.root_table != tables.root_table || created) {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-974d13f37c62"));
     }
     let ids = if bindings.is_empty() && keep_bindings(tx, schema, template).await? {
         None
     } else {
-        Some(bind_existing_tables(tx, schema, template.version_id, scopes, tables, bindings, created).await?)
+        Some(bind_existing_tables(tx, schema, template.revision_id, scopes, tables, bindings, created).await?)
     };
     if let Some(mut saved) = existing {
-        // Keep choices used by drafts on earlier versions, even for
+        // Keep choices used by drafts on earlier revisions, even for
         // lists no longer shown. A new list can add its own link.
         for list in &tables.lists {
             if let Some(old) = saved.lists.iter().find(|old| old.collection_path == list.collection_path) {
@@ -395,12 +395,12 @@ async fn bind_tables(
         sqlx::query(
             "UPDATE active_templates SET applied_template_version_id = $3, existing_tables = $4
              WHERE schema_id = $1 AND template_id = $2",
-        ).bind(schema).bind(template.template_id).bind(template.version_id).bind(links)
+        ).bind(schema).bind(template.template_id).bind(template.revision_id).bind(links)
             .execute(&mut **tx).await.map_err(crate::error::database)?;
     } else if let Some(ids) = ids {
         let generated = if created { ids.values().copied().collect() } else { Vec::new() };
         super::repo::ensure_enabled_template(
-            tx, schema, template.template_id, template.version_id, &template.template_name,
+            tx, schema, template.template_id, template.revision_id, &template.template_name,
             &tables.root_table, ids[&None], (!created).then_some(tables), &generated,
         ).await?;
     }
@@ -410,15 +410,15 @@ async fn bind_tables(
 pub(super) async fn attach_profile_template(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     schema: i64,
-    version: &super::DocumentTemplateVersionRow,
+    revision: &super::DocumentTemplateRevisionRow,
     tables: &TextTemplateAttachment,
 ) -> Result<(), Status> {
-    let template = TemplateVersion {
-        template_id: version.template_id,
-        version_id: version.id,
-        template_name: version.template_name.clone(),
-        source_code: version.source_code.clone(),
-        format: version.format,
+    let template = TemplateRevision {
+        template_id: revision.template_id,
+        revision_id: revision.id,
+        template_name: revision.template_name.clone(),
+        source_code: revision.source_code.clone(),
+        format: revision.format,
     };
     attach_existing(tx, schema, &template, tables, Vec::new()).await
 }
@@ -426,19 +426,19 @@ pub(super) async fn attach_profile_template(
 async fn detach(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     schema: i64,
-    template: &TemplateVersion,
+    template: &TemplateRevision,
 ) -> Result<(), Status> {
     super::lifecycle::release_columns(tx, template.template_id, Some(schema)).await?;
     sqlx::query("SELECT set_config('kompress.removing_template', $1, true)")
         .bind(template.template_id.to_string()).execute(&mut **tx).await.map_err(crate::error::database)?;
     let removed = sqlx::query(
         "DELETE FROM active_templates WHERE schema_id = $1 AND template_id = $2 AND applied_template_version_id = $3",
-    ).bind(schema).bind(template.template_id).bind(template.version_id)
+    ).bind(schema).bind(template.template_id).bind(template.revision_id)
         .execute(&mut **tx).await.map_err(crate::error::database)?;
     if removed.rows_affected() != 1 {
         return Err(crate::i18n::status(tonic::Code::Aborted, "server-974d13f37c62"));
     }
-    // Issued editions own their source records and output independently.
+    // Issued versions own their source records and output independently.
     sqlx::query(
         "DELETE FROM doc_bindings b USING doc_versions v
          WHERE b.schema_id = $1 AND b.template_version_id = v.id AND v.template_id = $2",
@@ -487,7 +487,7 @@ fn attachment_scopes(source: &str) -> Result<Vec<TableScope>, Status> {
 async fn bind_existing_tables(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     schema: i64,
-    version: i64,
+    template_revision: i64,
     scopes: Vec<TableScope>,
     tables: &TextTemplateAttachment,
     bindings: &[ApprovedBinding],
@@ -551,7 +551,7 @@ async fn bind_existing_tables(
             follow_shown(&mut route, &shown);
             let source = route.get(1);
             persist_binding(tx, &ResolvedTemplateBinding {
-                schema_id: schema, version_id: version, field_path: &field, ordinal,
+                schema_id: schema, version_id: template_revision, field_path: &field, ordinal,
                 table_id: table, column_id: route[0].column, module_role: None,
                 source_table_id: source.map(|step| step.table),
                 source_column_id: source.map(|step| step.column),
@@ -560,7 +560,7 @@ async fn bind_existing_tables(
             ordinal += 1;
         }
     }
-    persist_approved_bindings(tx, schema, version, &ids, bindings, created).await?;
+    persist_approved_bindings(tx, schema, template_revision, &ids, bindings, created).await?;
     Ok(ids)
 }
 
@@ -930,7 +930,7 @@ fn scope_depth(scope: &Option<String>) -> usize {
 async fn persist_approved_bindings(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     schema_id: i64,
-    template_version_id: i64,
+    template_revision_id: i64,
     tables: &HashMap<Option<String>, i64>,
     bindings: &[ApprovedBinding],
     created: bool,
@@ -993,7 +993,7 @@ async fn persist_approved_bindings(
             tx,
             super::repo::ResolvedTemplateBinding {
                 schema_id,
-                version_id: template_version_id,
+                version_id: template_revision_id,
                 field_path: &binding.field_path,
                 ordinal: binding.ordinal,
                 table_id: table,
@@ -1010,9 +1010,10 @@ async fn persist_approved_bindings(
 }
 
 #[derive(sqlx::FromRow)]
-struct TemplateVersion {
+struct TemplateRevision {
     template_id: i64,
-    version_id: i64,
+    #[sqlx(rename = "version_id")]
+    revision_id: i64,
     template_name: String,
     source_code: String,
     format: super::DocumentFormat,
@@ -1023,10 +1024,10 @@ struct TemplateVersion {
 async fn load_applicable_template(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     template_name: &str,
-    template_version_id: i64,
+    template_revision_id: i64,
     detach_profile: Option<&str>,
-) -> Result<TemplateVersion, Status> {
-    sqlx::query_as::<_, TemplateVersion>(
+) -> Result<TemplateRevision, Status> {
+    sqlx::query_as::<_, TemplateRevision>(
         r#"SELECT template.id AS template_id, version_row.id AS version_id, template.template_name,
                   version_row.source_code, template.format
            FROM doc_templates template
@@ -1040,7 +1041,7 @@ async fn load_applicable_template(
              ))"#,
     )
     .bind(template_name)
-    .bind(template_version_id)
+    .bind(template_revision_id)
     .bind(detach_profile)
     .fetch_optional(&mut **tx)
     .await
@@ -1051,7 +1052,7 @@ async fn load_applicable_template(
             "server-template-1cabc4c686d0",
             &[
                 ("v0", format!("{}", template_name)),
-                ("v1", format!("{}", template_version_id)),
+                ("v1", format!("{}", template_revision_id)),
             ],
         )
     })

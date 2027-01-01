@@ -316,9 +316,9 @@ fn fired(script: &str, bindings: &Bindings, changes: &Changes) -> Result<BTreeSe
 
 pub(crate) async fn configure(
     db: &PgPool,
-    mut input: wire::VersionHook,
+    mut input: wire::VersionActions,
     write: bool,
-) -> Result<wire::VersionHook, Status> {
+) -> Result<wire::VersionActions, Status> {
     let mut tx = db.begin().await.map_err(database)?;
     let scope = require_data_scope(&mut *tx, &input.profile_name).await?;
     let target = resolve_visible_table(&mut *tx, &input.profile_name, &input.table_name).await?;
@@ -343,7 +343,7 @@ pub(crate) async fn store_hook(
     tx: &mut Transaction<'_, Postgres>,
     scope: i64,
     table: i64,
-    input: &mut wire::VersionHook,
+    input: &mut wire::VersionActions,
 ) -> Result<i64, Status> {
     if input.buttons.len() > 32 {
         return Err(invalid());

@@ -72,7 +72,7 @@ impl Review {
                     self.preview.requires_validation_override |= report.has_errors();
                     self.preview.official_validation = Some(report.to_proto());
                 }
-                None => self.preview.issues.push(api::Issue {
+                None => self.preview.problems.push(api::InvoiceProblem {
                     severity: api::Severity::Warning.into(),
                     path: "Peppol".into(),
                     message: crate::i18n::text("server-outgoing-unavailable-validator"),
@@ -90,7 +90,7 @@ impl Review {
                     preview.pdf_pages = rendered.pages;
                     pdf = rendered.content;
                     // What the template warns about stands with the other findings and never stops the issue.
-                    preview.issues.extend(rendered.warnings.into_iter().map(|message| api::Issue {
+                    preview.problems.extend(rendered.warnings.into_iter().map(|message| api::InvoiceProblem {
                         severity: api::Severity::Warning.into(),
                         path: String::new(),
                         message,
@@ -280,7 +280,7 @@ async fn review(
                     for (original_table, original) in originals {
                         if !storage::accepted(tx, schema, original_table, original, &channel).await? {
                             preview.can_issue = false;
-                            preview.issues.push(api::Issue {
+                            preview.problems.push(api::InvoiceProblem {
                                 severity: api::Severity::Error.into(),
                                 path: name.clone(),
                                 message: crate::i18n::text("server-invoice-original-required"),
@@ -307,7 +307,7 @@ async fn review(
                         preview.xml = text;
                         let check = plan.format.check(&document);
                         preview.requires_validation_override = !check.can_send();
-                        preview.issues.extend(check.issues.iter().map(|issue| issue.to_proto()));
+                        preview.problems.extend(check.problems.iter().map(|problem| problem.to_proto()));
                     }
                 }
             }
@@ -506,9 +506,9 @@ mod tests {
         assert!(error.can_issue && warning.can_issue);
         assert!(error.requires_validation_override && !warning.requires_validation_override);
         assert_ne!(warning.review_sha256, error.review_sha256);
-        assert_eq!(error.official_validation.unwrap().issues[0].rule_id, "TEST-001");
+        assert_eq!(error.official_validation.unwrap().problems[0].rule_id, "TEST-001");
         let unavailable = reviewed("x", &LocalCheck::Attempted(None)).await;
-        assert_eq!(unavailable.issues[0].severity(), api::Severity::Warning);
+        assert_eq!(unavailable.problems[0].severity(), api::Severity::Warning);
         assert!(!unavailable.requires_validation_override);
     }
 }

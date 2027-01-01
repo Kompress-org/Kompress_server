@@ -1,11 +1,11 @@
 use super::*;
 
-async fn register_layout(f: &Fixture, source: &str) -> crate::documents::DocumentTemplateVersionRow {
-    use crate::documents::{DocumentFormat, DocumentTemplateVersionInput, register_document_template_version};
+async fn register_layout(f: &Fixture, source: &str) -> crate::documents::DocumentTemplateRevisionRow {
+    use crate::documents::{DocumentFormat, DocumentTemplateRevisionInput, register_document_template_revision};
 
-    register_document_template_version(
+    register_document_template_revision(
         &f.pool,
-        DocumentTemplateVersionInput {
+        DocumentTemplateRevisionInput {
             template_name: "invoice".into(),
             input_table_name: "sales".into(),
             format: DocumentFormat::PlainText,
@@ -23,12 +23,12 @@ fn layout(id: i64) -> common::proto::kompress::table_definition::ApplyInvoiceTem
     common::proto::kompress::table_definition::ApplyInvoiceTemplateTableRequest {
         profile_name: PROFILE.into(),
         template_name: "invoice".into(),
-        template_version_id: id,
+        template_revision_id: id,
         ..Default::default()
     }
 }
 
-async fn document_draft(f: &Fixture) -> crate::documents::FinalizeDocumentInput {
+async fn document_draft(f: &Fixture) -> crate::documents::DocumentRevisionInput {
     use crate::table_definition::apply_invoice_template_table;
     use common::proto::kompress::table_definition::{
         ApplyInvoiceTemplateTableRequest, InvoiceTemplateFieldBinding, InvoiceTemplateTableDefinition,
@@ -62,20 +62,20 @@ async fn document_draft(f: &Fixture) -> crate::documents::FinalizeDocumentInput 
     f.insert("sales", vec![("number", text("I1"))]).await;
     let run = sqlx::query_scalar("SELECT id FROM doc_runs")
         .fetch_one(f.pool.pool()).await.unwrap();
-    crate::documents::FinalizeDocumentInput {
+    crate::documents::DocumentRevisionInput {
         profile_name: PROFILE.into(),
         document_run_id: run,
-        expected_version_number: 1,
+        expected_revision: 1,
     }
 }
 
 #[sqlx::test(migrations = false)]
 async fn issuing_a_new_document_version_updates_the_lookup_of_its_issue_time(pool: sqlx::PgPool) {
-    use crate::documents::{finalize_document, refresh_document_draft};
+    use crate::documents::{issue_document, refresh_document_draft};
 
     let f = Fixture::new(pool).await;
     let mut input = document_draft(&f).await;
-    let first = finalize_document(&f.pool, input.clone(), Uuid::nil(), None).await.unwrap();
+    let first = issue_document(&f.pool, input.clone(), Uuid::nil(), None).await.unwrap();
     f.define("report", vec![column("document", "link(doc_runs)"), column("issued", "text")]).await;
     f.formula("report", "issued", r#"(steel_get_column "document" "finalized_at")"#).await;
     let report = f.insert("report", vec![("document", link(input.document_run_id))]).await;
@@ -85,22 +85,22 @@ async fn issuing_a_new_document_version_updates_the_lookup_of_its_issue_time(poo
     crate::table_definition::apply_invoice_template_table(&f.pool, layout(next.id)).await.unwrap();
     let draft = refresh_document_draft(&f.pool, input.clone(), Some(next.id), Some(Uuid::nil()))
         .await.unwrap();
-    input.expected_version_number = draft.version_number;
-    let second = finalize_document(&f.pool, input, Uuid::nil(), None).await.unwrap();
+    input.expected_revision = draft.revision;
+    let second = issue_document(&f.pool, input, Uuid::nil(), None).await.unwrap();
     assert_ne!(first, second);
     assert_eq!(f.read("report", report, "issued").await.parse::<jiff::Timestamp>().unwrap(), second);
 }
 
 #[sqlx::test(migrations = false)]
-async fn concurrent_finalization_of_the_same_revision_reports_an_already_issued_document(pool: sqlx::PgPool) {
-    use crate::documents::finalize_document;
+async fn issuing_the_same_revision_concurrently_reports_an_already_issued_document(pool: sqlx::PgPool) {
+    use crate::documents::issue_document;
 
     let f = Fixture::new(pool).await;
     let input = document_draft(&f).await;
     let mut lock = f.pool.begin().await.unwrap();
     sqlx::query("SELECT id FROM doc_runs WHERE id = $1 FOR UPDATE")
         .bind(input.document_run_id).execute(&mut *lock).await.unwrap();
-    let issue = || finalize_document(&f.pool, input.clone(), Uuid::nil(), None);
+    let issue = || issue_document(&f.pool, input.clone(), Uuid::nil(), None);
     let release = async {
         concurrent::blocked_by(&mut lock).await;
         lock.commit().await.unwrap();
@@ -115,8 +115,8 @@ async fn concurrent_finalization_of_the_same_revision_reports_an_already_issued_
 }
 
 #[sqlx::test(migrations = false)]
-async fn finalizing_changed_sources_commits_a_replacement_draft_for_review(pool: sqlx::PgPool) {
-    use crate::documents::{DocumentState, finalize_document, get_latest_snapshot_for_run};
+async fn issuing_changed_sources_commits_a_replacement_draft_for_review(pool: sqlx::PgPool) {
+    use crate::documents::{DocumentState, issue_document, get_latest_snapshot_for_run};
 
     let f = Fixture::new(pool).await;
     let input = document_draft(&f).await;
@@ -131,12 +131,12 @@ async fn finalizing_changed_sources_commits_a_replacement_draft_for_review(pool:
     .execute(&mut *tx).await.unwrap();
     write_transaction::commit(tx, None).await.unwrap();
 
-    let error = finalize_document(&f.pool, input, Uuid::nil(), None).await.unwrap_err();
+    let error = issue_document(&f.pool, input, Uuid::nil(), None).await.unwrap_err();
     let error = crate::documents::status(error);
     assert_eq!(error.code(), Code::Aborted);
     assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-document-review-again");
     let draft = get_latest_snapshot_for_run(&f.pool, PROFILE, run).await.unwrap().unwrap();
     assert_eq!(draft.state, DocumentState::Draft);
-    assert_eq!(draft.version_number, 2);
+    assert_eq!(draft.revision, 2);
     assert_eq!(draft.data["number"], "I2");
 }

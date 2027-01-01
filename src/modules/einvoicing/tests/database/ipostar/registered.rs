@@ -4,7 +4,7 @@
 
 use super::super::values;
 use super::*;
-use common::proto::kompress::tables_data::{RecordDelivery, RowFreezeState};
+use common::proto::kompress::tables_data::{RecordDelivery, RecordLockState};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -257,7 +257,7 @@ impl Sale {
             ("ORDER-1", CUSTOMER)
         );
         let seen = preview(&db, PROFILE, draft.record_id).await.unwrap();
-        assert!(seen.can_issue && !seen.requires_validation_override, "{}", report::issues(&seen));
+        assert!(seen.can_issue && !seen.requires_validation_override, "{}", report::problems(&seen));
         let document = crate::modules::xml::parse(&seen.xml).unwrap();
         assert_eq!(
             postman::routing::participant(&document, "AccountingCustomerParty").unwrap(),
@@ -301,12 +301,12 @@ impl Sale {
     }
 
     /// What a person sees on the invoice and on its order.
-    async fn seen(&self) -> (RecordDelivery, RowFreezeState, String) {
-        let (freeze, delivery) = record_state(&self.db, PROFILE, self.invoice).await;
+    async fn seen(&self) -> (RecordDelivery, RecordLockState, String) {
+        let (lock, delivery) = record_state(&self.db, PROFILE, self.invoice).await;
         let state = values(&self.db, SALES, "orders", self.order, &["State"])
             .await
             .remove(0);
-        (delivery, freeze, state)
+        (delivery, lock, state)
     }
 
     async fn followed(&self) -> api::Delivery {
@@ -319,7 +319,7 @@ impl Sale {
     async fn waits(&self) {
         assert_eq!(
             self.seen().await,
-            (RecordDelivery::Waiting, RowFreezeState::Frozen, "k".into())
+            (RecordDelivery::Waiting, RecordLockState::Locked, "k".into())
         );
         for (status, transfer) in [
             ("QUEUED", api::TransferStatus::Queued),
@@ -341,7 +341,7 @@ impl Sale {
             );
             assert_eq!(
                 self.seen().await,
-                (RecordDelivery::Waiting, RowFreezeState::Frozen, "k".into())
+                (RecordDelivery::Waiting, RecordLockState::Locked, "k".into())
             );
         }
     }
@@ -372,7 +372,7 @@ impl Sale {
                 self.seen().await,
                 (
                     RecordDelivery::Delivered,
-                    RowFreezeState::Sealed,
+                    RecordLockState::Sealed,
                     "fs".into()
                 )
             );
@@ -407,7 +407,7 @@ async fn a_registered_customer_gets_the_invoice_and_accepts_it_days_later(pool: 
         let delivery = sale.followed().await;
         assert_eq!(delivery.tracking.as_ref().unwrap().mls(), api::MlsStatus::Accepted);
         assert_eq!(delivery.archive_id, Some(archived));
-        assert_eq!(sale.seen().await, (RecordDelivery::Delivered, RowFreezeState::Sealed, "fs".into()));
+        assert_eq!(sale.seen().await, (RecordDelivery::Delivered, RecordLockState::Sealed, "fs".into()));
     }).await;
 }
 
@@ -424,7 +424,7 @@ async fn a_refusal_after_weeks_keeps_the_invoice_issued_and_the_order_closed(poo
             "mls_at": "2027-01-30T10:00:06Z"
         })), evidence("SENT", true, Value::Null));
         postman::poll(&sale.db, &mut Default::default(), true).await.unwrap();
-        assert_eq!(sale.seen().await, (RecordDelivery::ReceiverRefused, RowFreezeState::Sealed, "fs".into()));
+        assert_eq!(sale.seen().await, (RecordDelivery::ReceiverRefused, RecordLockState::Sealed, "fs".into()));
         let delivery = service::list_deliveries(&sale.db, PROFILE, CHANNEL, sale.invoice).await.unwrap().remove(0);
         let tracking = delivery.tracking.as_ref().unwrap();
         assert_eq!((delivery.status(), delivery.archive_id), (api::DeliveryStatus::Accepted, Some(archived)));
@@ -463,7 +463,7 @@ async fn fails(pool: sqlx::PgPool, missing: bool) {
             sale.seen().await,
             (
                 RecordDelivery::Undelivered,
-                RowFreezeState::Sealed,
+                RecordLockState::Sealed,
                 "fs".into()
             )
         );

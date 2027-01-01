@@ -555,7 +555,7 @@ pub(super) async fn close(
         schema, period.id, closed_at.to_sqlx() as _, actor, serde_json::to_value(&result).map_err(crate::error::internal)?,
         &request.expected_fingerprint,
     ).execute(&mut *connection).await.map_err(crate::error::internal)?;
-    freeze_period_sources(connection, schema, &period, actor).await?;
+    lock_period_sources(connection, schema, &period, actor).await?;
     Ok(result)
 }
 
@@ -564,8 +564,8 @@ fn period_lock_ref(period_id: i64) -> String {
 }
 
 /// A closed period's statements stand on the source rows it booked, so those
-/// rows freeze until the period reopens.
-async fn freeze_period_sources(
+/// rows stay locked until the period reopens.
+async fn lock_period_sources(
     connection: &mut PgConnection,
     schema: i64,
     period: &storage::Period,
@@ -586,7 +586,7 @@ async fn freeze_period_sources(
     .fetch_all(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
-    crate::tables_data::row_locks::freeze_rows_in_tx(
+    crate::tables_data::row_locks::lock_records_in_tx(
         connection,
         schema,
         &sources,

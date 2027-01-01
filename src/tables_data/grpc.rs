@@ -16,8 +16,8 @@ use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_profile_scope,
 };
 use crate::tables_data::audit_events::{
-    RowAuditEventKind as AuditKind, RowAuditEventRecord, list_row_audit_events_limited,
-    list_schema_audit_events_limited,
+    AuditEventKind as AuditKind, AuditEventRecord, list_record_audit_events_limited,
+    list_profile_audit_events_limited,
 };
 use crate::tables_data::operations::get_last_table_data::{
     get_adjacent_table_data_with_resolved, get_last_table_data_with_resolved,
@@ -30,7 +30,7 @@ use crate::tables_data::operations::{
     delete_table_data, post_table_data_idempotent_for_timezone,
     put_table_data_for_actor_timezone,
 };
-use crate::tables_data::{RowLifecycleOutcome, freeze_row, retire_row};
+use crate::tables_data::{RecordLifecycleOutcome, add_manual_lock, retire_record};
 use common::proto::kompress::common::CountResponse;
 use common::proto::kompress::tables_data as wire;
 use common::proto::kompress::tables_data::tables_data_server::TablesData;
@@ -43,12 +43,12 @@ use common::proto::kompress::tables_data::{
     DeleteTableDataResponse, GetAdjacentTableDataRequest, GetAdjacentTableDataResponse,
     GetLastTableDataRequest, GetLastTableDataResponse, GetTableDataByPositionRequest,
     GetTableDataCountRequest, GetTableDataRequest, GetTableDataResponse,
-    ListAuditEventsResponse, ListRowAuditEventsRequest, ListSchemaAuditEventsRequest,
+    ListAuditEventsResponse, ListRecordAuditEventsRequest, ListProfileAuditEventsRequest,
     RecordDuplicateRequest, RecordDuplicateResponse,
     LedgerSourcesRequest, LedgerSourcesResponse, LedgerCorrectionRequest, LedgerCorrectionResponse,
     CopiedFieldsRequest, CopiedFieldsResponse, OwnerMovePreview,
-    RowAuditEvent, RowAuditEventKind, RowFreezeState, RowLifecycleActionRequest,
-    RowLifecycleActionResponse,
+    AuditEvent, AuditEventKind, RecordLockState, RecordLifecycleActionRequest,
+    RecordLifecycleActionResponse,
     GetRecordVersionRequest, PostTableDataRequest,
     PostTableDataResponse, PutTableDataConfirmedRequest,
     PutTableDataRequest, PutTableDataResponse, StageTableDataImportRequest,
@@ -179,7 +179,7 @@ impl TablesDataService {
 
     async fn authorize_lifecycle_action(
         &self,
-        request: &Request<RowLifecycleActionRequest>,
+        request: &Request<RecordLifecycleActionRequest>,
     ) -> Result<Uuid, Status> {
         let args = request.get_ref();
         require_positive_row_id(args.id)?;
@@ -194,48 +194,48 @@ impl TablesDataService {
     }
 }
 
-impl From<RowLifecycleOutcome> for RowLifecycleActionResponse {
-    fn from(outcome: RowLifecycleOutcome) -> Self {
+impl From<RecordLifecycleOutcome> for RecordLifecycleActionResponse {
+    fn from(outcome: RecordLifecycleOutcome) -> Self {
         Self {
             row_revision: outcome.row_revision,
-            freeze_state: RowFreezeState::from(outcome.freeze_state).into(),
+            lock_state: RecordLockState::from(outcome.lock_state).into(),
             retired_at: outcome.retired_at.map(|at| at.to_string()),
         }
     }
 }
 
 fn audit_kind_filter(value: i32) -> Result<Option<AuditKind>, Status> {
-    let kind = RowAuditEventKind::try_from(value)
+    let kind = AuditEventKind::try_from(value)
         .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-c11f8b5b0c77"))?;
     Ok(Some(match kind {
-        RowAuditEventKind::Unspecified => return Ok(None),
-        RowAuditEventKind::VersionSaved => AuditKind::VersionSaved,
-        RowAuditEventKind::RowFrozen => AuditKind::RowFrozen,
-        RowAuditEventKind::RowUnfrozen => AuditKind::RowUnfrozen,
-        RowAuditEventKind::RowSealed => AuditKind::RowSealed,
-        RowAuditEventKind::RowRetired => AuditKind::RowRetired,
-        RowAuditEventKind::RowUnretired => AuditKind::RowUnretired,
-        RowAuditEventKind::RowSoftDeleted => AuditKind::RowSoftDeleted,
-        RowAuditEventKind::PeriodClosed => AuditKind::PeriodClosed,
-        RowAuditEventKind::PeriodReopened => AuditKind::PeriodReopened,
-        RowAuditEventKind::ProfileApproved => AuditKind::ProfileApproved,
+        AuditEventKind::Unspecified => return Ok(None),
+        AuditEventKind::VersionSaved => AuditKind::VersionSaved,
+        AuditEventKind::RecordLocked => AuditKind::RecordLocked,
+        AuditEventKind::RecordUnlocked => AuditKind::RecordUnlocked,
+        AuditEventKind::RecordSealed => AuditKind::RecordSealed,
+        AuditEventKind::RecordRetired => AuditKind::RecordRetired,
+        AuditEventKind::RecordRestored => AuditKind::RecordRestored,
+        AuditEventKind::RecordSoftDeleted => AuditKind::RecordSoftDeleted,
+        AuditEventKind::PeriodClosed => AuditKind::PeriodClosed,
+        AuditEventKind::PeriodReopened => AuditKind::PeriodReopened,
+        AuditEventKind::ProfileApproved => AuditKind::ProfileApproved,
     }))
 }
 
-impl From<RowAuditEventRecord> for RowAuditEvent {
-    fn from(record: RowAuditEventRecord) -> Self {
+impl From<AuditEventRecord> for AuditEvent {
+    fn from(record: AuditEventRecord) -> Self {
         let event = record.event;
         let kind = match event.event_kind {
-            AuditKind::VersionSaved => RowAuditEventKind::VersionSaved,
-            AuditKind::RowFrozen => RowAuditEventKind::RowFrozen,
-            AuditKind::RowUnfrozen => RowAuditEventKind::RowUnfrozen,
-            AuditKind::RowSealed => RowAuditEventKind::RowSealed,
-            AuditKind::RowRetired => RowAuditEventKind::RowRetired,
-            AuditKind::RowUnretired => RowAuditEventKind::RowUnretired,
-            AuditKind::RowSoftDeleted => RowAuditEventKind::RowSoftDeleted,
-            AuditKind::PeriodClosed => RowAuditEventKind::PeriodClosed,
-            AuditKind::PeriodReopened => RowAuditEventKind::PeriodReopened,
-            AuditKind::ProfileApproved => RowAuditEventKind::ProfileApproved,
+            AuditKind::VersionSaved => AuditEventKind::VersionSaved,
+            AuditKind::RecordLocked => AuditEventKind::RecordLocked,
+            AuditKind::RecordUnlocked => AuditEventKind::RecordUnlocked,
+            AuditKind::RecordSealed => AuditEventKind::RecordSealed,
+            AuditKind::RecordRetired => AuditEventKind::RecordRetired,
+            AuditKind::RecordRestored => AuditEventKind::RecordRestored,
+            AuditKind::RecordSoftDeleted => AuditEventKind::RecordSoftDeleted,
+            AuditKind::PeriodClosed => AuditEventKind::PeriodClosed,
+            AuditKind::PeriodReopened => AuditEventKind::PeriodReopened,
+            AuditKind::ProfileApproved => AuditEventKind::ProfileApproved,
         };
         Self {
             id: record.id,
@@ -501,7 +501,7 @@ impl TablesData for TablesDataService {
             import_id,
             actor_id,
             &request.table_name,
-            request.expected_table_revision,
+            request.expected_import_revision,
             request.rows,
         )
         .await?;
@@ -693,13 +693,13 @@ impl TablesData for TablesDataService {
         super::record_status::list_retired_records(&self.db_pool, &role, args).await.map(Response::new)
     }
 
-    async fn freeze_row(
+    async fn add_manual_lock(
         &self,
-        request: Request<RowLifecycleActionRequest>,
-    ) -> Result<Response<RowLifecycleActionResponse>, Status> {
+        request: Request<RecordLifecycleActionRequest>,
+    ) -> Result<Response<RecordLifecycleActionResponse>, Status> {
         let actor_id = self.authorize_lifecycle_action(&request).await?;
         let args = request.into_inner();
-        let outcome = freeze_row(
+        let outcome = add_manual_lock(
             &self.db_pool,
             &args.profile_name,
             &args.table_name,
@@ -712,9 +712,9 @@ impl TablesData for TablesDataService {
         Ok(Response::new(outcome.into()))
     }
 
-    async fn preview_unfreeze_row(
+    async fn preview_remove_manual_lock(
         &self,
-        request: Request<RowLifecycleActionRequest>,
+        request: Request<RecordLifecycleActionRequest>,
     ) -> Result<Response<OwnerMovePreview>, Status> {
         let actor_id = self.authorize_lifecycle_action(&request).await?;
         let args = request.into_inner();
@@ -725,10 +725,10 @@ impl TablesData for TablesDataService {
         Ok(Response::new(preview))
     }
 
-    async fn unfreeze_row(
+    async fn remove_manual_lock(
         &self,
-        request: Request<RowLifecycleActionRequest>,
-    ) -> Result<Response<RowLifecycleActionResponse>, Status> {
+        request: Request<RecordLifecycleActionRequest>,
+    ) -> Result<Response<RecordLifecycleActionResponse>, Status> {
         let actor_id = self.authorize_lifecycle_action(&request).await?;
         let args = request.into_inner();
         let (outcome, _) = super::operations::row_lifecycle::unlock(
@@ -738,13 +738,13 @@ impl TablesData for TablesDataService {
         Ok(Response::new(outcome.into()))
     }
 
-    async fn retire_row(
+    async fn retire_record(
         &self,
-        request: Request<RowLifecycleActionRequest>,
-    ) -> Result<Response<RowLifecycleActionResponse>, Status> {
+        request: Request<RecordLifecycleActionRequest>,
+    ) -> Result<Response<RecordLifecycleActionResponse>, Status> {
         let actor_id = self.authorize_lifecycle_action(&request).await?;
         let args = request.into_inner();
-        let outcome = retire_row(
+        let outcome = retire_record(
             &self.db_pool,
             &args.profile_name,
             &args.table_name,
@@ -758,9 +758,9 @@ impl TablesData for TablesDataService {
         Ok(Response::new(outcome.into()))
     }
 
-    async fn preview_unretire_row(
+    async fn preview_restore_record(
         &self,
-        request: Request<RowLifecycleActionRequest>,
+        request: Request<RecordLifecycleActionRequest>,
     ) -> Result<Response<OwnerMovePreview>, Status> {
         let actor_id = self.authorize_lifecycle_action(&request).await?;
         let args = request.into_inner();
@@ -771,10 +771,10 @@ impl TablesData for TablesDataService {
         Ok(Response::new(preview))
     }
 
-    async fn unretire_row(
+    async fn restore_record(
         &self,
-        request: Request<RowLifecycleActionRequest>,
-    ) -> Result<Response<RowLifecycleActionResponse>, Status> {
+        request: Request<RecordLifecycleActionRequest>,
+    ) -> Result<Response<RecordLifecycleActionResponse>, Status> {
         let actor_id = self.authorize_lifecycle_action(&request).await?;
         let args = request.into_inner();
         let (outcome, _) = super::operations::row_lifecycle::unlock(
@@ -834,9 +834,9 @@ impl TablesData for TablesDataService {
         super::deletion_blockers::list_deletion_blockers(&self.db_pool, &role, args).await.map(Response::new)
     }
 
-    async fn list_row_audit_events(
+    async fn list_record_audit_events(
         &self,
-        request: Request<ListRowAuditEventsRequest>,
+        request: Request<ListRecordAuditEventsRequest>,
     ) -> Result<Response<ListAuditEventsResponse>, Status> {
         let args = request.get_ref();
         require_positive_row_id(args.id)?;
@@ -852,7 +852,7 @@ impl TablesData for TablesDataService {
         let mut conn = self.db_pool.acquire().await.map_err(crate::error::internal)?;
         require_data_scope(&mut *conn, &args.profile_name).await?;
         let table = resolve_visible_table(&mut *conn, &args.profile_name, &args.table_name).await?;
-        let events = list_row_audit_events_limited(
+        let events = list_record_audit_events_limited(
             &mut conn,
             table.schema_id,
             table.table_definition_id,
@@ -861,13 +861,13 @@ impl TablesData for TablesDataService {
         )
         .await?;
         Ok(Response::new(ListAuditEventsResponse {
-            events: events.into_iter().map(RowAuditEvent::from).collect(),
+            events: events.into_iter().map(AuditEvent::from).collect(),
         }))
     }
 
-    async fn list_schema_audit_events(
+    async fn list_profile_audit_events(
         &self,
-        request: Request<ListSchemaAuditEventsRequest>,
+        request: Request<ListProfileAuditEventsRequest>,
     ) -> Result<Response<ListAuditEventsResponse>, Status> {
         let args = request.get_ref();
         let profile = validate_profile_scope(&args.profile_name)?;
@@ -899,7 +899,7 @@ impl TablesData for TablesDataService {
         }
         let mut conn = self.db_pool.acquire().await.map_err(crate::error::internal)?;
         let schema_id = require_data_scope(&mut *conn, &profile).await?;
-        let events = list_schema_audit_events_limited(
+        let events = list_profile_audit_events_limited(
             &mut conn,
             schema_id,
             kind,
@@ -909,7 +909,7 @@ impl TablesData for TablesDataService {
         )
         .await?;
         Ok(Response::new(ListAuditEventsResponse {
-            events: events.into_iter().map(RowAuditEvent::from).collect(),
+            events: events.into_iter().map(AuditEvent::from).collect(),
         }))
     }
 
@@ -978,21 +978,21 @@ impl TablesData for TablesDataService {
             .await.map(Response::new)
     }
 
-    async fn get_version_hook(
+    async fn get_version_actions(
         &self,
         request: Request<GetTableDataRequest>,
-    ) -> Result<Response<wire::VersionHook>, Status> {
+    ) -> Result<Response<wire::VersionActions>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::SCRIPT).await?;
         let input = request.into_inner();
-        record_versions::configure(&self.db_pool, wire::VersionHook {
+        record_versions::configure(&self.db_pool, wire::VersionActions {
             profile_name: input.profile_name, table_name: input.table_name, ..Default::default()
         }, false).await.map(Response::new)
     }
 
-    async fn set_version_hook(
+    async fn set_version_actions(
         &self,
-        request: Request<wire::VersionHook>,
-    ) -> Result<Response<wire::VersionHook>, Status> {
+        request: Request<wire::VersionActions>,
+    ) -> Result<Response<wire::VersionActions>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::SCRIPT).await?;
         record_versions::configure(&self.db_pool, request.into_inner(), true)
             .await.map(Response::new)

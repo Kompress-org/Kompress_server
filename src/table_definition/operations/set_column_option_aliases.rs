@@ -49,7 +49,7 @@ pub(crate) async fn execute_set_column_option_aliases(
         &request.table_name,
         TableIdentifierKind::UserTable,
     )?;
-    if request.expected_row_version < 1 {
+    if request.expected_table_revision < 1 {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-4329f0cb8921",
@@ -62,7 +62,7 @@ pub(crate) async fn execute_set_column_option_aliases(
         &table_name,
     )
     .await?;
-    let row_version = crate::catalog::repo::tables::row_revision_by_id_for_update(
+    let table_revision = crate::catalog::repo::tables::row_revision_by_id_for_update(
         &mut **tx,
         resolved.table_definition_id,
     )
@@ -75,13 +75,13 @@ pub(crate) async fn execute_set_column_option_aliases(
         common::proto::kompress::table_definition::CatalogFeature::ColumnOptionAliases,
     )
     .await?;
-    if row_version != request.expected_row_version {
+    if table_revision != request.expected_table_revision {
         return Err(crate::i18n::status_args(
             tonic::Code::FailedPrecondition,
             "server-template-7354ec7031c8",
             &[
-                ("v0", format!("{}", request.expected_row_version)),
-                ("v1", format!("{}", row_version)),
+                ("v0", format!("{}", request.expected_table_revision)),
+                ("v1", format!("{}", table_revision)),
             ],
         ));
     }
@@ -264,7 +264,7 @@ pub(crate) async fn execute_set_column_option_aliases(
     )
     .await?;
 
-    let row_version = sqlx::query_scalar!(
+    let table_revision = sqlx::query_scalar!(
         "UPDATE table_definitions SET columns = columns WHERE id = $1 RETURNING row_revision",
         resolved.table_definition_id,
     )
@@ -285,7 +285,7 @@ pub(crate) async fn execute_set_column_option_aliases(
             &vocabulary.values,
             &overrides,
         ),
-        row_version,
+        table_revision,
     })
 }
 
@@ -312,7 +312,7 @@ pub(crate) async fn restore_option_aliases(
             profile_name: row.name,
             table_name: row.table_name,
             column_id: row.id,
-            expected_row_version: row.row_revision,
+            expected_table_revision: row.row_revision,
             aliases: aliases
                 .iter()
                 .map(|alias| OptionValueAlias {

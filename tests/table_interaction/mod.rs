@@ -163,7 +163,7 @@ async fn get_set_interactions_enforce_rbac_versioning_and_validation() {
                 profile_name: profile.clone(),
                 table_name: "orders".into(),
                 rules: rules_to_proto(std::slice::from_ref(&valid_rule)),
-                expected_row_version: initial.row_version,
+                expected_table_revision: initial.table_revision,
             },
         ))
         .await
@@ -175,22 +175,22 @@ async fn get_set_interactions_enforce_rbac_versioning_and_validation() {
             profile_name: profile.clone(),
             table_name: "orders".into(),
             rules: rules_to_proto(std::slice::from_ref(&valid_rule)),
-            expected_row_version: initial.row_version,
+            expected_table_revision: initial.table_revision,
         }))
         .await
         .expect("save valid warning rule")
         .into_inner();
-    assert_eq!(saved.row_version, initial.row_version + 1);
+    assert_eq!(saved.table_revision, initial.table_revision + 1);
 
     let stale = service
         .set_table_interactions(superadmin_request(SetTableInteractionsRequest {
             profile_name: profile.clone(),
             table_name: "orders".into(),
             rules: rules_to_proto(std::slice::from_ref(&valid_rule)),
-            expected_row_version: initial.row_version,
+            expected_table_revision: initial.table_revision,
         }))
         .await
-        .expect_err("stale row version must be rejected");
+        .expect_err("stale table revision must be rejected");
     assert_eq!(stale.code(), Code::FailedPrecondition);
 
     let noop = service
@@ -198,12 +198,12 @@ async fn get_set_interactions_enforce_rbac_versioning_and_validation() {
             profile_name: profile.clone(),
             table_name: "orders".into(),
             rules: rules_to_proto(std::slice::from_ref(&valid_rule)),
-            expected_row_version: saved.row_version,
+            expected_table_revision: saved.table_revision,
         }))
         .await
         .expect("no-op save")
         .into_inner();
-    assert_eq!(noop.row_version, saved.row_version);
+    assert_eq!(noop.table_revision, saved.table_revision);
 
     for invalid in [
         warning_rule("bad col", 0, "(blank? \"Missing\")", None),
@@ -215,7 +215,7 @@ async fn get_set_interactions_enforce_rbac_versioning_and_validation() {
                 profile_name: profile.clone(),
                 table_name: "orders".into(),
                 rules: rules_to_proto(&[invalid]),
-                expected_row_version: saved.row_version,
+                expected_table_revision: saved.table_revision,
             }))
             .await
             .expect_err("invalid rule must be rejected");
@@ -236,7 +236,7 @@ async fn get_set_interactions_enforce_rbac_versioning_and_validation() {
 #[tokio::test]
 #[parallel(db)]
 async fn profile_copy_and_blueprint_rebind_version_actions_without_copying_history() {
-    use common::proto::kompress::tables_data::{GetTableDataRequest, VersionHook, tables_data_server::TablesData};
+    use common::proto::kompress::tables_data::{GetTableDataRequest, VersionActions, tables_data_server::TablesData};
     use server::tables_data::grpc::TablesDataService;
     let pool = setup().await;
     let rows = TablesDataService { db_pool: pool.clone(), indexer_tx: tokio::sync::mpsc::channel(8).0 };
@@ -252,12 +252,12 @@ async fn profile_copy_and_blueprint_rebind_version_actions_without_copying_histo
         ..Default::default()
     }).await.unwrap();
     let shared_rule = r#"(when (changed-to? "Stage" "ok") (create-version "Shared"))"#;
-    rows.set_version_hook(superadmin_request(VersionHook {
+    rows.set_version_actions(superadmin_request(VersionActions {
         profile_name: source.clone(), table_name: shared.clone(), script: shared_rule.into(),
         ..Default::default()
     })).await.unwrap();
     let script = r#"(when (and (changed-to? "Status" "ok") (equal? (steel_get_column "State") "Status")) (create-version "Status"))"#;
-    let original = rows.set_version_hook(superadmin_request(VersionHook {
+    let original = rows.set_version_actions(superadmin_request(VersionActions {
         profile_name: source.clone(), table_name: "orders".into(),
         manual: true, buttons: vec!["Quote".into()], script: script.into(), revision: 0,
     })).await.unwrap().into_inner();
@@ -265,19 +265,19 @@ async fn profile_copy_and_blueprint_rebind_version_actions_without_copying_histo
         "SELECT id FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY ordinal",
     ).bind(table).fetch_all(&pool).await.unwrap();
     server::table_definition::set_column_presentation(&pool, SetColumnPresentationRequest {
-        profile_name: source.clone(), table_name: "orders".into(), expected_row_version: 1,
+        profile_name: source.clone(), table_name: "orders".into(), expected_table_revision: 1,
         columns: vec![
             ColumnPresentation { column_id: ids[0], alias: "State".into() },
             ColumnPresentation { column_id: ids[1], alias: "Status".into() },
         ],
     }).await.unwrap();
     let script = r#"(when (and (changed-to? "State" "ok") (equal? (steel_get_column "Status") "Status")) (create-version "Status"))"#;
-    let renamed = rows.get_version_hook(superadmin_request(GetTableDataRequest {
+    let renamed = rows.get_version_actions(superadmin_request(GetTableDataRequest {
         profile_name: source.clone(), table_name: "orders".into(), id: 0,
     })).await.unwrap().into_inner();
     assert_eq!(renamed.script, script);
-    assert!(rows.set_version_hook(superadmin_request(original)).await.is_err());
-    rows.set_version_hook(superadmin_request(renamed)).await.unwrap();
+    assert!(rows.set_version_actions(superadmin_request(original)).await.is_err());
+    rows.set_version_actions(superadmin_request(renamed)).await.unwrap();
     sqlx::query(
         "INSERT INTO record_versions (schema_id, table_id, row_id, number, name, actor, actor_name, source_revision, member_tables, root_table_name)
          SELECT schema_id, id, 1, 1, 'Quote', $2, 'admin', 1, ARRAY[id], table_name FROM table_definitions WHERE id = $1",
@@ -309,11 +309,11 @@ async fn profile_copy_and_blueprint_rebind_version_actions_without_copying_histo
 
     for profile in [copied, imported] {
         let read = GetTableDataRequest { profile_name: profile.clone(), table_name: "orders".into(), id: 1 };
-        let config = rows.get_version_hook(superadmin_request(read)).await.unwrap().into_inner();
+        let config = rows.get_version_actions(superadmin_request(read)).await.unwrap().into_inner();
         assert!(config.manual);
         assert_eq!(config.buttons, ["Quote"]);
         assert_eq!(config.script, script);
-        let global = rows.get_version_hook(superadmin_request(GetTableDataRequest {
+        let global = rows.get_version_actions(superadmin_request(GetTableDataRequest {
             profile_name: profile.clone(), table_name: shared.clone(), id: 0,
         })).await.unwrap().into_inner();
         assert_eq!(global.script, shared_rule);
@@ -359,7 +359,7 @@ async fn copy_profile_and_blueprint_export_import_and_reuse_preserve_interaction
             profile_name: source.clone(),
             table_name: "orders".into(),
             rules: rules_to_proto(std::slice::from_ref(&rule)),
-            expected_row_version: initial.row_version,
+            expected_table_revision: initial.table_revision,
         }))
         .await
         .expect("store source rule");
@@ -489,7 +489,7 @@ async fn column_removal_and_table_rename_guard_or_cascade_interactions() {
             profile_name: profile.clone(),
             table_name: "orders".into(),
             rules: rules_to_proto(&[uses_extra, shorthand_price.clone()]),
-            expected_row_version: initial.row_version,
+            expected_table_revision: initial.table_revision,
         }))
         .await
         .expect("save warning rules")
@@ -502,7 +502,7 @@ async fn column_removal_and_table_rename_guard_or_cascade_interactions() {
             table_name: "orders".into(),
             new_table_name: "orders".into(),
             remove_column_ids: vec![extra_id],
-            expected_row_version: saved.row_version,
+            expected_table_revision: saved.table_revision,
             ..Default::default()
         },
     )
@@ -517,7 +517,7 @@ async fn column_removal_and_table_rename_guard_or_cascade_interactions() {
             table_name: "orders".into(),
             new_table_name: "orders".into(),
             remove_column_ids: vec![extra_id],
-            expected_row_version: saved.row_version,
+            expected_table_revision: saved.table_revision,
             cascade_delete_interactions: true,
             ..Default::default()
         },
@@ -544,7 +544,7 @@ async fn column_removal_and_table_rename_guard_or_cascade_interactions() {
             profile_name: profile.clone(),
             table_name: "orders".into(),
             new_table_name: "invoices".into(),
-            expected_row_version: removed.row_version,
+            expected_table_revision: removed.table_revision,
             ..Default::default()
         },
     )
@@ -562,7 +562,7 @@ async fn column_removal_and_table_rename_guard_or_cascade_interactions() {
             profile_name: profile.clone(),
             table_name: "invoices".into(),
             rules: rules_to_proto(&[shorthand_price, explicit_table]),
-            expected_row_version: renamed.row_version,
+            expected_table_revision: renamed.table_revision,
         }))
         .await
         .expect("save explicit table rule")
@@ -574,7 +574,7 @@ async fn column_removal_and_table_rename_guard_or_cascade_interactions() {
             profile_name: profile,
             table_name: "invoices".into(),
             new_table_name: "bills".into(),
-            expected_row_version: updated.row_version,
+            expected_table_revision: updated.table_revision,
             ..Default::default()
         },
     )

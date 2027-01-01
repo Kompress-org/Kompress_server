@@ -318,11 +318,11 @@ async fn notes(fixture: &Fixture) -> (String, i64) {
 }
 
 #[tokio::test]
-async fn frozen_lock_blocks_api_writes() {
+async fn a_record_lock_blocks_api_writes() {
     let fixture = Fixture::new().await;
     let (notes, id) = notes(&fixture).await;
     fixture
-        .acquire(&notes, id, spec("invoice-1", RowLockLevel::Frozen))
+        .acquire(&notes, id, spec("invoice-1", RowLockLevel::Locked))
         .await
         .unwrap();
     assert_eq!(fixture.freeze_state(&notes, id).await, "frozen");
@@ -351,15 +351,15 @@ async fn api_writes_refuse_modifying_lifecycle_columns() {
 }
 
 #[tokio::test]
-async fn a_row_reopens_only_when_its_last_frozen_lock_is_released() {
+async fn a_row_reopens_only_when_its_last_record_lock_is_released() {
     let fixture = Fixture::new().await;
     let (notes, id) = notes(&fixture).await;
     fixture
-        .acquire(&notes, id, spec("owner_a", RowLockLevel::Frozen))
+        .acquire(&notes, id, spec("owner_a", RowLockLevel::Locked))
         .await
         .unwrap();
     fixture
-        .acquire(&notes, id, spec("owner_b", RowLockLevel::Frozen))
+        .acquire(&notes, id, spec("owner_b", RowLockLevel::Locked))
         .await
         .unwrap();
     assert_eq!(fixture.locks(&notes, id).await.len(), 2);
@@ -499,7 +499,7 @@ async fn module_batch_locks_suspend_lookups_but_column_locks_do_not() {
     }).await.unwrap();
     let (schema, table) = fixture.ids("orders").await;
     let mut tx = fixture.pool.begin().await.unwrap();
-    acquire_row_locks_batch_in_tx(&mut tx, schema, table, &ids[..2], &spec("period", RowLockLevel::Frozen))
+    acquire_row_locks_batch_in_tx(&mut tx, schema, table, &ids[..2], &spec("period", RowLockLevel::Locked))
         .await.unwrap();
     tx.commit().await.unwrap();
     fixture.release("orders", ids[0], "period").await.unwrap();
@@ -526,7 +526,7 @@ async fn module_locks_block_ledger_postings_on_the_locked_row_only() {
         .acquire(
             &goods,
             closed_stock,
-            spec("inventory-2", RowLockLevel::Frozen),
+            spec("inventory-2", RowLockLevel::Locked),
         )
         .await
         .unwrap();
@@ -589,7 +589,7 @@ async fn a_sealed_row_and_its_lock_are_permanent() {
     assert_refused(fixture.release(&goods, id, "ledger-close").await);
     assert_refused(
         fixture
-            .acquire(&goods, id, spec("ledger-close", RowLockLevel::Frozen))
+            .acquire(&goods, id, spec("ledger-close", RowLockLevel::Locked))
             .await,
     );
 

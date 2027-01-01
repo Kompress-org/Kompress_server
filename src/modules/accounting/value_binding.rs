@@ -225,7 +225,7 @@ pub(crate) async fn resolve_account_input(
         status
     })?;
     let account = if binding.link {
-        Cell::Link { id: account_id, version: None }
+        Cell::Link { id: account_id, revision: None }
     } else {
         Cell::Integer(account_id)
     };
@@ -351,7 +351,7 @@ mod tests {
                 tonic::Code::InvalidArgument
             );
         }
-        for value in [Cell::Integer(1015), Cell::Link { id: 1015, version: None }, Cell::Empty, Cell::Boolean(true)] {
+        for value in [Cell::Integer(1015), Cell::Link { id: 1015, revision: None }, Cell::Empty, Cell::Boolean(true)] {
             assert!(AccountInput::parse(value, ImportReferenceMatch::Id, "Account").is_err());
         }
         let value = Cell::Text(i64::MAX.to_string());

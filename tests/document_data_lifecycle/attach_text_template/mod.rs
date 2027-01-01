@@ -95,7 +95,7 @@ impl Fixture {
         ).bind(&self.profile).bind(table).bind(removed).fetch_one(&self.db).await.unwrap();
         server::table_definition::put_table_definition(&self.db, td::PutTableDefinitionRequest {
             profile_name: self.profile.clone(), table_name: table.into(), new_table_name: new_name.into(),
-            expected_row_version: revision, remove_column_ids: column.into_iter().collect(), ..Default::default()
+            expected_table_revision: revision, remove_column_ids: column.into_iter().collect(), ..Default::default()
         }).await.map(|_| ())
     }
 
@@ -105,9 +105,9 @@ impl Fixture {
         source: &str,
         lists: Vec<TextTemplateList>,
     ) -> ApplyInvoiceTemplateTableRequest {
-        let template = register_document_template_version(
+        let template = register_document_template_revision(
             &self.db,
-            DocumentTemplateVersionInput {
+            DocumentTemplateRevisionInput {
                 template_name: name.into(),
                 input_table_name: "Zakazka".into(),
                 format: DocumentFormat::PlainText,
@@ -122,7 +122,7 @@ impl Fixture {
         ApplyInvoiceTemplateTableRequest {
             profile_name: self.profile.clone(),
             template_name: template.template_name,
-            template_version_id: template.id,
+            template_revision_id: template.id,
             existing_tables: Some(TextTemplateAttachment {
                 root_table: "Zakazka".into(),
                 lists,
@@ -139,7 +139,7 @@ impl Fixture {
         let request = self.request(PrepareDocumentRequest {
             profile_name: self.profile.clone(),
             template_name: template.template_name.clone(),
-            expected_template_version_id: template.template_version_id,
+            expected_template_revision_id: template.template_revision_id,
             record_id,
         });
         let service = DocumentDataServiceImpl {
@@ -165,12 +165,12 @@ impl Fixture {
     }
 
     async fn issue(&self, draft: &Document) -> anyhow::Result<jiff::Timestamp> {
-        finalize_document(
+        issue_document(
             &self.db,
-            FinalizeDocumentInput {
+            DocumentRevisionInput {
                 profile_name: self.profile.clone(),
                 document_run_id: draft.document_id,
-                expected_version_number: draft.version_number,
+                expected_revision: draft.revision,
             },
         )
         .await
@@ -181,14 +181,14 @@ impl Fixture {
             &self.db,
             &self.profile,
             draft.document_id,
-            draft.version_number,
+            draft.revision,
         )
         .await
         .unwrap()
         .content
     }
 
-    async fn library(&self, format: docs::DocumentFormat) -> Vec<docs::DocumentTemplateVersion> {
+    async fn library(&self, format: docs::DocumentFormat) -> Vec<docs::DocumentTemplateRevision> {
         DocumentDataServiceImpl { db_pool: self.db.clone() }
             .list_document_templates(test_support::superadmin_request(docs::ListDocumentTemplatesRequest {
                 format: format.into(), ..Default::default()
@@ -200,7 +200,7 @@ impl Fixture {
             .delete_document_template(test_support::superadmin_request(docs::DeleteDocumentTemplateRequest {
                 expected_retained_tables: Vec::new(),
                 expected_deletion_tables: Vec::new(),
-                expected_template_version_id: id,
+                expected_template_revision_id: id,
             })).await.map(|_| ())
     }
 
@@ -228,16 +228,16 @@ impl Fixture {
             profile_name: self.profile.clone(), template_name: "order_label".into(),
             template_source: source.into(), renderer_version: common::text_template::VERSION.into(),
             existing_tables: Some(TextTemplateAttachment { root_table: "Zakazka".into(), lists: vec![] }),
-            pdf_layout: None, expected_template_version_id: expected, format: docs::DocumentFormat::PlainText.into(),
+            pdf_layout: None, expected_template_revision_id: expected, format: docs::DocumentFormat::PlainText.into(),
         }
     }
 
-    async fn save(&self, request: docs::SaveProfileDocumentTemplateRequest) -> Result<docs::DocumentTemplateVersion, Status> {
+    async fn save(&self, request: docs::SaveProfileDocumentTemplateRequest) -> Result<docs::DocumentTemplateRevision, Status> {
         Ok(self.service().save_profile_document_template(self.request(request)).await?
-            .into_inner().template_version.unwrap())
+            .into_inner().template_revision.unwrap())
     }
 
-    async fn local_templates(&self) -> Vec<docs::DocumentTemplateVersion> {
+    async fn local_templates(&self) -> Vec<docs::DocumentTemplateRevision> {
         self.service().list_enabled_document_templates(self.request(docs::ListEnabledDocumentTemplatesRequest {
             profile_name: self.profile.clone(),
         })).await.unwrap().into_inner().templates.into_iter().filter(|v| v.profile_local).collect()
@@ -250,22 +250,22 @@ impl Fixture {
 
     async fn review_local(&self, id: i64) -> Result<docs::ReviewDocumentTemplateDeletionResponse, Status> {
         Ok(self.service().review_document_template_deletion(self.request(docs::ReviewDocumentTemplateDeletionRequest {
-            profile_name: Some(self.profile.clone()), expected_template_version_id: id,
+            profile_name: Some(self.profile.clone()), expected_template_revision_id: id,
         })).await?.into_inner())
     }
 
     async fn remove_local_review(&self, id: i64, review: docs::ReviewDocumentTemplateDeletionResponse) -> Result<(), Status> {
         self.service().delete_profile_document_template(self.request(docs::DeleteProfileDocumentTemplateRequest {
-            profile_name: self.profile.clone(), expected_template_version_id: id,
+            profile_name: self.profile.clone(), expected_template_revision_id: id,
             expected_retained_tables: review.retained_tables,
             expected_preview_snapshot_ids: review.preview_snapshot_ids,
         })).await.map(|_| ())
     }
 
-    fn local_attachment(&self, design: &docs::DocumentTemplateVersion) -> ApplyInvoiceTemplateTableRequest {
+    fn local_attachment(&self, design: &docs::DocumentTemplateRevision) -> ApplyInvoiceTemplateTableRequest {
         ApplyInvoiceTemplateTableRequest {
             profile_name: self.profile.clone(), template_name: design.template_name.clone(),
-            template_version_id: design.id, ..Default::default()
+            template_revision_id: design.id, ..Default::default()
         }
     }
 }
@@ -279,7 +279,7 @@ fn list(path: &str, table: &str, link: &str) -> TextTemplateList {
 }
 
 fn link(id: i64) -> Kind {
-    Kind::Link(LinkValue { id, version: None })
+    Kind::Link(LinkValue { id, revision: None })
 }
 
 fn text(value: &str) -> Kind {
@@ -571,7 +571,7 @@ async fn both_invoice_files_print_existing_orders_2508_and_2509_exactly() {
     );
     let revised = f.open(&invoice, domestic).await.unwrap();
     assert_eq!(revised.document_id, first.document_id);
-    assert!(revised.version_number > first.version_number);
+    assert!(revised.revision > first.revision);
     f.issue(&revised).await.unwrap();
     let european = f.open(&invoice_eu, eu).await.unwrap();
     f.issue(&european).await.unwrap();
@@ -634,7 +634,7 @@ async fn one_profile_grant_allows_creation_and_own_unused_deletion_but_never_edi
     assert!(!rbac::may_manage_area("row_writer", rbac::area::TABLE).unwrap());
 
     let current = f.service().save_profile_document_template(f.admin(edit).await)
-        .await.unwrap().into_inner().template_version.unwrap();
+        .await.unwrap().into_inner().template_revision.unwrap();
     assert!(!current.owned_by_me);
     assert!(f.local_templates().await[0].owned_by_me);
     assert_eq!(f.remove(first.id).await.unwrap_err().code(), Code::Aborted);
@@ -715,11 +715,11 @@ async fn local_templates_stay_out_of_the_library_other_profiles_and_blueprints()
     let local = f.save(f.local(source, None)).await.unwrap();
     assert!(other.local_templates().await.is_empty());
     assert!(f.library(docs::DocumentFormat::PlainText).await.is_empty());
-    assert!(server::documents::get_document_template_version(&f.db, &other.profile, local.id).await.unwrap().is_none());
+    assert!(server::documents::get_document_template_revision(&f.db, &other.profile, local.id).await.unwrap().is_none());
     assert_eq!(f.delete_template(local.id).await.unwrap_err().code(), Code::NotFound);
     assert_eq!(apply_invoice_template_table(&f.db, td::ApplyInvoiceTemplateTableRequest {
         profile_name: f.profile.clone(), template_name: local.template_name.clone(),
-        template_version_id: local.id, detach: true, ..Default::default()
+        template_revision_id: local.id, detach: true, ..Default::default()
     }).await.unwrap_err().code(), Code::NotFound);
     for (name, id) in [("doc_templates", local.template_id), ("doc_versions", local.id)] {
         let rows: i64 = sqlx::query_scalar(
@@ -732,7 +732,7 @@ async fn local_templates_stay_out_of_the_library_other_profiles_and_blueprints()
         assert!(row.is_err());
     }
     let shared = f.template("order_label", "{{ Zakazka.Number }}", vec![]).await;
-    assert_ne!(shared.template_version_id, local.id);
+    assert_ne!(shared.template_revision_id, local.id);
     assert!(apply_invoice_template_table(&f.db, shared.clone()).await.is_err());
     assert_eq!(f.local_templates().await[0].id, local.id);
     let copied = unique_profile_name();
@@ -745,16 +745,16 @@ async fn local_templates_stay_out_of_the_library_other_profiles_and_blueprints()
     }).await.unwrap();
     assert!(!export.blueprint_json.contains("order_label") && !export.blueprint_json.contains("Only here"));
     let retained = f.service().review_document_template_deletion(f.admin(docs::ReviewDocumentTemplateDeletionRequest {
-        profile_name: Some(f.profile.clone()), expected_template_version_id: local.id,
+        profile_name: Some(f.profile.clone()), expected_template_revision_id: local.id,
     }).await).await.unwrap().into_inner().retained_tables;
     f.service().delete_profile_document_template(f.admin(docs::DeleteProfileDocumentTemplateRequest {
-        profile_name: f.profile.clone(), expected_template_version_id: local.id,
+        profile_name: f.profile.clone(), expected_template_revision_id: local.id,
         expected_retained_tables: retained,
         expected_preview_snapshot_ids: vec![],
     }).await).await.unwrap();
     apply_invoice_template_table(&f.db, shared.clone()).await.unwrap();
     assert!(f.save(f.local(source, None)).await.is_err());
-    assert_eq!(f.remove(shared.template_version_id).await.unwrap_err().code(), Code::NotFound);
+    assert_eq!(f.remove(shared.template_revision_id).await.unwrap_err().code(), Code::NotFound);
 }
 
 #[tokio::test]
@@ -799,9 +799,9 @@ async fn profile_deletion_removes_only_reviewed_previews_and_keeps_source_rows_a
     assert_eq!(f.remove_local_review(first.id, reviewed).await.unwrap_err().code(), Code::Aborted);
 
     design.template_source = format!("New {LINES}");
-    design.expected_template_version_id = Some(first.id);
+    design.expected_template_revision_id = Some(first.id);
     let latest = f.service().save_profile_document_template(f.admin(design).await)
-        .await.unwrap().into_inner().template_version.unwrap();
+        .await.unwrap().into_inner().template_revision.unwrap();
     let next = f.insert("Zakazka", &[("Number", text("17"))]).await;
     let another = f.open(&f.local_attachment(&latest), next).await.unwrap();
     let mut separate = f.local("Other {{ Zakazka.Number }}", None);
@@ -864,9 +864,9 @@ async fn issuing_and_confirming_profile_deletion_cannot_both_commit() {
     let order = f.insert("Zakazka", &[("Number", text("15"))]).await;
     let draft = f.open(&f.local_attachment(&design), order).await.unwrap();
     let reviewed = f.review_local(design.id).await.unwrap();
-    let issue = server::documents::finalize_document(&f.db, FinalizeDocumentInput {
+    let issue = server::documents::issue_document(&f.db, DocumentRevisionInput {
         profile_name: f.profile.clone(), document_run_id: draft.document_id,
-        expected_version_number: draft.version_number,
+        expected_revision: draft.revision,
     }, f.writer, None);
     let (issued, removed) = tokio::join!(issue, f.remove_local_review(design.id, reviewed));
     assert_ne!(issued.is_ok(), removed.is_ok());
@@ -896,25 +896,25 @@ async fn administrator_edits_preserve_profile_template_history_and_block_owner_d
     assert_eq!(f.remove_local_review(first.id, review).await.unwrap_err().code(), Code::FailedPrecondition);
     let edit = f.local("New {{ Zakazka.Number }}", Some(first.id));
     let latest = f.service().save_profile_document_template(f.admin(edit).await)
-        .await.unwrap().into_inner().template_version.unwrap();
+        .await.unwrap().into_inner().template_revision.unwrap();
     assert_eq!(latest.template_id, first.template_id);
-    let pending = refresh_document_draft(&f.db, FinalizeDocumentInput {
+    let pending = refresh_document_draft(&f.db, DocumentRevisionInput {
         profile_name: f.profile.clone(), document_run_id: draft.document_id,
-        expected_version_number: draft.version_number,
+        expected_revision: draft.revision,
     }, Some(latest.id), Some(f.writer)).await.unwrap();
     assert_eq!(pending.state, DocumentState::Draft);
-    assert_eq!(pending.template_version_id, latest.id);
+    assert_eq!(pending.template_revision_id, latest.id);
     assert_eq!(f.remove(latest.id).await.unwrap_err().code(), Code::FailedPrecondition);
     assert!(f.local_templates().await[0].has_issued_documents);
     let service = server::table_definition::grpc::TableDefinitionService::new(f.db.clone());
     let detach = ApplyInvoiceTemplateTableRequest { detach: true, ..f.local_attachment(&latest) };
     assert_eq!(service.apply_invoice_template_table(f.request(detach.clone())).await.unwrap_err().code(), Code::PermissionDenied);
-    let stale = ApplyInvoiceTemplateTableRequest { template_version_id: first.id, ..detach.clone() };
+    let stale = ApplyInvoiceTemplateTableRequest { template_revision_id: first.id, ..detach.clone() };
     assert_eq!(service.apply_invoice_template_table(f.admin(stale).await).await.unwrap_err().code(), Code::Aborted);
     service.apply_invoice_template_table(f.admin(detach).await).await.unwrap();
     assert!(f.local_templates().await.is_empty());
     assert_eq!(f.output(&draft).await, b"Order 15");
-    let kept = get_snapshot_version_for_run(&f.db, &f.profile, draft.document_id, Some(pending.version_number))
+    let kept = get_snapshot_revision_for_run(&f.db, &f.profile, draft.document_id, Some(pending.revision))
         .await.unwrap().unwrap();
     assert_eq!(kept.id, pending.id);
 }
@@ -955,16 +955,16 @@ async fn profile_typst_templates_attach_to_existing_tables_only() {
 #[serial_test::serial]
 async fn deleting_an_unused_template_requires_admin_and_the_reviewed_library_revision() {
     let f = Fixture::new().await;
-    let first = f.template("invoice", "{{ Zakazka.Number }}", vec![]).await.template_version_id;
+    let first = f.template("invoice", "{{ Zakazka.Number }}", vec![]).await.template_revision_id;
     let service = DocumentDataServiceImpl { db_pool: f.db.clone() };
     let denied = service.delete_document_template(f.request(docs::DeleteDocumentTemplateRequest {
         expected_retained_tables: Vec::new(),
         expected_deletion_tables: Vec::new(),
-        expected_template_version_id: first,
+        expected_template_revision_id: first,
     })).await.unwrap_err();
     assert_eq!(denied.code(), Code::PermissionDenied);
     assert_eq!(f.delete_template(0).await.unwrap_err().code(), Code::InvalidArgument);
-    let second = f.template("invoice", "Order {{ Zakazka.Number }}", vec![]).await.template_version_id;
+    let second = f.template("invoice", "Order {{ Zakazka.Number }}", vec![]).await.template_revision_id;
     assert_eq!(f.delete_template(first).await.unwrap_err().code(), Code::Aborted);
     // The library may choose an older revision again.
     f.template("invoice", "{{ Zakazka.Number }}", vec![]).await;
@@ -984,14 +984,14 @@ async fn deleting_an_unused_template_requires_admin_and_the_reviewed_library_rev
     assert!(!remains);
     let replacement = f.template("invoice", "{{ Zakazka.Number }}", vec![]).await;
     assert_eq!(f.delete_template(first).await.unwrap_err().code(), Code::NotFound);
-    assert_eq!(f.library(docs::DocumentFormat::PlainText).await[0].id, replacement.template_version_id);
+    assert_eq!(f.library(docs::DocumentFormat::PlainText).await[0].id, replacement.template_revision_id);
 }
 
 #[tokio::test]
 #[serial_test::serial]
 async fn deleting_an_imported_typst_template_uses_the_library_fallback() {
     let f = Fixture::new().await;
-    let template = register_document_template_version(&f.db, template_input("Invoice", "typst 0.13.1")).await.unwrap();
+    let template = register_document_template_revision(&f.db, template_input("Invoice", "typst 0.13.1")).await.unwrap();
     // Blueprint imports create the template and its version without a separate head.
     sqlx::query("DELETE FROM doc_template_heads WHERE template_id = $1")
         .bind(template.template_id).execute(&f.db).await.unwrap();
@@ -1007,7 +1007,7 @@ async fn another_profiles_attachment_or_detached_draft_protects_every_revision()
     let other = f.another_year().await;
     other.table("Zakazka", &[("Number", Text)]).await;
     let old = other.template("invoice", "{{ Zakazka.Number }}", vec![]).await;
-    let latest = f.template("invoice", "Order {{ Zakazka.Number }}", vec![]).await.template_version_id;
+    let latest = f.template("invoice", "Order {{ Zakazka.Number }}", vec![]).await.template_revision_id;
     apply_invoice_template_table(&f.db, old.clone()).await.unwrap();
     assert_eq!(f.delete_template(latest).await.unwrap_err().code(), Code::Aborted);
     let detach = ApplyInvoiceTemplateTableRequest { existing_tables: None, detach: true, ..old.clone() };
@@ -1020,7 +1020,7 @@ async fn another_profiles_attachment_or_detached_draft_protects_every_revision()
     apply_invoice_template_table(&f.db, detach).await.unwrap();
     assert_eq!(f.delete_template(latest).await.unwrap_err().code(), Code::FailedPrecondition);
     assert!(f.review(latest).await.unwrap_err().message().contains(&other.profile));
-    assert_eq!(draft.template_version_id, old.template_version_id);
+    assert_eq!(draft.template_revision_id, old.template_revision_id);
 }
 
 #[tokio::test]
@@ -1028,9 +1028,9 @@ async fn another_profiles_attachment_or_detached_draft_protects_every_revision()
 async fn catalog_links_to_an_old_revision_prevent_template_deletion() {
     let f = Fixture::new().await;
     let old = f.template("invoice", "{{ Zakazka.Number }}", vec![]).await;
-    let latest = f.template("invoice", "Order {{ Zakazka.Number }}", vec![]).await.template_version_id;
+    let latest = f.template("invoice", "Order {{ Zakazka.Number }}", vec![]).await.template_revision_id;
     f.table("Notes", &[("Title", Text), ("Design", Link("doc_versions".into()))]).await;
-    f.insert("Notes", &[("Title", text("Keep")), ("Design", link(old.template_version_id))]).await;
+    f.insert("Notes", &[("Title", text("Keep")), ("Design", link(old.template_revision_id))]).await;
     let error = f.review(latest).await.unwrap_err();
     assert_eq!(error.code(), Code::FailedPrecondition);
     assert!(error.message().contains("Notes") && error.message().contains(&f.profile));
@@ -1051,31 +1051,31 @@ async fn detached_issue_opens_and_prints_and_the_saved_template_can_be_attached_
     apply_invoice_template_table(&f.db, ApplyInvoiceTemplateTableRequest {
         existing_tables: None, detach: true, ..template.clone()
     }).await.unwrap();
-    assert_eq!(f.review(template.template_version_id).await.unwrap_err().code(), Code::FailedPrecondition);
+    assert_eq!(f.review(template.template_revision_id).await.unwrap_err().code(), Code::FailedPrecondition);
     let service = DocumentDataServiceImpl { db_pool: f.db.clone() };
     let revision = docs::DocumentRevisionRequest {
-        profile_name: f.profile.clone(), document_id: first.document_id, expected_version_number: first.version_number,
+        profile_name: f.profile.clone(), document_id: first.document_id, expected_revision: first.revision,
     };
     let opened = service.refresh_document_draft(f.request(docs::RefreshDocumentDraftRequest {
-        revision: Some(revision.clone()), apply_template_version_id: None,
+        revision: Some(revision.clone()), apply_template_revision_id: None,
     })).await.unwrap().into_inner().document.unwrap();
-    assert_eq!(opened.state(), docs::DocumentState::Finalized);
+    assert_eq!(opened.state(), docs::DocumentState::Issued);
     let printed = service.get_document_output(f.request(revision.clone())).await.unwrap().into_inner();
     assert_eq!(printed.content, b"2508");
-    let earlier = service.get_document_version(f.request(docs::GetDocumentVersionRequest {
-        profile_name: f.profile.clone(), document_id: draft.document_id, version_number: draft.version_number,
+    let earlier = service.get_document_revision(f.request(docs::GetDocumentRevisionRequest {
+        profile_name: f.profile.clone(), document_id: draft.document_id, revision: draft.revision,
     })).await.unwrap().into_inner().document.unwrap();
     assert_eq!(earlier.state(), docs::DocumentState::Draft);
     assert!(earlier.data_json.contains("2507"));
-    let text_of_draft = service.get_document_template_version(f.request(docs::GetDocumentTemplateVersionRequest {
+    let text_of_draft = service.get_document_template_revision(f.request(docs::GetDocumentTemplateRevisionRequest {
         profile_name: f.profile.clone(), document_id: draft.document_id,
-        version_number: draft.version_number, template_version_id: draft.template_version_id,
-    })).await.unwrap().into_inner().template_version;
+        document_revision: draft.revision, template_revision_id: draft.template_revision_id,
+    })).await.unwrap().into_inner().template_revision;
     assert!(text_of_draft.is_some());
     apply_invoice_template_table(&f.db, template.clone()).await.unwrap();
     let next = f.insert("Zakazka", &[("Number", text("2509"))]).await;
     let preview = f.open(&template, next).await.unwrap();
-    assert_eq!(preview.template_version_id, template.template_version_id);
+    assert_eq!(preview.template_revision_id, template.template_revision_id);
 
     // Attach a changed file after another detach. The issue still has its old version.
     apply_invoice_template_table(&f.db, ApplyInvoiceTemplateTableRequest {
@@ -1084,10 +1084,10 @@ async fn detached_issue_opens_and_prints_and_the_saved_template_can_be_attached_
     let changed = f.template("invoice", "No. {{ Zakazka.Number }}", vec![]).await;
     apply_invoice_template_table(&f.db, changed.clone()).await.unwrap();
     let draft = service.refresh_document_draft(f.request(docs::RefreshDocumentDraftRequest {
-        revision: Some(revision), apply_template_version_id: Some(changed.template_version_id),
+        revision: Some(revision), apply_template_revision_id: Some(changed.template_revision_id),
     })).await.unwrap().into_inner().document.unwrap();
     assert_eq!(draft.state(), docs::DocumentState::Draft);
-    assert_eq!(draft.template_version_id, changed.template_version_id);
+    assert_eq!(draft.template_revision_id, changed.template_revision_id);
 }
 
 #[tokio::test]
@@ -1106,12 +1106,12 @@ async fn a_reader_can_open_and_refresh_the_first_preview_but_cannot_issue_it() {
     f.insert("Tovar", &[("Name", text("Book")), ("Order", link(order))]).await;
     let revised = f.open(&template, order).await.unwrap();
     assert_eq!(first.document_id, revised.document_id);
-    assert!(revised.version_number > first.version_number);
+    assert!(revised.revision > first.revision);
     assert!(revised.data_json.contains("Book"));
     let service = DocumentDataServiceImpl { db_pool: f.db.clone() };
-    let error = service.finalize_document(f.request(docs::FinalizeDocumentRequest {
+    let error = service.issue_document(f.request(docs::IssueDocumentRequest {
         revision: Some(docs::DocumentRevisionRequest {
-            profile_name: f.profile.clone(), document_id: revised.document_id, expected_version_number: revised.version_number,
+            profile_name: f.profile.clone(), document_id: revised.document_id, expected_revision: revised.revision,
         }),
         ..Default::default()
     })).await.unwrap_err();
@@ -1170,7 +1170,7 @@ async fn projected_columns_follow_their_sources_until_issue_and_then_stay_frozen
     f.rename("Buyer", "Firma", "Owner").await;
     f.rename("Company", "Name", "Title").await;
     let updated = f.open(&template, order).await.unwrap();
-    assert!(updated.version_number > first.version_number);
+    assert!(updated.revision > first.revision);
     f.issue(&updated).await.unwrap();
     edit_source(&f.db, stock, "Tovar", "Pen").await;
     let owner = updated.source_records.iter().find(|source| source.table_name == "Company").unwrap();
@@ -1204,7 +1204,7 @@ async fn importing_reuses_the_library_design_with_a_different_suggested_root() {
         }
     }
     let enabled = list_enabled_document_templates(&f.db, &imported).await.unwrap();
-    assert_eq!(enabled[0].id, template.template_version_id);
+    assert_eq!(enabled[0].id, template.template_revision_id);
     assert_eq!(enabled[0].input_table_name, "Zakazka");
 }
 
@@ -1225,7 +1225,7 @@ async fn reverting_an_attachment_preserves_each_revisions_binding_order() {
             existing_tables: None, field_bindings: vec![], ..revision.clone()
         }).await.unwrap();
         let bindings = server::documents::list_document_template_field_bindings(
-            &f.db, &f.profile, revision.template_version_id,
+            &f.db, &f.profile, revision.template_revision_id,
         ).await.unwrap();
         assert_eq!(bindings.iter().map(|b| b.field_path.as_str()).collect::<Vec<_>>(), expected);
     }
@@ -1284,13 +1284,13 @@ async fn renamed_columns_and_the_page_setup_survive_a_copied_year_and_a_blueprin
     let layout = common::text_pdf::TextPdfLayout {
         margin_top_mm: 11, margin_bottom_mm: 11, margin_left_mm: 20, margin_right_mm: 20, ..Default::default()
     };
-    let revision = register_document_template_version(&f.db, DocumentTemplateVersionInput {
+    let revision = register_document_template_revision(&f.db, DocumentTemplateRevisionInput {
         template_name: "invoice".into(), input_table_name: "Zakazka".into(), format: DocumentFormat::PlainText,
         source_code: source, renderer_version: common::text_template::VERSION.into(),
         pdf_layout: Some(layout.clone()), created_by: None,
     }).await.unwrap();
     apply_invoice_template_table(&f.db, ApplyInvoiceTemplateTableRequest {
-        template_version_id: revision.id, existing_tables: None, ..template
+        template_revision_id: revision.id, existing_tables: None, ..template
     }).await.unwrap();
 
     let copied = unique_profile_name();
@@ -1441,11 +1441,11 @@ async fn a_lost_column_hides_neither_other_documents_nor_an_issued_one() {
     assert_eq!(listed, [issued.document_id, other.document_id]);
     let opened = service.refresh_document_draft(f.request(docs::RefreshDocumentDraftRequest {
         revision: Some(docs::DocumentRevisionRequest {
-            profile_name: f.profile.clone(), document_id: issued.document_id, expected_version_number: issued.version_number,
+            profile_name: f.profile.clone(), document_id: issued.document_id, expected_revision: issued.revision,
         }),
-        apply_template_version_id: None,
+        apply_template_revision_id: None,
     })).await.unwrap().into_inner().document.unwrap();
-    assert_eq!(opened.state(), docs::DocumentState::Finalized);
+    assert_eq!(opened.state(), docs::DocumentState::Issued);
     assert_eq!(f.output(&issued).await, b"2508");
 }
 
@@ -1539,14 +1539,14 @@ async fn the_main_table_is_renamed_only_after_the_template_is_detached() {
     }).await.unwrap();
     f.redefine("Zakazka", "Objednavka", None).await.unwrap();
     // The catalog keeps its suggested name. This installation now uses the renamed table.
-    let input = |name: &str| DocumentTemplateVersionInput {
+    let input = |name: &str| DocumentTemplateRevisionInput {
         template_name: name.into(), input_table_name: "Objednavka".into(), format: DocumentFormat::PlainText,
         source_code: "{{ Objednavka.Number }}".into(), renderer_version: common::text_template::VERSION.into(),
         pdf_layout: None, created_by: None,
     };
-    let renamed = register_document_template_version(&f.db, input("invoice")).await.unwrap();
+    let renamed = register_document_template_revision(&f.db, input("invoice")).await.unwrap();
     apply_invoice_template_table(&f.db, ApplyInvoiceTemplateTableRequest {
-        profile_name: f.profile.clone(), template_name: "invoice".into(), template_version_id: renamed.id,
+        profile_name: f.profile.clone(), template_name: "invoice".into(), template_revision_id: renamed.id,
         existing_tables: Some(TextTemplateAttachment { root_table: "Objednavka".into(), lists: vec![] }),
         ..Default::default()
     }).await.unwrap();
@@ -1853,7 +1853,7 @@ impl Fixture {
             regular_binding("number", "", "Number"),
             regular_binding("lines[].item", "lines[]", "Item"),
         ];
-        let id = request.template_version_id;
+        let id = request.template_revision_id;
         apply_invoice_template_table(&self.db, request).await.unwrap();
         self.review(id).await.unwrap()
     }
@@ -1861,10 +1861,10 @@ impl Fixture {
     async fn review(&self, id: i64) -> Result<docs::DeleteDocumentTemplateRequest, Status> {
         let response = DocumentDataServiceImpl { db_pool: self.db.clone() }
             .review_document_template_deletion(test_support::superadmin_request(docs::ReviewDocumentTemplateDeletionRequest {
-                expected_template_version_id: id, profile_name: None,
+                expected_template_revision_id: id, profile_name: None,
             })).await?.into_inner();
         Ok(docs::DeleteDocumentTemplateRequest {
-            expected_template_version_id: id,
+            expected_template_revision_id: id,
             expected_deletion_tables: response.deletion_tables,
             expected_retained_tables: response.retained_tables,
         })
@@ -1891,12 +1891,12 @@ async fn mixed_design(f: &Fixture, format: DocumentFormat, name: &str) -> ApplyI
         DocumentFormat::Typst => (r#"#let kompress_fields = ("invoice.number", "lines[].item")
 #let kompress_render(data) = [#data.invoice.number #for line in data.lines [#line.item]]"#, "typst 0.13.1"),
     };
-    let version = register_document_template_version(&f.db, DocumentTemplateVersionInput {
+    let version = register_document_template_revision(&f.db, DocumentTemplateRevisionInput {
         template_name: name.into(), input_table_name: "invoices".into(), format,
         source_code: source.into(), renderer_version: renderer.into(), pdf_layout: None, created_by: None,
     }).await.unwrap();
     ApplyInvoiceTemplateTableRequest {
-        profile_name: f.profile.clone(), template_name: name.into(), template_version_id: version.id,
+        profile_name: f.profile.clone(), template_name: name.into(), template_revision_id: version.id,
         existing_tables: Some(TextTemplateAttachment {
             root_table: "Zakazka".into(), lists: vec![list("lines[]", "Tovar", "Owner")],
         }),
@@ -1943,7 +1943,7 @@ async fn text_and_typst_share_one_table_family_in_either_creation_order() {
         invalid.field_bindings[1].column_name = "Missing".into();
         assert_eq!(apply_invoice_template_table(&f.db, invalid).await.unwrap_err().code(), Code::InvalidArgument);
         assert!(server::documents::list_document_template_field_bindings(
-            &f.db, &f.profile, other.template_version_id,
+            &f.db, &f.profile, other.template_revision_id,
         ).await.unwrap().is_empty());
         let installed = apply_invoice_template_table(&f.db, other.clone()).await.unwrap();
         assert!(installed.tables.is_empty());
@@ -1962,7 +1962,7 @@ async fn text_and_typst_share_one_table_family_in_either_creation_order() {
             assert_eq!(serde_json::from_str::<serde_json::Value>(&draft.data_json).unwrap(), expected);
             f.issue(draft).await.unwrap();
             let output = server::documents::get_document_output(
-                &f.db, &f.profile, draft.document_id, draft.version_number,
+                &f.db, &f.profile, draft.document_id, draft.revision,
             ).await.unwrap();
             assert_eq!(output.format(), docs::DocumentFormat::from(format));
             match format {
@@ -1991,7 +1991,7 @@ async fn text_and_typst_share_one_table_family_in_either_creation_order() {
 
         apply_invoice_template_table(&f.db, ApplyInvoiceTemplateTableRequest {
             profile_name: f.profile.clone(), template_name: create.template_name,
-            template_version_id: create.template_version_id, detach: true, ..Default::default()
+            template_revision_id: create.template_revision_id, detach: true, ..Default::default()
         }).await.unwrap();
         assert_eq!(f.open(&other, order).await.unwrap().document_id, second.document_id);
         assert!(!f.output(&first).await.is_empty());
@@ -2025,7 +2025,7 @@ async fn creator_maps_added_columns_without_recreating_tables_or_changing_old_bi
     invalid.field_bindings[1].column_name = "Missing".into();
     assert!(apply_invoice_template_table(&f.db, invalid).await.is_err());
     assert!(server::documents::list_document_template_field_bindings(
-        &f.db, &f.profile, revision.template_version_id,
+        &f.db, &f.profile, revision.template_revision_id,
     ).await.unwrap().is_empty());
     let result = apply_invoice_template_table(&f.db, revision.clone()).await.unwrap();
     assert!(result.tables.is_empty());
@@ -2035,22 +2035,22 @@ async fn creator_maps_added_columns_without_recreating_tables_or_changing_old_bi
                         AND c.invoice_template_managed)",
     ).bind(&f.profile).fetch_one(&f.db).await.unwrap();
     assert!(!managed);
-    let review = f.review(revision.template_version_id).await.unwrap();
+    let review = f.review(revision.template_revision_id).await.unwrap();
     assert_eq!(review.expected_deletion_tables.iter().map(|t| t.table_definition_id).collect::<Vec<_>>(),
         created.expected_deletion_tables.iter().map(|t| t.table_definition_id).collect::<Vec<_>>());
     let earlier = server::documents::list_document_template_field_bindings(
-        &f.db, &f.profile, created.expected_template_version_id,
+        &f.db, &f.profile, created.expected_template_revision_id,
     ).await.unwrap();
     assert_eq!(earlier.len(), 2);
     apply_invoice_template_table(&f.db, ApplyInvoiceTemplateTableRequest {
-        template_version_id: created.expected_template_version_id,
+        template_revision_id: created.expected_template_revision_id,
         existing_tables: None, field_bindings: vec![], ..revision.clone()
     }).await.unwrap();
     let mut restored = revision.clone();
     restored.field_bindings.reverse();
     apply_invoice_template_table(&f.db, restored).await.unwrap();
     let bindings = server::documents::list_document_template_field_bindings(
-        &f.db, &f.profile, revision.template_version_id,
+        &f.db, &f.profile, revision.template_revision_id,
     ).await.unwrap();
     assert_eq!(bindings.len(), 4);
     let order = f.insert("Zakazka", &[("Number", text("17")), ("Note", text("Sale"))]).await;
@@ -2070,7 +2070,7 @@ async fn creator_detach_releases_columns_and_protects_the_owner_until_the_last_c
     let detach = async |name: &str, version| {
         apply_invoice_template_table(&f.db, ApplyInvoiceTemplateTableRequest {
             profile_name: f.profile.clone(), template_name: name.into(),
-            template_version_id: version, detach: true, ..Default::default()
+            template_revision_id: version, detach: true, ..Default::default()
         }).await.unwrap();
     };
     let remove_owner = async || {
@@ -2083,14 +2083,14 @@ async fn creator_detach_releases_columns_and_protects_the_owner_until_the_last_c
         ).await
     };
     assert!(remove_owner().await.is_err());
-    detach("generated", created.expected_template_version_id).await;
+    detach("generated", created.expected_template_revision_id).await;
     let marked: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM table_definition_columns c JOIN table_definitions d ON d.id = c.table_definition_id
                         JOIN schemas s ON s.id = d.schema_id WHERE s.name = $1 AND c.invoice_template_managed)",
     ).bind(&f.profile).fetch_one(&f.db).await.unwrap();
     assert!(!marked);
     assert!(remove_owner().await.is_err());
-    detach("Alternative", other.template_version_id).await;
+    detach("Alternative", other.template_revision_id).await;
     remove_owner().await.unwrap();
     assert!(f.has_table("Zakazka").await && f.has_table("Tovar").await);
 }
@@ -2104,7 +2104,7 @@ async fn deleting_a_creator_retains_the_tables_attached_by_another_format() {
     let alternative = mixed_design(&f, DocumentFormat::Typst, "Alternative").await;
     apply_invoice_template_table(&f.db, alternative.clone()).await.unwrap();
     assert_eq!(f.confirm(&original).await.unwrap_err().code(), Code::Aborted);
-    let current = f.review(original.expected_template_version_id).await.unwrap();
+    let current = f.review(original.expected_template_revision_id).await.unwrap();
     assert!(current.expected_deletion_tables.is_empty());
     assert_eq!(current.expected_retained_tables.len(), 2);
     f.confirm(&current).await.unwrap();
@@ -2120,14 +2120,14 @@ async fn failed_typst_render_leaves_the_reviewed_draft_unissued() {
     let f = Fixture::new().await;
     f.table("Zakazka", &[("Number", Text)]).await;
     let order = f.insert("Zakazka", &[("Number", text("15"))]).await;
-    let version = register_document_template_version(&f.db, DocumentTemplateVersionInput {
+    let version = register_document_template_revision(&f.db, DocumentTemplateRevisionInput {
         template_name: "invalid".into(), input_table_name: "Zakazka".into(), format: DocumentFormat::Typst,
         source_code: r#"#let kompress_fields = ("Zakazka.Number",)
 #let kompress_render(data) = panic("no output")"#.into(),
         renderer_version: "typst 0.13.1".into(), pdf_layout: None, created_by: None,
     }).await.unwrap();
     let request = ApplyInvoiceTemplateTableRequest {
-        profile_name: f.profile.clone(), template_name: version.template_name, template_version_id: version.id,
+        profile_name: f.profile.clone(), template_name: version.template_name, template_revision_id: version.id,
         existing_tables: Some(TextTemplateAttachment { root_table: "Zakazka".into(), lists: vec![] }),
         ..Default::default()
     };
@@ -2138,7 +2138,7 @@ async fn failed_typst_render_leaves_the_reviewed_draft_unissued() {
     assert_eq!(saved.snapshot_id, draft.snapshot_id);
     assert_eq!(saved.state(), docs::DocumentState::Draft);
     assert!(server::documents::get_document_output(
-        &f.db, &f.profile, draft.document_id, draft.version_number,
+        &f.db, &f.profile, draft.document_id, draft.revision,
     ).await.is_err());
 }
 
@@ -2161,7 +2161,7 @@ async fn deleting_generated_tables_requires_the_complete_review_across_profiles(
     ).fetch_one(&f.db).await.unwrap();
     assert_eq!(before, (2, 4, 1));
     assert!(f.has_table("Zakazka").await && other.has_table("Tovar").await);
-    assert_eq!(f.review(review.expected_template_version_id).await.unwrap(), review);
+    assert_eq!(f.review(review.expected_template_revision_id).await.unwrap(), review);
     f.confirm(&review).await.unwrap();
     for year in [&f, &other] {
         assert!(!year.has_table("Zakazka").await && !year.has_table("Tovar").await);
@@ -2177,7 +2177,7 @@ async fn generated_tables_with_live_or_soft_deleted_data_block_review_and_confir
     let table = format!(r#""{}"."Tovar""#, f.profile);
     for command in [format!("INSERT INTO {table} DEFAULT VALUES"), format!("UPDATE {table} SET deleted = TRUE")] {
         sqlx::query(sqlx::AssertSqlSafe(command)).execute(&f.db).await.unwrap();
-        let error = f.review(review.expected_template_version_id).await.unwrap_err();
+        let error = f.review(review.expected_template_revision_id).await.unwrap_err();
         assert_eq!(error.code(), Code::FailedPrecondition);
         assert!(error.message().contains(&f.profile) && error.message().contains("Tovar"));
         assert_eq!(f.confirm(&review).await.unwrap_err().message(), error.message());
@@ -2190,7 +2190,7 @@ async fn generated_tables_with_live_or_soft_deleted_data_block_review_and_confir
 async fn generated_table_removal_refuses_unowned_children_grants_views_and_external_links() {
     let f = Fixture::new().await;
     let review = f.generate_family().await;
-    let id = review.expected_template_version_id;
+    let id = review.expected_template_revision_id;
     let root = review.expected_deletion_tables.iter().find(|t| t.table_name == "Zakazka").unwrap();
     f.table("Extra", &[("Name", Text)]).await;
     sqlx::query("UPDATE table_definitions SET root_table_definition_id = $1 WHERE schema_id = $2 AND table_name = 'Extra'")
@@ -2254,11 +2254,11 @@ async fn deleting_an_attachment_requires_fresh_row_presence_and_preserves_every_
     f.table("Zakazka", &[("Number", Text)]).await;
     f.table("Tovar", &[("Name", Text), ("Order", Link("Zakazka".into()))]).await;
     let request = f.template("invoice", LINES, vec![list("items[]", "Tovar", "Order")]).await;
-    let id = request.template_version_id;
+    let id = request.template_revision_id;
     apply_invoice_template_table(&f.db, request).await.unwrap();
     let denied = DocumentDataServiceImpl { db_pool: f.db.clone() }
         .review_document_template_deletion(f.request(docs::ReviewDocumentTemplateDeletionRequest {
-            expected_template_version_id: id, profile_name: None,
+            expected_template_revision_id: id, profile_name: None,
         })).await.unwrap_err();
     assert_eq!(denied.code(), Code::PermissionDenied);
     let empty = f.review(id).await.unwrap();
@@ -2295,7 +2295,7 @@ async fn mixed_profile_removal_requires_both_scopes_and_only_drops_the_generated
     let other = f.another_year().await;
     other.table("Zakazka", &[("Number", Text)]).await;
     let attached = other.template("generated", "{{ Zakazka.Number }}", vec![]).await;
-    let id = attached.template_version_id;
+    let id = attached.template_revision_id;
     apply_invoice_template_table(&f.db, attached).await.unwrap();
     let review = f.review(id).await.unwrap();
     assert_eq!(review.expected_deletion_tables, first.expected_deletion_tables);
@@ -2370,7 +2370,7 @@ async fn deleting_invoice_and_items_keeps_bound_adresar_and_products_data() {
     f.table("products", &[("Name", Text)]).await;
     let customer = f.insert("adresar", &[("ICO", text("12345678"))]).await;
     let product = f.insert("products", &[("Name", text("Book"))]).await;
-    let template = register_document_template_version(&f.db, DocumentTemplateVersionInput {
+    let template = register_document_template_revision(&f.db, DocumentTemplateRevisionInput {
         template_name: "Invoice".into(), input_table_name: "invoice".into(), format: DocumentFormat::PlainText,
         source_code: "{{adresar.ICO}} {{#items}}{{products.Name}}{{/items}}".into(),
         renderer_version: common::text_template::VERSION.into(), pdf_layout: None, created_by: None,
@@ -2385,7 +2385,7 @@ async fn deleting_invoice_and_items_keeps_bound_adresar_and_products_data() {
         }),
     };
     apply_invoice_template_table(&f.db, ApplyInvoiceTemplateTableRequest {
-        profile_name: f.profile.clone(), template_name: template.template_name, template_version_id: template.id,
+        profile_name: f.profile.clone(), template_name: template.template_name, template_revision_id: template.id,
         tables: vec![
             table("invoice", "", "Number", vec![
                 column("Number", "text"),
@@ -2471,7 +2471,7 @@ async fn document_reader_previews_only_the_authorized_revision_and_its_stored_da
     let mut request = docs::RenderDocumentPreviewRequest {
         source: Some(Source::Revision(docs::DocumentRevisionRequest {
             profile_name: f.profile.clone(), document_id: draft.document_id,
-            expected_version_number: draft.version_number,
+            expected_revision: draft.revision,
         })),
         ..Default::default()
     };

@@ -52,7 +52,7 @@ fn text(value: &str) -> CellWrite {
 }
 
 fn link(id: i64) -> CellWrite {
-    cell(Kind::Link(LinkValue { id, version: None })).into()
+    cell(Kind::Link(LinkValue { id, revision: None })).into()
 }
 
 async fn table(pool: &DatabaseContext, profile: &str, name: &str, columns: Vec<ColumnDefinition>) {
@@ -191,7 +191,7 @@ async fn hidden_tables_consume_neither_page_slots_nor_offsets() {
 
 #[tokio::test]
 #[parallel(db)]
-async fn full_text_tracks_freeze_release_and_batch_seal_revisions() {
+async fn full_text_tracks_lock_release_and_batch_seal_revisions() {
     let pool = setup_isolated_db().await;
     let _ = server::auth::rbac::init_rbac(&pool).await;
     let profile = crate::common::unique_profile_name();
@@ -212,10 +212,10 @@ async fn full_text_tracks_freeze_release_and_batch_seal_revisions() {
         assert_eq!(found(&service, request.clone()).await, [("bills".into(), id)]);
     };
     assert_visible().await;
-    let frozen = server::tables_data::freeze_row(&pool, &profile, "bills", id, revision, None, "review")
+    let locked = server::tables_data::add_manual_lock(&pool, &profile, "bills", id, revision, None, "review")
         .await.unwrap();
     assert_visible().await;
-    server::tables_data::unfreeze_row(&pool, &profile, "bills", id, frozen.row_revision, None, "done")
+    server::tables_data::remove_manual_lock(&pool, &profile, "bills", id, locked.row_revision, None, "done")
         .await.unwrap();
     assert_visible().await;
     crate::common::seal_test_rows(&pool, &profile, "bills", &[id]).await;
@@ -387,7 +387,7 @@ async fn child_counts_follow_the_stored_rows_before_the_index_does() {
     assert_counts([1, 0]).await;
 
     let (sender, _receiver) = mpsc::channel(100);
-    server::tables_data::retire_row(&pool, &profile, "lines", line, revision, None, "done", &sender)
+    server::tables_data::retire_record(&pool, &profile, "lines", line, revision, None, "done", &sender)
         .await.unwrap();
     assert_counts([0, 0]).await;
 }
@@ -440,12 +440,12 @@ async fn a_search_sent_on_the_index_notice_sees_the_new_edited_and_retired_row()
     let revision = async |id: i64| sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         r#"SELECT row_revision FROM "{profile}".bills WHERE id = $1"#,
     ))).bind(id).fetch_one(pool.pool()).await.unwrap();
-    server::tables_data::freeze_row(&pool, &profile, "bills", old, revision(old).await, None, "review")
+    server::tables_data::add_manual_lock(&pool, &profile, "bills", old, revision(old).await, None, "review")
         .await.unwrap();
     next_notice(&mut listener).await;
     assert_eq!(bills().await, [old, new]);
 
-    server::tables_data::retire_row(&pool, &profile, "bills", new, revision(new).await, None, "done", &sender)
+    server::tables_data::retire_record(&pool, &profile, "bills", new, revision(new).await, None, "done", &sender)
         .await.unwrap();
     next_notice(&mut listener).await;
     assert_eq!(bills().await, [old]);

@@ -85,7 +85,7 @@ impl Catalog {
         (enabled, entries)
     }
 
-    fn revision(&self, preferences: &Preferences) -> Result<String, Status> {
+    fn fingerprint(&self, preferences: &Preferences) -> Result<String, Status> {
         let ids: Vec<_> = self.0.iter().map(|entry| &entry.id).collect();
         let bytes = serde_json::to_vec(&(ids, preferences)).map_err(crate::error::internal)?;
         Ok(sha256_hex(&bytes))
@@ -118,7 +118,7 @@ impl Catalog {
             ordered_ids: selection.iter().map(|entry| entry.id.clone()).collect(),
             validators,
             rules_version: Release::current()?.version().into(),
-            revision: self.revision(preferences)?,
+            fingerprint: self.fingerprint(preferences)?,
             using_server_defaults: preferences.revision == 0,
         })
     }
@@ -131,7 +131,7 @@ impl Catalog {
         let previous = Preferences::read(db)
             .await
             .map_err(crate::error::database)?;
-        if request.expected_revision != self.revision(&previous)? {
+        if request.expected_fingerprint != self.fingerprint(&previous)? {
             return Err(stale());
         }
         let mut seen = HashSet::new();
@@ -307,7 +307,7 @@ mod tests {
         let save = |ordered_ids| api::SetLocalValidatorSettingsRequest {
             enabled: true,
             ordered_ids,
-            expected_revision: initial.revision.clone(),
+            expected_fingerprint: initial.fingerprint.clone(),
         };
         for ids in [
             vec![],
@@ -330,7 +330,7 @@ mod tests {
         );
         let saved = catalog.save(&db, request.clone()).await.unwrap();
         assert!(!saved.using_server_defaults);
-        assert_ne!(saved.revision, initial.revision);
+        assert_ne!(saved.fingerprint, initial.fingerprint);
         assert_eq!(
             catalog.save(&db, request).await.unwrap_err().code(),
             Code::Aborted
@@ -342,7 +342,7 @@ mod tests {
         let reorder = api::SetLocalValidatorSettingsRequest {
             enabled: true,
             ordered_ids: vec![second.id.clone(), first.id.clone()],
-            expected_revision: saved.revision,
+            expected_fingerprint: saved.fingerprint,
         };
         let saved = catalog.save(&db, reorder).await.unwrap();
         assert_eq!(
@@ -359,7 +359,7 @@ mod tests {
         let disabled = api::SetLocalValidatorSettingsRequest {
             enabled: false,
             ordered_ids: vec![second.id.clone()],
-            expected_revision: saved.revision,
+            expected_fingerprint: saved.fingerprint,
         };
         let settings = catalog.save(&db, disabled).await.unwrap();
         assert!(!settings.enabled);

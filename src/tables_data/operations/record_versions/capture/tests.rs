@@ -112,7 +112,7 @@ async fn define(
 }
 
 fn link(id: i64) -> Kind {
-    Kind::Link(LinkValue { id, version: None })
+    Kind::Link(LinkValue { id, revision: None })
 }
 
 async fn write(
@@ -332,7 +332,7 @@ async fn replacing_the_last_link_projection_cannot_relabel_an_older_acceptance(p
     ).bind(goods.table_definition_id).fetch_one(db.pool()).await.unwrap();
     put_table_definition(&db, PutTableDefinitionRequest {
         profile_name: PROFILE.into(), table_name: "goods".into(), new_table_name: "goods".into(),
-        remove_column_ids: vec![old_id], expected_row_version: revision, ..Default::default()
+        remove_column_ids: vec![old_id], expected_table_revision: revision, ..Default::default()
     }).await.unwrap();
     add_table_columns(&db, AddTableColumnsRequest {
         profile_name: PROFILE.into(), table_name: "goods".into(), columns: vec![projected("note")], ..Default::default()
@@ -1273,7 +1273,7 @@ async fn an_invoice_made_from_an_order_includes_both_trees_but_not_another_firm_
     }
     record_versions::configure(
         db.pool(),
-        wire::VersionHook {
+        wire::VersionActions {
             profile_name: PROFILE.into(),
             table_name: "orders".into(),
             manual: true,
@@ -1304,7 +1304,7 @@ async fn an_invoice_made_from_an_order_includes_both_trees_but_not_another_firm_
         profile_name: PROFILE.into(),
         table_name: "orders".into(),
         id: order,
-        snapshot_id: info.snapshot_id,
+        version_id: info.version_id,
     };
     let table = orders.table_definition_id;
     let before = record_versions::open(db.pool(), "accountant", table, read.clone())

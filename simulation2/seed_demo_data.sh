@@ -90,11 +90,11 @@ stage_table() {
   revision="$(grpcurl -plaintext -H "authorization: $IMPORTER_BEARER" \
     -d "{\"profile_name\":\"$PROFILE\",\"table_name\":\"$table_name\"}" \
     "$SERVER" kompress.table_structure.TableStructureService/GetTableImportDescriptor \
-    | jq -er '.tableRevision')"
+    | jq -er '.importRevision')"
   generate_rows "$table_name" \
     | jq -cn --arg import_id "$import_id" --arg table_name "$table_name" \
         --argjson revision "$revision" \
-        '{import_id:$import_id,table_name:$table_name,expected_table_revision:$revision,rows:input}' \
+        '{import_id:$import_id,table_name:$table_name,expected_import_revision:$revision,rows:input}' \
     | grpcurl -plaintext -H "authorization: $IMPORTER_BEARER" -d @ \
         "$SERVER" kompress.tables_data.TablesData/StageTableDataImport >/dev/null
 }

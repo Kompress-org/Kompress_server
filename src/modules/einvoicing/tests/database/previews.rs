@@ -15,7 +15,7 @@ async fn a_missing_buyer_name_can_still_be_filled_in_after_the_preview(pool: sql
     let (buyer_xml, _) = customer.split_once("</cac:AccountingCustomerParty>").unwrap();
     assert!(!buyer_xml.contains("RegistrationName"));
     assert_ne!(seen.review_sha256, complete.review_sha256);
-    assert_eq!(record_state(&db, PROFILE, id).await, (RowFreezeState::Open, RecordDelivery::None));
+    assert_eq!(record_state(&db, PROFILE, id).await, (RecordLockState::Open, RecordDelivery::None));
     type_over(&db, "einvoice_adresar", buyer, &[("Nazov", "Odberateľ a.s.")]).await;
     assert_eq!(preview(&db, PROFILE, id).await.unwrap().xml, EXPECTED);
 }
@@ -28,7 +28,7 @@ async fn self_billed_documents_skip_the_local_validator(pool: sqlx::PgPool) {
     for (record, code) in [(invoice, "389"), (note, "261")] {
         type_over(&db, "einvoices", record, &[("Type code", code)]).await;
         let seen = preview(&db, PROFILE, record).await.unwrap();
-        assert!(seen.can_issue && !seen.requires_validation_override, "{:?}", seen.issues);
+        assert!(seen.can_issue && !seen.requires_validation_override, "{:?}", seen.problems);
         assert!(seen.official_validation.is_none());
         let document = crate::modules::xml::parse(&seen.xml).unwrap();
         assert!(!presets::is_peppol_billing(&document), "{code}");
@@ -94,7 +94,7 @@ async fn a_type_without_a_layout_has_no_xml_and_still_prints(pool: sqlx::PgPool)
     ] {
         type_over(&db, "einvoices", id, &[("Type code", code)]).await;
         let seen = preview(&db, PROFILE, id).await.unwrap();
-        assert!(seen.can_issue && seen.xml.is_empty() && seen.issues.is_empty(), "{seen:?}");
+        assert!(seen.can_issue && seen.xml.is_empty() && seen.problems.is_empty(), "{seen:?}");
         assert_eq!((seen.xml_unavailable, seen.issue_date.as_str()), (reason, "2027-01-05"));
         let listed = prepared::page(&db, rbac::SUPERADMIN, &api::ListPreparedInvoicesRequest {
             profile_name: PROFILE.into(), before_id: 0,

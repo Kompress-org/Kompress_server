@@ -67,14 +67,14 @@ pub(super) async fn templates(
         let Attached {
             profile,
             template,
-            version,
+            template_revision_id,
             format,
             ..
         } = attached;
         templates.push(api::InvoiceTemplate {
             profile_name: profile,
             template_name: template,
-            template_version_id: version,
+            template_revision_id,
             format: common::proto::kompress::document_data::DocumentFormat::from(format).into(),
             may_use,
         });

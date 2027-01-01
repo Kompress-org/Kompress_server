@@ -56,7 +56,7 @@ async fn renamed(db: &DatabaseContext, profile: &str, column: &api::Column) {
         proto::SetColumnPresentationRequest {
             profile_name: profile.into(),
             table_name: table.name.clone(),
-            expected_row_version: revision,
+            expected_table_revision: revision,
             columns: columns
                 .into_iter()
                 .map(|(column_id, alias)| proto::ColumnPresentation {

@@ -32,7 +32,7 @@ pub(super) async fn lock_table(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
     table_name: &str,
-    expected_row_version: i64,
+    expected_table_revision: i64,
 ) -> Result<crate::catalog::shared::table_resolution::ResolvedTable, Status> {
     let profile_name = validate_profile_scope(profile_name)?;
     if is_reserved_schema(&profile_name) {
@@ -43,7 +43,7 @@ pub(super) async fn lock_table(
     }
     let table_name =
         validate_table_identifier(table_name, TableIdentifierKind::UserTable)?;
-    if expected_row_version < 1 {
+    if expected_table_revision < 1 {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-4329f0cb8921",
@@ -63,12 +63,12 @@ pub(super) async fn lock_table(
     .await
     .map_err(|error| crate::error::internal_with("Table lookup failed", error))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
-    if row_revision != expected_row_version {
+    if row_revision != expected_table_revision {
         return Err(crate::i18n::status_args(
             tonic::Code::FailedPrecondition,
             "server-template-7354ec7031c8",
             &[
-                ("v0", format!("{}", expected_row_version)),
+                ("v0", format!("{}", expected_table_revision)),
                 ("v1", format!("{}", row_revision)),
             ],
         ));
@@ -85,8 +85,8 @@ pub async fn set_table_indexes(
         .begin()
         .await
         .map_err(|error| crate::error::internal_with("Failed to start transaction", error))?;
-    let resolved = lock_table(&mut tx, &request.profile_name, &request.table_name, request.expected_row_version).await?;
-    let (indexes, row_version) = store_table_indexes(&mut tx, &resolved, request.indexes).await?;
+    let resolved = lock_table(&mut tx, &request.profile_name, &request.table_name, request.expected_table_revision).await?;
+    let (indexes, table_revision) = store_table_indexes(&mut tx, &resolved, request.indexes).await?;
 
     schema_change.commit(tx).await.map_err(|error| {
         crate::error::internal_with("Failed to commit transaction", error)
@@ -95,12 +95,12 @@ pub async fn set_table_indexes(
     Ok(SetTableIndexesResponse {
         success: true,
         indexes,
-        row_version,
+        table_revision,
     })
 }
 
 /// Makes a table's manual indexes exactly `requested`, display names in the
-/// order they are kept, and returns them with the table's new row version.
+/// order they are kept, and returns them with the table's new revision.
 pub(crate) async fn store_table_indexes(
     tx: &mut Transaction<'_, Postgres>,
     resolved: &crate::catalog::shared::table_resolution::ResolvedTable,
@@ -262,7 +262,7 @@ pub(crate) async fn store_table_indexes(
     let indexes_json = serde_json::to_value(&requested_indexes).map_err(|error| {
         crate::error::internal(format!("Failed to serialize table indexes: {error}"))
     })?;
-    let row_version = sqlx::query_scalar!(
+    let table_revision = sqlx::query_scalar!(
         r#"UPDATE table_definitions
            SET indexes = $1
            WHERE id = $2
@@ -274,5 +274,5 @@ pub(crate) async fn store_table_indexes(
     .await
     .map_err(|error| crate::error::internal_with("Failed to update table indexes", error))?;
 
-    Ok((requested_indexes, row_version))
+    Ok((requested_indexes, table_revision))
 }

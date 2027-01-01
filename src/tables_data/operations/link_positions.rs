@@ -189,7 +189,7 @@ pub(crate) async fn projected_position(
             position = pin.links.remove(key);
         } else {
             if only_new && !data.contains_key(&parent.key)
-                && !matches!(cell, Cell::Link { version: Some(_), .. })
+                && !matches!(cell, Cell::Link { revision: Some(_), .. })
             {
                 return Ok(None);
             }

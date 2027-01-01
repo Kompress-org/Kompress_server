@@ -22,7 +22,7 @@ pub(super) struct Invoice {
     /// What finds the invoice in the postman's list.
     pub search: Option<String>,
     pub received: Option<Timestamp>,
-    pub revision: Option<Uuid>,
+    pub answer_token: Option<Uuid>,
     pub journal: Journal,
     pub history_read: api::InvoiceHistoryRead,
     /// Why the postman could not be asked.
@@ -115,7 +115,7 @@ impl Invoice {
             remote: row.get("provider_document_id"),
             search,
             received: super::super::received::receipt_time(&metadata),
-            revision: row.get("revision"),
+            answer_token: row.get("revision"),
             journal,
             history_read: api::InvoiceHistoryRead::Unspecified,
             problem: None,
@@ -169,19 +169,19 @@ impl Invoice {
         }
         storage::lock_receiver(&mut tx, self.schema, &self.channel).await?;
         let (approval, updated) = self.lock(&mut tx).await?;
-        let version = sqlx::query_scalar::<_, Uuid>(
+        let answer_token = sqlx::query_scalar::<_, Uuid>(
             "SELECT revision FROM einvoicing_invoice_answers WHERE inbox_id = $1",
         )
         .bind(self.id)
         .fetch_optional(&mut *tx)
         .await
         .map_err(crate::error::database)?;
-        if version != self.revision || approval != self.approval || updated != self.updated {
+        if answer_token != self.answer_token || approval != self.approval || updated != self.updated {
             return Err(postman::changed());
         }
         let decided = !matches!(save, Save::HistoryOnly)
             && approval != Some(wire::approval(journal.decision.approval) as i32);
-        if version.is_none() || journal != self.journal || decided {
+        if answer_token.is_none() || journal != self.journal || decided {
             match save {
                 Save::WithDecision | Save::Message(_) => self.persist(&mut tx, journal).await?,
                 Save::HistoryOnly => self.save_history(&mut tx, journal).await?,
@@ -324,13 +324,13 @@ impl Invoice {
         connection: &mut PgConnection,
         journal: Journal,
     ) -> Result<(), Status> {
-        let revision = Uuid::new_v4();
+        let answer_token = Uuid::new_v4();
         sqlx::query(
             "INSERT INTO einvoicing_invoice_answers (inbox_id, revision, journal) VALUES ($1, $2, $3)
              ON CONFLICT (inbox_id) DO UPDATE SET revision = EXCLUDED.revision, journal = EXCLUDED.journal",
-        ).bind(self.id).bind(revision).bind(Json(&journal))
+        ).bind(self.id).bind(answer_token).bind(Json(&journal))
          .execute(connection).await.map_err(crate::error::database)?;
-        self.revision = Some(revision);
+        self.answer_token = Some(answer_token);
         self.journal = journal;
         Ok(())
     }

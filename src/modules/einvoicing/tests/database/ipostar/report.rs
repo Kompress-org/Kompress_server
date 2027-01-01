@@ -10,14 +10,14 @@ pub(super) fn redact(text: String) -> String {
     }
 }
 
-pub(super) fn issues(preview: &api::OutgoingInvoicePreview) -> String {
+pub(super) fn problems(preview: &api::OutgoingInvoicePreview) -> String {
     let mut details = String::new();
-    for issue in &preview.issues {
-        details.push_str(&format!("\n  {}: {}", issue.path, issue.message));
+    for problem in &preview.problems {
+        details.push_str(&format!("\n  {}: {}", problem.path, problem.message));
     }
     if let Some(report) = &preview.official_validation {
-        for issue in &report.issues {
-            details.push_str(&format!("\n  {}: {}", issue.rule_id, issue.message));
+        for problem in &report.problems {
+            details.push_str(&format!("\n  {}: {}", problem.rule_id, problem.message));
         }
     }
     details

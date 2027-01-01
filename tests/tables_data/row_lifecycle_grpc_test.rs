@@ -3,8 +3,8 @@ use common::proto::kompress::table_definition::{
     TableLifecyclePolicy, TableProfileApprovalPolicy, table_definition_server::TableDefinition,
 };
 use common::proto::kompress::tables_data::{
-    ListRowAuditEventsRequest, ListSchemaAuditEventsRequest, OwnerMove, PostTableDataRequest,
-    RowAuditEventKind, RowFreezeState, RowLifecycleActionRequest, RowLifecycleActionResponse,
+    ListRecordAuditEventsRequest, ListProfileAuditEventsRequest, OwnerMove, PostTableDataRequest,
+    AuditEventKind, RecordLockState, RecordLifecycleActionRequest, RecordLifecycleActionResponse,
     tables_data_server::TablesData,
 };
 use server::auth::{jwt::Claims, rbac};
@@ -67,7 +67,7 @@ impl Fixture {
 
     pub(super) async fn refresh_link(&self, table: &str, id: i64, link: &str, destination: i64, version: i64) {
         use common::proto::kompress::common::{CellValue, LinkValue, cell_value::Kind};
-        let selection = CellValue { kind: Some(Kind::Link(LinkValue { id: destination, version: Some(version) })) };
+        let selection = CellValue { kind: Some(Kind::Link(LinkValue { id: destination, revision: Some(version) })) };
         self.review_link(table, id, link, selection, None).await;
     }
 
@@ -213,7 +213,7 @@ async fn table_policy_round_trips_public_aliases_and_enforces_rbac() {
             nonnegative_ledger_columns: vec!["PAID".into(), "paid".into()],
             ..policy.clone()
         }),
-        expected_row_version: initial.table_revision,
+        expected_table_revision: initial.table_revision,
     };
     assert_code(
         service
@@ -311,11 +311,11 @@ async fn table_policy_round_trips_public_aliases_and_enforces_rbac() {
         ..policy
     };
     assert_eq!(got.policy.as_ref(), Some(&renamed_policy));
-    assert_eq!(got.table_revision, renamed.row_version);
+    assert_eq!(got.table_revision, renamed.table_revision);
 
     let set = SetTableLifecyclePolicyRequest {
         policy: Some(renamed_policy.clone()),
-        expected_row_version: renamed.row_version,
+        expected_table_revision: renamed.table_revision,
         ..set
     };
     for invalid_alias in ["Order link", "unknown", &physical_link] {
@@ -355,13 +355,13 @@ async fn table_policy_round_trips_public_aliases_and_enforces_rbac() {
 }
 
 fn assert_transition(
-    response: &RowLifecycleActionResponse,
+    response: &RecordLifecycleActionResponse,
     prev_revision: i64,
-    state: RowFreezeState,
+    state: RecordLockState,
     retired: bool,
 ) {
     assert!(response.row_revision > prev_revision, "{response:?}");
-    assert_eq!(response.freeze_state(), state);
+    assert_eq!(response.lock_state(), state);
     if retired {
         response
             .retired_at
@@ -387,7 +387,7 @@ async fn retirement_can_be_browsed_and_owned_rows_explain_their_restriction() {
     let writer = crate::common::data_writer(&f.pool, &f.profile).await;
     let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
     let get = GetTableDataRequest { profile_name: f.profile.clone(), table_name: "lines".into(), id: child };
-    let retired = service.retire_row(authenticated(writer, RowLifecycleActionRequest {
+    let retired = service.retire_record(authenticated(writer, RecordLifecycleActionRequest {
         profile_name: f.profile.clone(), table_name: "orders".into(), id,
         expected_revision: f.revision("orders", id).await, reason: String::new(),
         ..Default::default()
@@ -472,7 +472,7 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
         indexer_tx: fixture.indexer.clone(),
     };
     let revision = fixture.revision(table, id).await;
-    let action = |expected_revision, reason: &str| RowLifecycleActionRequest {
+    let action = |expected_revision, reason: &str| RecordLifecycleActionRequest {
         profile_name: fixture.profile.clone(),
         table_name: table.into(),
         id,
@@ -482,9 +482,9 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
     };
     assert_code(
         service
-            .freeze_row(authenticated(
+            .add_manual_lock(authenticated(
                 writer,
-                RowLifecycleActionRequest {
+                RecordLifecycleActionRequest {
                     id: 0,
                     ..action(revision, "invalid")
                 },
@@ -494,71 +494,71 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
     );
     assert_code(
         service
-            .freeze_row(authenticated(reader, action(revision, "freeze")))
+            .add_manual_lock(authenticated(reader, action(revision, "lock")))
             .await,
         Code::PermissionDenied,
     );
     assert_code(
         service
-            .retire_row(authenticated(reader, action(revision, "retire")))
+            .retire_record(authenticated(reader, action(revision, "retire")))
             .await,
         Code::PermissionDenied,
     );
     assert_code(
         service
-            .freeze_row(authenticated(admin, action(revision, "freeze")))
+            .add_manual_lock(authenticated(admin, action(revision, "lock")))
             .await,
         Code::PermissionDenied,
     );
 
-    let frozen = service
-        .freeze_row(authenticated(writer, action(revision, "freeze")))
+    let locked = service
+        .add_manual_lock(authenticated(writer, action(revision, "lock")))
         .await
         .unwrap()
         .into_inner();
-    assert_transition(&frozen, revision, RowFreezeState::Frozen, false);
+    assert_transition(&locked, revision, RecordLockState::Locked, false);
     assert_code(
         service
-            .unfreeze_row(authenticated(writer, action(revision, "stale revision")))
+            .remove_manual_lock(authenticated(writer, action(revision, "stale revision")))
             .await,
         Code::FailedPrecondition,
     );
-    let unfrozen = service
-        .unfreeze_row(authenticated(
+    let unlocked = service
+        .remove_manual_lock(authenticated(
             writer,
-            action(frozen.row_revision, "  amend  "),
+            action(locked.row_revision, "  amend  "),
         ))
         .await
         .unwrap()
         .into_inner();
-    assert_transition(&unfrozen, frozen.row_revision, RowFreezeState::Open, false);
+    assert_transition(&unlocked, locked.row_revision, RecordLockState::Open, false);
     let retired = service
-        .retire_row(authenticated(
+        .retire_record(authenticated(
             writer,
-            action(unfrozen.row_revision, "retire"),
+            action(unlocked.row_revision, "retire"),
         ))
         .await
         .unwrap()
         .into_inner();
     assert_transition(
         &retired,
-        unfrozen.row_revision,
-        RowFreezeState::Frozen,
+        unlocked.row_revision,
+        RecordLockState::Locked,
         true,
     );
     let restored = service
-        .unretire_row(authenticated(
+        .restore_record(authenticated(
             writer,
             action(retired.row_revision, "restore"),
         ))
         .await
         .unwrap()
         .into_inner();
-    assert_transition(&restored, retired.row_revision, RowFreezeState::Open, false);
+    assert_transition(&restored, retired.row_revision, RecordLockState::Open, false);
     service
-        .freeze_row(authenticated(
+        .add_manual_lock(authenticated(
             writer,
-            RowLifecycleActionRequest {
+            RecordLifecycleActionRequest {
                 profile_name: other_profile.clone(),
                 ..action(other_row.row_revision, "other profile")
             },
@@ -566,7 +566,7 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
         .await
         .unwrap();
 
-    let row_query = ListRowAuditEventsRequest {
+    let row_query = ListRecordAuditEventsRequest {
         profile_name: fixture.profile.clone(),
         table_name: table.into(),
         id,
@@ -574,9 +574,9 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
     };
     assert_code(
         service
-            .list_row_audit_events(authenticated(
+            .list_record_audit_events(authenticated(
                 reader,
-                ListRowAuditEventsRequest {
+                ListRecordAuditEventsRequest {
                     profile_name: other_profile.clone(),
                     ..row_query.clone()
                 },
@@ -586,9 +586,9 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
     );
     assert_code(
         service
-            .list_row_audit_events(authenticated(
+            .list_record_audit_events(authenticated(
                 reader,
-                ListRowAuditEventsRequest {
+                ListRecordAuditEventsRequest {
                     id: -1,
                     ..row_query.clone()
                 },
@@ -597,16 +597,16 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
         Code::InvalidArgument,
     );
     let all = service
-        .list_row_audit_events(authenticated(reader, row_query.clone()))
+        .list_record_audit_events(authenticated(reader, row_query.clone()))
         .await
         .unwrap()
         .into_inner()
         .events;
     let expected = [
-        (RowAuditEventKind::RowUnretired, restored, "restore"),
-        (RowAuditEventKind::RowRetired, retired, "retire"),
-        (RowAuditEventKind::RowUnfrozen, unfrozen, "amend"),
-        (RowAuditEventKind::RowFrozen, frozen, "freeze"),
+        (AuditEventKind::RecordRestored, restored, "restore"),
+        (AuditEventKind::RecordRetired, retired, "retire"),
+        (AuditEventKind::RecordUnlocked, unlocked, "amend"),
+        (AuditEventKind::RecordLocked, locked, "lock"),
     ];
     assert_eq!(all.len(), expected.len());
     let writer_id = writer.to_string();
@@ -622,9 +622,9 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
         assert!(details["resulting_freeze_state"].is_string());
     }
     let latest = service
-        .list_row_audit_events(authenticated(
+        .list_record_audit_events(authenticated(
             reader,
-            ListRowAuditEventsRequest {
+            ListRecordAuditEventsRequest {
                 limit: 2,
                 ..row_query
             },
@@ -635,22 +635,22 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
         .events;
     assert_eq!(latest, all[..2]);
 
-    let schema_query = ListSchemaAuditEventsRequest {
+    let schema_query = ListProfileAuditEventsRequest {
         profile_name: fixture.profile.clone(),
-        event_kind: RowAuditEventKind::Unspecified.into(),
+        event_kind: AuditEventKind::Unspecified.into(),
         limit: 2,
     };
     assert_code(
         service
-            .list_schema_audit_events(authenticated(reader, schema_query.clone()))
+            .list_profile_audit_events(authenticated(reader, schema_query.clone()))
             .await,
         Code::PermissionDenied,
     );
     assert_code(
         service
-            .list_schema_audit_events(authenticated(
+            .list_profile_audit_events(authenticated(
                 writer,
-                ListSchemaAuditEventsRequest {
+                ListProfileAuditEventsRequest {
                     profile_name: other_profile.clone(),
                     ..schema_query.clone()
                 },
@@ -660,9 +660,9 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
     );
     assert_code(
         service
-            .list_schema_audit_events(authenticated(
+            .list_profile_audit_events(authenticated(
                 admin,
-                ListSchemaAuditEventsRequest {
+                ListProfileAuditEventsRequest {
                     event_kind: i32::MAX,
                     ..schema_query.clone()
                 },
@@ -678,9 +678,9 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
         };
         assert_code(
             service
-                .list_schema_audit_events(authenticated(
+                .list_profile_audit_events(authenticated(
                     admin,
-                    ListSchemaAuditEventsRequest {
+                    ListProfileAuditEventsRequest {
                         profile_name: profile_name.into(),
                         ..schema_query.clone()
                     },
@@ -690,18 +690,18 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
         );
     }
     let schema_latest = service
-        .list_schema_audit_events(authenticated(writer, schema_query.clone()))
+        .list_profile_audit_events(authenticated(writer, schema_query.clone()))
         .await
         .unwrap()
         .into_inner()
         .events;
     assert_eq!(schema_latest, latest);
-    let frozen_only = ListSchemaAuditEventsRequest {
-        event_kind: RowAuditEventKind::RowFrozen.into(),
+    let locked_only = ListProfileAuditEventsRequest {
+        event_kind: AuditEventKind::RecordLocked.into(),
         ..schema_query
     };
     let filtered = service
-        .list_schema_audit_events(authenticated(writer, frozen_only.clone()))
+        .list_profile_audit_events(authenticated(writer, locked_only.clone()))
         .await
         .unwrap()
         .into_inner()
@@ -717,13 +717,13 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
         .unwrap();
     {
         let mut conn = fixture.pool.acquire().await.unwrap();
-        server::tables_data::audit_events::record_row_audit_event(
+        server::tables_data::audit_events::record_audit_event(
             &mut conn,
-            server::tables_data::audit_events::RowAuditEventSpec {
+            server::tables_data::audit_events::AuditEventSpec {
                 schema_id,
                 table_definition_id: None,
                 row_id: None,
-                event_kind: server::tables_data::audit_events::RowAuditEventKind::PeriodClosed,
+                event_kind: server::tables_data::audit_events::AuditEventKind::PeriodClosed,
                 actor_id: Some(admin),
                 row_revision: None,
                 version_number: None,
@@ -735,11 +735,11 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
         .unwrap();
     }
     let writer_visible = service
-        .list_schema_audit_events(authenticated(
+        .list_profile_audit_events(authenticated(
             writer,
-            ListSchemaAuditEventsRequest {
+            ListProfileAuditEventsRequest {
                 profile_name: fixture.profile.clone(),
-                event_kind: RowAuditEventKind::Unspecified.into(),
+                event_kind: AuditEventKind::Unspecified.into(),
                 limit: 50,
             },
         ))
@@ -750,15 +750,15 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
     assert!(
         writer_visible
             .iter()
-            .all(|event| event.event_kind() != RowAuditEventKind::PeriodClosed)
+            .all(|event| event.event_kind() != AuditEventKind::PeriodClosed)
     );
     assert_code(
         service
-            .list_schema_audit_events(authenticated(
+            .list_profile_audit_events(authenticated(
                 writer,
-                ListSchemaAuditEventsRequest {
+                ListProfileAuditEventsRequest {
                     profile_name: fixture.profile.clone(),
-                    event_kind: RowAuditEventKind::PeriodClosed.into(),
+                    event_kind: AuditEventKind::PeriodClosed.into(),
                     limit: 50,
                 },
             ))
@@ -766,11 +766,11 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
         Code::PermissionDenied,
     );
     let admin_accounting = service
-        .list_schema_audit_events(authenticated(
+        .list_profile_audit_events(authenticated(
             admin,
-            ListSchemaAuditEventsRequest {
+            ListProfileAuditEventsRequest {
                 profile_name: fixture.profile.clone(),
-                event_kind: RowAuditEventKind::PeriodClosed.into(),
+                event_kind: AuditEventKind::PeriodClosed.into(),
                 limit: 50,
             },
         ))
@@ -781,15 +781,15 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
     assert_eq!(admin_accounting.len(), 1);
     assert_eq!(
         admin_accounting[0].event_kind(),
-        RowAuditEventKind::PeriodClosed
+        AuditEventKind::PeriodClosed
     );
 
     let other = service
-        .list_schema_audit_events(authenticated(
+        .list_profile_audit_events(authenticated(
             admin,
-            ListSchemaAuditEventsRequest {
+            ListProfileAuditEventsRequest {
                 profile_name: other_profile,
-                ..frozen_only
+                ..locked_only
             },
         ))
         .await
@@ -797,7 +797,7 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
         .into_inner()
         .events;
     assert_eq!(other.len(), 1);
-    assert_eq!(other[0].event_kind(), RowAuditEventKind::RowFrozen);
+    assert_eq!(other[0].event_kind(), AuditEventKind::RecordLocked);
     assert_eq!(other[0].row_id, Some(id));
     assert_ne!(other[0].table_definition_id, all[3].table_definition_id);
     assert_eq!(other[0].reason, "other profile");
@@ -817,7 +817,7 @@ async fn manual_unlock_refuses_outdated_reviews() {
     ]).await;
     let customer = f.post("customers", vec![("city", text("Bratislava"))]).await.unwrap();
     let id = f.post("orders", vec![("customer", link_cell(customer))]).await.unwrap();
-    f.freeze("orders", id).await.unwrap();
+    f.lock("orders", id).await.unwrap();
     f.put("customers", customer, vec![("city", text("Prague"))]).await.unwrap();
     let writer = crate::common::data_writer(&f.pool, &f.profile).await;
     let reader = actor(&f, "lookup_reader", rbac::GUEST).await;
@@ -825,25 +825,25 @@ async fn manual_unlock_refuses_outdated_reviews() {
     reload_permissions(&f).await;
     let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
     let revision = f.revision("orders", id).await;
-    let mut request = RowLifecycleActionRequest {
+    let mut request = RecordLifecycleActionRequest {
         profile_name: f.profile.clone(), table_name: "orders".into(), id,
         expected_revision: revision, ..Default::default()
     };
-    assert_code(service.preview_unfreeze_row(authenticated(reader, request.clone())).await, Code::PermissionDenied);
-    let preview = service.preview_unfreeze_row(authenticated(writer, request.clone())).await.unwrap().into_inner();
+    assert_code(service.preview_remove_manual_lock(authenticated(reader, request.clone())).await, Code::PermissionDenied);
+    let preview = service.preview_remove_manual_lock(authenticated(writer, request.clone())).await.unwrap().into_inner();
     let change = preview.records[0].changes.iter().find(|field| field.column == "Delivery city").unwrap();
     assert_eq!(change.before, Some(text("Bratislava")));
     assert_eq!(change.after, Some(text("Prague")));
     request.preview_token = preview.preview_token;
-    assert_code(service.unfreeze_row(authenticated(reader, request.clone())).await, Code::PermissionDenied);
+    assert_code(service.remove_manual_lock(authenticated(reader, request.clone())).await, Code::PermissionDenied);
     f.put("customers", customer, vec![("city", text("Vienna"))]).await.unwrap();
-    assert_code(service.unfreeze_row(authenticated(writer, request.clone())).await, Code::Aborted);
+    assert_code(service.remove_manual_lock(authenticated(writer, request.clone())).await, Code::Aborted);
     assert_eq!(f.revision("orders", id).await, revision);
     assert_eq!(f.read("orders", id, "Delivery city").await, "Bratislava");
     request.preview_token.clear();
-    let preview = service.preview_unfreeze_row(authenticated(writer, request.clone())).await.unwrap().into_inner();
+    let preview = service.preview_remove_manual_lock(authenticated(writer, request.clone())).await.unwrap().into_inner();
     request.preview_token = preview.preview_token;
-    service.unfreeze_row(authenticated(writer, request)).await.unwrap();
+    service.remove_manual_lock(authenticated(writer, request)).await.unwrap();
     assert_eq!(f.read("orders", id, "Delivery city").await, "Vienna");
 }
 
@@ -862,7 +862,7 @@ async fn unlocking_an_owner_requires_permission_on_each_changed_child() {
     f.set_policy("lines", owned_by("order")).await.unwrap();
     let id = f.post("orders", vec![("title", text("first"))]).await.unwrap();
     let line = f.post("lines", vec![("order", link_cell(id)), ("product", link_cell(product))]).await.unwrap();
-    f.freeze("orders", id).await.unwrap();
+    f.lock("orders", id).await.unwrap();
     f.put("products", product, vec![("name", text("second"))]).await.unwrap();
     let writer = crate::common::data_writer(&f.pool, &f.profile).await;
     let editor = actor(&f, "restore_editor", "accountant").await;
@@ -871,18 +871,18 @@ async fn unlocking_an_owner_requires_permission_on_each_changed_child() {
     }
     reload_permissions(&f).await;
     let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
-    let request = RowLifecycleActionRequest {
+    let request = RecordLifecycleActionRequest {
         profile_name: f.profile.clone(), table_name: "orders".into(), id,
         expected_revision: f.revision("orders", id).await, ..Default::default()
     };
-    assert_code(service.preview_unfreeze_row(authenticated(editor, request.clone())).await, Code::PermissionDenied);
-    let review = service.preview_unfreeze_row(authenticated(writer, request.clone())).await.unwrap().into_inner();
+    assert_code(service.preview_remove_manual_lock(authenticated(editor, request.clone())).await, Code::PermissionDenied);
+    let review = service.preview_remove_manual_lock(authenticated(writer, request.clone())).await.unwrap().into_inner();
     assert_eq!(review.records.len(), 1);
     assert_eq!(review.records[0].id, line);
     assert_eq!(review.records[0].table_name, "lines");
-    let confirmed = RowLifecycleActionRequest { preview_token: review.preview_token, ..request };
-    assert_code(service.unfreeze_row(authenticated(editor, confirmed.clone())).await, Code::PermissionDenied);
-    service.unfreeze_row(authenticated(writer, confirmed)).await.unwrap();
+    let confirmed = RecordLifecycleActionRequest { preview_token: review.preview_token, ..request };
+    assert_code(service.remove_manual_lock(authenticated(editor, confirmed.clone())).await, Code::PermissionDenied);
+    service.remove_manual_lock(authenticated(writer, confirmed)).await.unwrap();
 }
 
 fn duplicate_confirmation(
@@ -1127,7 +1127,7 @@ async fn duplicate_reviews_copied_terms_remaps_descendants_and_rejects_stale_pre
         Code::FailedPrecondition);
     assert_eq!(duplicate_ids(&f, "orders").await, [order]);
 
-    f.freeze("orders", order).await.unwrap();
+    f.lock("orders", order).await.unwrap();
     args.expected_revision = f.revision("orders", order).await;
     args.preview_token.clear();
     let review = service.preview_record_duplicate(authenticated(writer, args.clone())).await.unwrap().into_inner();

@@ -219,7 +219,7 @@ pub(super) async fn action(
     issuing: bool,
 ) -> Result<Option<Closure>, Status> {
     let template: i64 = sqlx::query_scalar("SELECT template_id FROM doc_versions WHERE id = $1")
-        .bind(draft.template_version_id).fetch_one(&mut **tx).await.map_err(database)?;
+        .bind(draft.template_revision_id).fetch_one(&mut **tx).await.map_err(database)?;
     let Some(rule) = read(tx, draft.schema_id, template).await? else {
         return Ok(None);
     };

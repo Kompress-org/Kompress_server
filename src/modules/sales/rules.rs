@@ -334,7 +334,7 @@ async fn business_lock_columns(
 
 /// Mirrors a written document's state into its row lock, so every writer
 /// meets the same rule: a draft is open, a document on its way locks every
-/// business column but the state, and a terminal document is frozen.
+/// business column but the state, and a terminal document is locked.
 pub(super) async fn hold_document_lock(
     tx: &mut Transaction<'_, Postgres>,
     phase: RowPhase,
@@ -385,7 +385,7 @@ pub(super) async fn hold_document_lock(
     let lock = if state == SaleState::Draft {
         None
     } else if is_terminal(kind, state) {
-        Some(spec(RowLockLevel::Frozen, Vec::new(), "sales_document_final"))
+        Some(spec(RowLockLevel::Locked, Vec::new(), "sales_document_final"))
     } else {
         let business = business_lock_columns(tx, table, state_column.physical()).await?;
         (!business.is_empty())

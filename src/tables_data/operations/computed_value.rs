@@ -136,7 +136,7 @@ mod tests {
         for id in [9_007_199_254_740_993, i64::MAX] {
             assert_eq!(
                 computed(link(), ScriptValue::Decimal(id.into())).unwrap(),
-                Cell::Link { id, version: None }
+                Cell::Link { id, revision: None }
             );
         }
         assert!(computed(FieldType::Int, ScriptValue::Decimal(decimal("2147483648"))).is_err());
@@ -150,8 +150,8 @@ mod tests {
     #[test]
     fn a_link_read_by_a_script_is_a_link_again() {
         let link = || FieldType::Link("customers".into());
-        let read = Cell::Link { id: 7, version: Some(2) }.script_value(Some(&link())).unwrap();
-        assert_eq!(computed(link(), read).unwrap(), Cell::Link { id: 7, version: None });
+        let read = Cell::Link { id: 7, revision: Some(2) }.script_value(Some(&link())).unwrap();
+        assert_eq!(computed(link(), read).unwrap(), Cell::Link { id: 7, revision: None });
         assert!(computed(link(), ScriptValue::Text("KUPE SRO".into())).is_err());
         assert!(computed(link(), ScriptValue::Boolean(true)).is_err());
     }
@@ -219,9 +219,9 @@ mod tests {
         let link = mapping(FieldType::Link("rows".into()));
         let stored = Cell::Link {
             id: 7,
-            version: Some(2),
+            revision: Some(2),
         };
-        let computed = |id| Cell::Link { id, version: None };
+        let computed = |id| Cell::Link { id, revision: None };
         assert!(matches(stored.clone(), computed(7), &link).unwrap());
         assert!(!matches(stored.clone(), computed(8), &link).unwrap());
         assert!(matches(stored, Cell::Integer(7), &link).is_err());

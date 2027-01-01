@@ -248,9 +248,9 @@ pub(crate) async fn set_table_qr_input_config_public(
     profile_name: &str,
     table_name: &str,
     config: TableQrInputConfig,
-    expected_row_version: i64,
+    expected_table_revision: i64,
 ) -> Result<(TableQrInputConfig, i64), Status> {
-    if expected_row_version < 1 {
+    if expected_table_revision < 1 {
         return Err(crate::i18n::status(
             Code::InvalidArgument,
             "server-4329f0cb8921",
@@ -271,12 +271,12 @@ pub(crate) async fn set_table_qr_input_config_public(
     .await
     .map_err(crate::error::internal)?
     .ok_or_else(|| crate::i18n::status(Code::NotFound, "server-b654319287ec"))?;
-    if row_revision != expected_row_version {
+    if row_revision != expected_table_revision {
         return Err(crate::i18n::status_args(
             Code::FailedPrecondition,
             "server-template-7354ec7031c8",
             &[
-                ("v0", expected_row_version.to_string()),
+                ("v0", expected_table_revision.to_string()),
                 ("v1", row_revision.to_string()),
             ],
         ));
@@ -284,13 +284,13 @@ pub(crate) async fn set_table_qr_input_config_public(
 
     let (physical_config, public_config) =
         resolve_and_validate_in_tx(&mut tx, resolved.table_definition_id, &config).await?;
-    let row_version = store_qr_input_config(&mut tx, resolved.table_definition_id, &physical_config)
+    let table_revision = store_qr_input_config(&mut tx, resolved.table_definition_id, &physical_config)
         .await?
         .unwrap_or(row_revision);
     schema_change.commit(tx).await.map_err(|error| {
         crate::error::internal_with("Failed to commit transaction", error)
     })?;
-    Ok((public_config, row_version))
+    Ok((public_config, table_revision))
 }
 
 /// Drops any QR field mappings that pointed at columns being removed from the table.

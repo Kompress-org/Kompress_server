@@ -63,7 +63,7 @@ pub(crate) async fn stage(
     import_id: Uuid,
     actor_id: Uuid,
     table_name: &str,
-    expected_table_revision: i64,
+    expected_import_revision: i64,
     rows: Vec<TableDataImportRow>,
 ) -> Result<(i64, i64), Status> {
     if rows.is_empty() {
@@ -79,7 +79,7 @@ pub(crate) async fn stage(
             &[("v0", format!("{}", MAX_STAGE_ROWS))],
         ));
     }
-    if expected_table_revision <= 0 {
+    if expected_import_revision <= 0 {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-ea12b4dd2f14",
@@ -130,10 +130,10 @@ pub(crate) async fn stage(
         crate::error::internal_with("Failed to lock import table definition", error)
     })?
     .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-d9f084f222b7"))?;
-    if expected_table_revision != current_revision {
+    if expected_import_revision != current_revision {
         return Err(revision_changed(
             &resolved.table_name,
-            expected_table_revision,
+            expected_import_revision,
             current_revision,
         ));
     }
@@ -151,13 +151,13 @@ pub(crate) async fn stage(
         crate::error::internal_with("Failed to load staged table definition", error)
     })?;
     if let Some(staged_definition) = staged_definition {
-        let (table_definition_id, table_revision) =
+        let (table_definition_id, import_revision) =
             (staged_definition.table_definition_id, staged_definition.import_revision);
-        if table_definition_id != resolved.table_definition_id || table_revision != current_revision
+        if table_definition_id != resolved.table_definition_id || import_revision != current_revision
         {
             return Err(revision_changed(
                 &resolved.table_name,
-                table_revision,
+                import_revision,
                 current_revision,
             ));
         }

@@ -87,7 +87,7 @@ async fn put_table_definition_attempt(
         validate_table_identifier(&request.new_table_name, TableIdentifierKind::UserTable)?;
     let rename_requested = new_table_name != table_name;
     crate::capabilities::registry().validate_table_rename(&new_table_name)?;
-    if request.expected_row_version < 1 {
+    if request.expected_table_revision < 1 {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-4329f0cb8921",
@@ -162,7 +162,7 @@ async fn put_table_definition_attempt(
         &table_name,
         &new_table_name,
         rename_requested,
-        request.expected_row_version,
+        request.expected_table_revision,
         request.remove_column_ids,
         request.cascade_delete_interactions,
         prepared_additions,
@@ -180,7 +180,7 @@ async fn execute_put(
     table_name: &str,
     new_table_name: &str,
     rename_requested: bool,
-    expected_row_version: i64,
+    expected_table_revision: i64,
     mut remove_column_ids: Vec<i64>,
     cascade_delete_interactions: bool,
     prepared_additions: Option<PreparedPutAdditions>,
@@ -214,12 +214,12 @@ async fn execute_put(
         source.storage.as_ref(),
     )
     .require(common::proto::kompress::table_definition::CatalogFeature::ReplaceDefinition)?;
-    if table.row_revision != expected_row_version {
+    if table.row_revision != expected_table_revision {
         return Err(crate::i18n::status_args(
             tonic::Code::FailedPrecondition,
             "server-template-7354ec7031c8",
             &[
-                ("v0", format!("{}", expected_row_version)),
+                ("v0", format!("{}", expected_table_revision)),
                 ("v1", format!("{}", table.row_revision)),
             ],
         ));
@@ -304,18 +304,18 @@ async fn execute_put(
     crate::catalog::shared::link_paths::validate_definition(tx, table.id).await?;
     crate::search::enqueue_table_search_reindex(tx, &resolved.schema_name, new_table_name).await
         .map_err(crate::error::internal)?;
-    let row_version =
+    let table_revision =
         crate::catalog::repo::tables::row_revision_by_id(&mut **tx, table.id)
             .await
             .and_then(crate::catalog::repo::required)
             .map_err(|error| {
-                crate::error::internal_with("Failed to read new row version", error)
+                crate::error::internal_with("Failed to read new table revision", error)
             })?;
 
     Ok(PutTableDefinitionResponse {
         success: true,
         sql: sql_statements.join("\n"),
-        row_version,
+        table_revision,
         removed_column_ids: remove_column_ids,
     })
 }

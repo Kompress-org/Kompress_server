@@ -70,7 +70,7 @@ async fn required_can_change_on_a_populated_table_when_existing_values_are_prese
             table_name: "records".to_string(),
             column_id: code_id,
             required: true,
-            expected_row_version: 1,
+            expected_table_revision: 1,
         },
     )
     .await
@@ -91,13 +91,13 @@ async fn required_can_change_on_a_populated_table_when_existing_values_are_prese
             table_name: "records".to_string(),
             column_id: code_id,
             required: true,
-            expected_row_version: 1,
+            expected_table_revision: 1,
         },
     )
     .await
     .expect("required should be enabled after existing values are present");
     assert!(enabled.required);
-    assert_eq!(enabled.row_version, 2);
+    assert_eq!(enabled.table_revision, 2);
 
     let details = get_profile_details(
         &pool,
@@ -134,13 +134,13 @@ async fn required_can_change_on_a_populated_table_when_existing_values_are_prese
             table_name: "records".to_string(),
             column_id: code_id,
             required: false,
-            expected_row_version: 2,
+            expected_table_revision: 2,
         },
     )
     .await
     .expect("required should be removable from a populated table");
     assert!(!disabled.required);
-    assert_eq!(disabled.row_version, 3);
+    assert_eq!(disabled.table_revision, 3);
 
     let stale = set_column_required(
         &pool,
@@ -149,7 +149,7 @@ async fn required_can_change_on_a_populated_table_when_existing_values_are_prese
             table_name: "records".to_string(),
             column_id: code_id,
             required: true,
-            expected_row_version: 2,
+            expected_table_revision: 2,
         },
     )
     .await

@@ -134,7 +134,7 @@ async fn import_descriptor_is_the_complete_public_write_contract() {
     );
     assert_eq!(descriptor.table_name, "orders");
     assert!(descriptor.table_id > 0);
-    assert!(descriptor.table_revision > 0);
+    assert!(descriptor.import_revision > 0);
     let field = |name: &str| {
         descriptor
             .fields

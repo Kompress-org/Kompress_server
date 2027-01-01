@@ -313,12 +313,12 @@ async fn a_template_warning_stands_in_the_review_and_does_not_stop_the_issue(poo
 
     let seen = case.preview(actor, order.invoice, None).await.unwrap();
     assert!(seen.can_issue && seen.pdf.starts_with(b"%PDF-"), "{}", seen.pdf_unavailable);
-    let warning = api::Issue {
+    let warning = api::InvoiceProblem {
         severity: api::Severity::Warning.into(),
         path: String::new(),
         message: "Chýba objednávka".into(),
     };
-    assert_eq!(seen.issues.iter().filter(|issue| **issue == warning).count(), 1, "{:?}", seen.issues);
+    assert_eq!(seen.problems.iter().filter(|problem| **problem == warning).count(), 1, "{:?}", seen.problems);
     let template = Layout::Template(seen.template.clone().unwrap());
     let printed = case.print(actor, order.invoice, template).await.unwrap();
     assert_eq!(printed.warnings, ["Chýba objednávka"]);

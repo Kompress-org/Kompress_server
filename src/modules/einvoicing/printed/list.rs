@@ -107,7 +107,7 @@ pub(in crate::modules::einvoicing) async fn page(
             document: Some(api::PrintedInvoice {
                 profile_name: original.profile,
                 document_id: original.run,
-                version_number: original.revision,
+                revision: original.revision,
                 template_name: original.template,
                 issued_at: original.at.to_jiff().to_string(),
             }),

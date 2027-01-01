@@ -43,7 +43,7 @@ fn need<T>(value: &Option<T>) -> Result<&T> {
 }
 
 fn link(id: i64) -> Cell {
-    Cell::Link { id, version: None }
+    Cell::Link { id, revision: None }
 }
 
 pub(super) fn child_lookups(def: &api::Connection) -> impl Iterator<Item = &api::Child> {

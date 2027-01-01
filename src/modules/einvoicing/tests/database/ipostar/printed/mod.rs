@@ -4,7 +4,7 @@ use super::super::{try_type_over, values};
 use super::*;
 use crate::auth::rbac;
 use crate::documents::autogenerate::frozen::{Printable, Purpose};
-use crate::documents::{self, DocumentFormat, DocumentTemplateVersionInput, grpc::DocumentDataServiceImpl};
+use crate::documents::{self, DocumentFormat, DocumentTemplateRevisionInput, grpc::DocumentDataServiceImpl};
 use common::proto::kompress::document_data::document_data_service_server::DocumentDataService;
 use crate::modules::einvoicing::grpc::EinvoicingService;
 use crate::modules::legal_archive::service as archive;
@@ -96,9 +96,9 @@ async fn attach_design(
     format: DocumentFormat,
     pdf_layout: Option<common::text_pdf::TextPdfLayout>,
 ) -> Result<i64, Status> {
-    let version = documents::register_document_template_version(
+    let version = documents::register_document_template_revision(
         db,
-        DocumentTemplateVersionInput {
+        DocumentTemplateRevisionInput {
             template_name: name.into(),
             input_table_name: root.into(),
             format,
@@ -131,7 +131,7 @@ async fn attach_design(
     let request = td::ApplyInvoiceTemplateTableRequest {
         profile_name: year.into(),
         template_name: name.into(),
-        template_version_id: version,
+        template_revision_id: version,
         existing_tables: Some(docs::TextTemplateAttachment {
             root_table: root.into(),
             lists: lists.collect(),
@@ -149,7 +149,7 @@ async fn detach(db: &DatabaseContext, year: &str, name: &str, version: i64) {
         td::ApplyInvoiceTemplateTableRequest {
             profile_name: year.into(),
             template_name: name.into(),
-            template_version_id: version,
+            template_revision_id: version,
             detach: true,
             ..Default::default()
         },
@@ -549,7 +549,7 @@ async fn preview_is_read_only_and_only_the_reviewed_invoice_can_be_issued(pool: 
     let template = api::InvoiceTemplate {
         profile_name: YEAR.into(),
         template_name: "Faktúra".into(),
-        template_version_id: version,
+        template_revision_id: version,
         format: docs::DocumentFormat::PlainText as i32,
         may_use: true,
     };
@@ -720,18 +720,18 @@ impl Case {
         documents.get_record_document(self.asks(self.actor, docs::PrepareDocumentRequest {
             profile_name: YEAR.into(),
             template_name: name.into(),
-            expected_template_version_id: version,
+            expected_template_revision_id: version,
             record_id: invoice,
         })).await.unwrap().into_inner().document.unwrap()
     }
 
-    async fn finalize(&self, actor: Uuid, draft: &docs::Document) -> Result<(), Status> {
+    async fn issue_document(&self, actor: Uuid, draft: &docs::Document) -> Result<(), Status> {
         let documents = DocumentDataServiceImpl { db_pool: self.db.clone() };
-        documents.finalize_document(self.asks(actor, docs::FinalizeDocumentRequest {
+        documents.issue_document(self.asks(actor, docs::IssueDocumentRequest {
             revision: Some(docs::DocumentRevisionRequest {
                 profile_name: draft.profile_name.clone(),
                 document_id: draft.document_id,
-                expected_version_number: draft.version_number,
+                expected_revision: draft.revision,
             }),
             ..Default::default()
         })).await?;
@@ -755,10 +755,10 @@ async fn ordinary_documents_before_and_after_invoice_issue_do_not_post_or_consum
     let before = case.footprint().await;
     let draft = case.document(order.invoice, "Faktúra", version).await;
     let reader = person(db, "reader", &[("data:*", "read")]).await;
-    assert_eq!(case.finalize(reader, &draft).await.unwrap_err().code(), Code::PermissionDenied);
+    assert_eq!(case.issue_document(reader, &draft).await.unwrap_err().code(), Code::PermissionDenied);
     let source = rbac::table_object(PROFILE, "einvoices");
     let editor = person(db, "source_editor", &[("data:*", "read"), (&source, "update")]).await;
-    case.finalize(editor, &draft).await.unwrap();
+    case.issue_document(editor, &draft).await.unwrap();
     assert_eq!(case.footprint().await["locks"], before["locks"]);
     assert_eq!(case.state(order).await, "k");
     assert_eq!(tables_status(db, order.invoice).await.as_deref(), Some("draft"));
@@ -779,10 +779,10 @@ async fn ordinary_documents_before_and_after_invoice_issue_do_not_post_or_consum
     let sealed = case.footprint().await;
     let note = attach(db, YEAR, "Dodací list", "Dodací list {{ einvoices.Number }}").await.unwrap();
     let paper = case.document(order.invoice, "Dodací list", note).await;
-    case.finalize(actor, &paper).await.unwrap();
-    let output = documents::get_document_output(db, YEAR, paper.document_id, paper.version_number).await.unwrap();
+    case.issue_document(actor, &paper).await.unwrap();
+    let output = documents::get_document_output(db, YEAR, paper.document_id, paper.revision).await.unwrap();
     assert_eq!(output.content, "Dodací list F-2".as_bytes());
-    let first = documents::get_document_output(db, YEAR, draft.document_id, draft.version_number).await.unwrap();
+    let first = documents::get_document_output(db, YEAR, draft.document_id, draft.revision).await.unwrap();
     assert_eq!(first.content, expected("F-1").as_bytes());
     assert_eq!(case.footprint().await["locks"], sealed["locks"]);
     assert_eq!(case.archive(order.invoice, &issued, &seen.xml, &seen.pdf).await, archived);
@@ -801,7 +801,7 @@ async fn only_the_recorded_legacy_pdf_issue_is_listed_as_an_invoice(pool: sqlx::
     let version = attach(db, YEAR, "Faktúra", TEXT).await.unwrap();
     let invoice = super::super::fill_invoice(db, PROFILE, "2020123456").await;
     let first = case.document(invoice, "Faktúra", version).await;
-    case.finalize(actor, &first).await.unwrap();
+    case.issue_document(actor, &first).await.unwrap();
     assert!(case.printed().await.is_empty());
 
     // Reproduce the exact seal written by the retired PDF-only workflow.
@@ -813,11 +813,11 @@ async fn only_the_recorded_legacy_pdf_issue_is_listed_as_an_invoice(pool: sqlx::
     write_transaction::commit(tx, Some(actor)).await.unwrap();
     let note = attach(db, YEAR, "Dodací list", "DL {{ einvoices.Number }}").await.unwrap();
     let second = case.document(invoice, "Dodací list", note).await;
-    case.finalize(actor, &second).await.unwrap();
+    case.issue_document(actor, &second).await.unwrap();
     let mut closed = case.printed().await;
     assert_eq!(closed.len(), 1);
     let document = closed.remove(0).document.unwrap();
-    assert_eq!((document.document_id, document.version_number), (first.document_id, first.version_number));
+    assert_eq!((document.document_id, document.revision), (first.document_id, first.revision));
     assert_eq!(key(&case.preview(actor, invoice, None).await.unwrap_err()), "server-manual-duplicate");
 }
 
@@ -1147,7 +1147,7 @@ async fn a_later_template_renders_the_frozen_invoice_and_keeps_the_original_xml(
     let after = case.footprint().await;
     let choices = case.files(actor, issued.id, None).await.unwrap();
     assert_eq!(choices.templates.len(), 2);
-    let template = choices.templates.iter().find(|t| t.template_version_id == version).unwrap();
+    let template = choices.templates.iter().find(|t| t.template_revision_id == version).unwrap();
     let later = without_live_rows(&case, issued.id, Some(template)).await;
     assert_text_pdf(&later.pdf, expected("F-1")).await;
     assert!(later.derived_pdf && later.pdf_unavailable.is_empty());
@@ -1342,8 +1342,8 @@ printf '{"version":"%s","issues":[{"layer":"en16931","severity":"error","rule_id
         assert!(seen.can_issue && seen.requires_validation_override, "{seen:?}");
         assert!(!seen.pdf.is_empty() && !seen.xml.is_empty());
         let report = seen.official_validation.as_ref().unwrap();
-        assert_eq!(report.issues[0].severity(), api::Severity::Error);
-        assert_eq!(report.issues[0].rule_id, "BR-07");
+        assert_eq!(report.problems[0].severity(), api::Severity::Error);
+        assert_eq!(report.problems[0].rule_id, "BR-07");
         let checked = std::path::PathBuf::from(std::env::var_os(FIXTURE).unwrap()).join("checked.xml");
         assert_eq!(std::fs::read(checked).unwrap(), seen.xml.as_bytes());
 
@@ -1404,7 +1404,7 @@ async fn text_and_typst_offer_the_same_invoice_and_archive_only_the_reviewed_pdf
     let choice = |format| offer.templates.iter().find(|t| t.format() == format).unwrap();
     let text = choice(docs::DocumentFormat::PlainText);
     let typst = choice(docs::DocumentFormat::Typst);
-    assert_eq!(typst.template_version_id, version);
+    assert_eq!(typst.template_revision_id, version);
     let before = case.footprint().await;
     let plain = case.preview(actor, order.invoice, Some(text)).await.unwrap();
     let seen = case.preview(actor, order.invoice, Some(typst)).await.unwrap();
@@ -1466,8 +1466,8 @@ async fn pending_and_uncertain_deliveries_cannot_be_issued_manually(pool: sqlx::
 }
 
 async fn version_rule(case: &Case, year: &str, table: &str, script: &str) {
-    use common::proto::kompress::tables_data::VersionHook;
-    crate::tables_data::operations::record_versions::configure(&case.db, VersionHook {
+    use common::proto::kompress::tables_data::VersionActions;
+    crate::tables_data::operations::record_versions::configure(&case.db, VersionActions {
         profile_name: year.into(), table_name: table.into(), script: script.into(), ..Default::default()
     }, true).await.unwrap();
 }
@@ -1480,7 +1480,7 @@ async fn saved_order(case: &Case, order: Order, state: &str) {
     let [(snapshot, table, row, workspace, name)] = versions.as_slice() else { panic!("{versions:?}") };
     assert_eq!((*row, workspace.as_str(), name.as_str()), (order.id, order.year, "Invoiced"));
     let request = GetRecordVersionRequest {
-        profile_name: order.year.into(), table_name: "orders".into(), id: order.id, snapshot_id: *snapshot,
+        profile_name: order.year.into(), table_name: "orders".into(), id: order.id, version_id: *snapshot,
     };
     let graph = crate::tables_data::operations::record_versions::open(&case.db, "accountant", *table, request).await.unwrap();
     assert_eq!(graph.members[0].table_name, "orders");
@@ -1504,7 +1504,7 @@ async fn invoice_version_acceptance_keeps_the_final_order_once_across_retries(po
         (when (changed? "State") (create-version "Invoiced"))"#).await;
     let delivery = deliveries::seed(db, PROFILE, CHANNEL, order.invoice, false).await;
     let revision = values(db, YEAR, "postings", order.posting, &["row_revision"]).await[0].parse().unwrap();
-    let frozen = crate::tables_data::freeze_row(
+    let locked = crate::tables_data::add_manual_lock(
         db, YEAR, "postings", order.posting, revision, Some(case.actor), "",
     ).await.unwrap();
     sqlx::query("ALTER TABLE legal_archive ADD CONSTRAINT archive_unavailable CHECK (FALSE) NOT VALID")
@@ -1513,8 +1513,8 @@ async fn invoice_version_acceptance_keeps_the_final_order_once_across_retries(po
     assert_eq!(case.state(order).await, "k");
     assert!(sqlx::query_scalar::<_, bool>("SELECT seal_pending FROM einvoicing_deliveries WHERE id = $1")
         .bind(delivery.id).fetch_one(&pool).await.unwrap());
-    crate::tables_data::unfreeze_row(
-        db, YEAR, "postings", order.posting, frozen.row_revision, Some(case.actor), "",
+    crate::tables_data::remove_manual_lock(
+        db, YEAR, "postings", order.posting, locked.row_revision, Some(case.actor), "",
     ).await.unwrap();
 
     // Sequence increments survive rollback. The first capture must restart the whole seal.
@@ -1665,7 +1665,7 @@ async fn old_acceptance_keeps_history_and_inbox_without_issuing_a_pdf(pool: sqlx
 
     // Even the very same template named by an older reservation is independent.
     let copy = case.document(order.invoice, "Faktúra", version).await;
-    case.finalize(actor, &copy).await.unwrap();
+    case.issue_document(actor, &copy).await.unwrap();
     assert!(case.deliveries(order).await[0].printed.is_none());
     assert!(case.printed().await.is_empty());
     case.closed(order, "fs").await;
@@ -1740,7 +1740,7 @@ async fn each_year_prints_its_own_invoices_and_rights_decide(pool: sqlx::PgPool)
             profile_name: PROFILE.into(),
             table_name: "einvoices".into(),
             new_table_name: "faktury_spolu".into(),
-            expected_row_version: revision,
+            expected_table_revision: revision,
             ..Default::default()
         },
     )

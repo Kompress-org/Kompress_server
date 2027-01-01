@@ -509,7 +509,7 @@ async fn answers_from_the_website_stand_beside_ours(pool: PgPool) {
     let (db, actor, input) = fixture(&pool).await;
     sent(&db, &input, actor, draft(Accepted), delivered(88)).await;
     let expected = [("41", true), ("88", false), ("90", true)].map(|(id, listed)| (id.to_string(), api::AnswerDelivery::Sent, listed));
-    let mut revision = String::new();
+    let mut answer_token = String::new();
     for _ in 0..2 {
         let view = IPOSTAR_TRANSPORT.scope(website, open(&db, &input, true)).await.unwrap();
         assert_eq!((view.state(), view.history_read()), (State::Current, HistoryRead::Complete));
@@ -517,8 +517,8 @@ async fn answers_from_the_website_stand_beside_ours(pool: PgPool) {
         assert_eq!(view.summary.as_ref().unwrap().latest.as_ref().unwrap().provider_id, "90");
         // Paid in full on the website, so nothing is left to answer here.
         assert!(view.allowed.is_empty() && !view.can_resolve);
-        assert!(revision.is_empty() || revision == view.revision);
-        revision = view.revision;
+        assert!(answer_token.is_empty() || answer_token == view.answer_token);
+        answer_token = view.answer_token;
     }
 }
 
@@ -614,7 +614,7 @@ async fn inbox_read_alone_cannot_answer(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn only_one_confirmation_can_reserve_the_same_revision(pool: PgPool) {
+async fn only_one_confirmation_can_reserve_the_same_answer_token(pool: PgPool) {
     let (db, actor, input) = fixture(&pool).await;
     IPOSTAR_TRANSPORT
         .scope(reply, open(&db, &input, true))
@@ -697,7 +697,7 @@ async fn unreadable_history_allows_answers_and_audited_resolution(pool: PgPool) 
             let lost = open(&db, &input, true).await.unwrap();
             assert!(lost.allowed.is_empty() && lost.can_resolve);
             let request = api::ResolveInvoiceAnswerRequest {
-                document: Some(input.clone()), revision: lost.revision, finding: finding.into(),
+                document: Some(input.clone()), answer_token: lost.answer_token, finding: finding.into(),
             };
             view = resolve(&db, &request, actor).await.unwrap();
             let saved = view.history.last().unwrap().resolution.as_ref().unwrap();

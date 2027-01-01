@@ -81,7 +81,7 @@ async fn only_active_targets_count_including_retirement_through_owner(pool: PgPo
             .fetch_one(&pool)
             .await
             .unwrap();
-        crate::tables_data::retire_row(
+        crate::tables_data::retire_record(
             &db,
             PROFILE,
             table,

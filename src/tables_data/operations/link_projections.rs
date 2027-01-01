@@ -28,7 +28,7 @@ pub(crate) async fn refresh_calculated_link(
     output: &str,
     row: &mut PhysicalRow<Cell>,
     previous: Option<&PhysicalRow<Cell>>,
-    accepted_versions: &HashMap<String, i64>,
+    accepted_revisions: &HashMap<String, i64>,
     versions: &mut Vec<(String, Option<i64>)>,
     projections: &mut Vec<ProjectionWrite>,
     manual_copies: &HashSet<String>,
@@ -40,7 +40,7 @@ pub(crate) async fn refresh_calculated_link(
     for output in model.projection_outputs() {
         inputs.remove(output);
     }
-    let writes = resolve_writes_with_versions(tx, table_id, &inputs, previous, accepted_versions).await?;
+    let writes = resolve_writes_with_versions(tx, table_id, &inputs, previous, accepted_revisions).await?;
     merge_link_writes(writes, row, versions, projections, manual_copies);
     Ok(())
 }
@@ -139,8 +139,8 @@ pub(crate) async fn resolve_writes(
     .await
 }
 
-/// Takes the version each link value was selected at, leaving the bare link.
-pub(crate) fn extract_accepted_versions(
+/// Takes the revision each link value was selected at, leaving the bare link.
+pub(crate) fn extract_accepted_revisions(
     data: &mut PhysicalRow<Cell>,
     columns: &[crate::table_definition::models::ColumnDeclaration],
 ) -> Result<HashMap<String, i64>, Status> {
@@ -149,8 +149,8 @@ pub(crate) fn extract_accepted_versions(
         if column.field_type.link_target().is_none() {
             continue;
         }
-        if let Some(Cell::Link { version, .. }) = data.get_mut(&column.name)
-            && let Some(selected) = version.take()
+        if let Some(Cell::Link { revision, .. }) = data.get_mut(&column.name)
+            && let Some(selected) = revision.take()
         {
             accepted.insert(column.name.clone(), selected);
         }
@@ -163,7 +163,7 @@ pub(crate) async fn resolve_writes_with_versions(
     table_definition_id: i64,
     data: &PhysicalRow<Cell>,
     current_values: Option<&PhysicalRow<Cell>>,
-    accepted_versions: &HashMap<String, i64>,
+    accepted_revisions: &HashMap<String, i64>,
 ) -> Result<LinkWrites, Status> {
     let links = load_links(tx, table_definition_id).await?;
     if links.is_empty() {
@@ -203,7 +203,7 @@ pub(crate) async fn resolve_writes_with_versions(
                 == Some(id)
         });
         if unchanged
-            && !accepted_versions.contains_key(&link.physical_name)
+            && !accepted_revisions.contains_key(&link.physical_name)
             && !inherited_versions.contains_key(&link.physical_name)
         {
             continue;
@@ -215,7 +215,7 @@ pub(crate) async fn resolve_writes_with_versions(
                     crate::catalog::shared::table_source::load(&mut **tx, link.target_table_id)
                         .await?;
                 if !unchanged && source.has_retirement_columns() {
-                    // `retire_row` locks the target `FOR UPDATE` in `open_row`, which conflicts
+                    // `retire_record` locks the target `FOR UPDATE` in `open_row`, which conflicts
                     // with `FOR KEY SHARE`, while keeping `FOR KEY SHARE` compatible with
                     // `FOR NO KEY UPDATE` used by concurrent ledger target updates.
                     let retired: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -303,7 +303,7 @@ pub(crate) async fn resolve_writes_with_versions(
                     .then(|| format!(", {}", selections.join(", ")))
                     .unwrap_or_default();
                 let lock = if link.projections.is_empty()
-                    && !accepted_versions.contains_key(&link.physical_name)
+                    && !accepted_revisions.contains_key(&link.physical_name)
                 {
                     "FOR KEY SHARE"
                 } else {
@@ -332,7 +332,7 @@ pub(crate) async fn resolve_writes_with_versions(
                     None => row.try_get("row_revision").map_err(row_error)?,
                 };
                 crate::documents::tables::require_issued_link(tx, &source, row_id).await?;
-                if accepted_versions
+                if accepted_revisions
                     .get(&link.physical_name)
                     .is_some_and(|expected| *expected != version)
                 {
@@ -879,8 +879,8 @@ mod tests {
             (FieldType::Numeric, Cell::Decimal(Decimal::new(1250, 2)), Cell::Decimal(Decimal::new(125, 1)), Cell::Empty),
             (FieldType::Money, eur("10.50"), eur("10.5"), eur("10.51")),
             (FieldType::Boolean, Cell::Boolean(false), Cell::Boolean(false), Cell::Empty),
-            (FieldType::Link("cards".into()), Cell::Link { id: 7, version: None },
-                Cell::Link { id: 7, version: Some(2) }, Cell::Link { id: 8, version: None }),
+            (FieldType::Link("cards".into()), Cell::Link { id: 7, revision: None },
+                Cell::Link { id: 7, revision: Some(2) }, Cell::Link { id: 8, revision: None }),
         ] {
             let copies = [OverridableValue { output: output.clone(), field_type, currency: None }];
             // A new or automatic value, and one that was overridden until now.
@@ -962,7 +962,7 @@ mod tests {
     }
 
     #[test]
-    fn an_accepted_version_is_taken_from_the_link_once() {
+    fn an_accepted_revision_is_taken_from_the_link_once() {
         let columns = vec![crate::table_definition::models::ColumnDeclaration::new(
             "1", FieldType::Link("customers".into()),
         )];
@@ -970,14 +970,14 @@ mod tests {
             "1".into(),
             Cell::Link {
                 id: i64::MAX,
-                version: Some(2),
+                revision: Some(2),
             },
         )]));
-        let accepted = extract_accepted_versions(&mut data, &columns).unwrap();
+        let accepted = extract_accepted_revisions(&mut data, &columns).unwrap();
         assert_eq!(accepted["1"], 2);
         assert_eq!(link_row_id(&data["1"], "1").unwrap(), Some(i64::MAX));
         assert!(
-            extract_accepted_versions(&mut data, &columns)
+            extract_accepted_revisions(&mut data, &columns)
                 .unwrap()
                 .is_empty()
         );

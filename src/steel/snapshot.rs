@@ -373,11 +373,11 @@ pub(crate) struct LinkedInputs {
 }
 
 impl LinkedInputs {
-    /// The inputs a save of `row_data` would read. A link sent with a version
+    /// The inputs a save of `row_data` would read. A link sent with a revision
     /// accepts the present values of its record.
     pub(crate) fn preview(row_data: &PhysicalRow<Cell>) -> Self {
         let accepted = row_data.iter()
-            .filter(|(_, cell)| matches!(cell, Cell::Link { version: Some(_), .. }))
+            .filter(|(_, cell)| matches!(cell, Cell::Link { revision: Some(_), .. }))
             .map(|(name, _)| name.clone());
         Self { refreshed: accepted.collect(), preview: true, ..Self::default() }
     }
@@ -431,7 +431,7 @@ impl LinkedInputs {
         let copied = crate::table_definition::models::parse_link_mode(link.mode)?
             == common::proto::kompress::table_definition::LinkMode::Copied;
         let version = match row_data.get(&link.link_name) {
-            Some(Cell::Link { version: Some(version), .. }) => Some(*version),
+            Some(Cell::Link { revision: Some(revision), .. }) => Some(*revision),
             _ => match row_data.get(&link.version_column_name) {
                 Some(Cell::Integer(version)) => Some(*version),
                 _ => None,

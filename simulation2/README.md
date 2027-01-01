@@ -7,7 +7,7 @@ directory.
 
 Select `documents_typst` for the fixture profile before running the document
 steps (alongside its accounting/exchange-rate selections). The scripts use the
-generic document-template RPCs and save profile-local drafts; they do not finalize
+generic document-template RPCs and save profile-local drafts; they do not issue
 documents.
 
 With the server running on `localhost:50051`, run from `server/`:

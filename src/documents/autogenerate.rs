@@ -156,12 +156,12 @@ async fn generate(
                 let head = repo::snapshot_on(tx, &profile, run, repo::SnapshotSelection::Working)
                     .await?.ok_or_else(|| anyhow::anyhow!("Document snapshot is missing"))?;
                 // A change of profile default never silently changes an existing document.
-                let version = head.template_version_id;
-                if version == template_id {
+                let revision = head.template_revision_id;
+                if revision == template_id {
                     let (data, sources) = prepare_data(tx, &plan, root_record).await?;
-                    update_draft(tx, &profile, &head, version, data, sources, context.actor_id).await?;
+                    update_draft(tx, &profile, &head, revision, data, sources, context.actor_id).await?;
                 } else {
-                    refresh(tx, &profile, &head, version, context.actor_id).await?;
+                    refresh(tx, &profile, &head, revision, context.actor_id).await?;
                 }
             } else {
                 create_draft(tx, &profile, &plan, template_id, root_record, context.actor_id).await?;
@@ -201,7 +201,7 @@ fn matches_input(
     sources: &DocumentSources,
 ) -> bool {
     // Issuance adds graph indices to the same records without changing the preview.
-    snapshot.template_version_id == template && &snapshot.data == data
+    snapshot.template_revision_id == template && &snapshot.data == data
         && snapshot.source_records.len() == sources.records.len()
         && snapshot.source_records.iter().zip(&sources.records).all(|(a, b)| {
             a.table_def_id == b.table_def_id && a.record_id == b.record_id && match (&a.via, &b.via) {
@@ -236,7 +236,7 @@ async fn update_draft(
         if matches_input(&issued, template, &data, &sources)
             && super::issue::preview(tx, &issued).await.is_none()
         {
-            repo::retire_draft(tx, profile, head).await?;
+            repo::discard_draft(tx, profile, head).await?;
             return repo::snapshot_on(tx, profile, run, repo::SnapshotSelection::Current)
                 .await?.ok_or_else(|| anyhow::anyhow!("Document issue is missing"));
         }
@@ -329,14 +329,14 @@ pub(super) async fn preserve_reviewed_sources(
         lock_reviewed_source(tx, source, record.record_id).await?;
     }
     let root = draft.source_records.first().ok_or_else(stale_review)?;
-    let plan = load_plan(tx, profile.schema_id, draft.template_version_id, root.table_def_id).await?;
+    let plan = load_plan(tx, profile.schema_id, draft.template_revision_id, root.table_def_id).await?;
     let mut sources = DocumentSources { positions: Some(Vec::new()), ..Default::default() };
     let data = hydrate(tx, "", root.record_id, &plan, &mut sources).await?;
     repo::validate_source_limits(&sources.records)?;
-    if !matches_input(draft, draft.template_version_id, &data, &sources) {
+    if !matches_input(draft, draft.template_revision_id, &data, &sources) {
         // Persist the replacement preview without issuing or allocating any
         // record or template versions. The user must review this revision.
-        update_draft(tx, profile, draft, draft.template_version_id, data, sources, Some(actor)).await?;
+        update_draft(tx, profile, draft, draft.template_revision_id, data, sources, Some(actor)).await?;
         return Ok(None);
     }
     let mut records = sources.records;
@@ -478,10 +478,10 @@ async fn load_plan(
 pub(super) async fn generated_lists(
     tx: &mut Transaction<'_, Postgres>,
     schema: i64,
-    version: i64,
+    template_revision: i64,
     root: i64,
 ) -> Result<Vec<repo::StoredList>> {
-    let plan = load_plan(tx, schema, version, root).await?;
+    let plan = load_plan(tx, schema, template_revision, root).await?;
     let mut lists = Vec::new();
     for (collection_path, column) in plan.links {
         let link_column_id = sqlx::query_scalar(
@@ -536,17 +536,17 @@ pub(super) async fn authorize_attachment(
     tx: &mut Transaction<'_, Postgres>,
     role: &str,
     schema: i64,
-    version: i64,
+    template_revision: i64,
     root: i64,
 ) -> Result<()> {
     let attached = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS (SELECT 1 FROM active_templates a JOIN doc_versions v ON v.template_id = a.template_id
                         WHERE a.schema_id = $1 AND v.id = $2 AND a.root_table_definition_id = $3)",
-    ).bind(schema).bind(version).bind(root).fetch_one(&mut **tx).await?;
+    ).bind(schema).bind(template_revision).bind(root).fetch_one(&mut **tx).await?;
     if !attached {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-5ae78ac553a4").into());
     }
-    let plan = load_plan(tx, schema, version, root).await?;
+    let plan = load_plan(tx, schema, template_revision, root).await?;
     authorize_plan(tx, role, &plan).await
 }
 
@@ -561,24 +561,24 @@ pub(super) async fn open_attachment(
 ) -> Result<repo::DocumentDataSnapshotRow> {
     // Keep an existing draft on its reviewed layout while the bindings
     // still exist. A detached and reattached template can lose them.
-    let mut version = request.expected_template_version_id;
+    let mut revision = request.expected_template_revision_id;
     if let Some(head) = &snapshot
-        && head.template_version_id != version
+        && head.template_revision_id != revision
         && sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT 1 FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2)",
-        ).bind(profile.schema_id).bind(head.template_version_id).fetch_one(&mut **tx).await?
+        ).bind(profile.schema_id).bind(head.template_revision_id).fetch_one(&mut **tx).await?
     {
-        version = head.template_version_id;
+        revision = head.template_revision_id;
     }
-    let plan = load_plan(tx, profile.schema_id, version, root).await?;
+    let plan = load_plan(tx, profile.schema_id, revision, root).await?;
     authorize_plan(tx, role, &plan).await?;
     // This is the automatic preview normally produced by a row save. Only
     // issuing or explicitly editing a document requires an update grant.
     if let Some(head) = snapshot {
         let (data, sources) = prepare_data(tx, &plan, request.record_id).await?;
-        return update_draft(tx, profile, &head, version, data, sources, actor).await;
+        return update_draft(tx, profile, &head, revision, data, sources, actor).await;
     }
-    create_draft(tx, profile, &plan, version, request.record_id, actor).await
+    create_draft(tx, profile, &plan, revision, request.record_id, actor).await
 }
 
 /// The root row a record of scope `path` belongs to, following each parent
@@ -912,7 +912,7 @@ fn hydrate<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::documents::{DocumentFormat, DocumentTemplateVersionRow};
+    use crate::documents::{DocumentFormat, DocumentTemplateRevisionRow};
 
     #[test]
     fn documents_use_register_names_only_for_register_values() {
@@ -945,7 +945,7 @@ mod tests {
 
     #[test]
     fn generated_invoice_validates_dotted_fields_in_header_and_items() {
-        let template = DocumentTemplateVersionRow {
+        let template = DocumentTemplateRevisionRow {
             id: 1,
             template_id: 1,
             profile_id: None,

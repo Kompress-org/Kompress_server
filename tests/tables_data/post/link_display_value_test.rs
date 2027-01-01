@@ -414,7 +414,7 @@ async fn staged_import_keeps_an_equal_script_override_but_not_an_equal_copy() {
     })).await.unwrap().into_inner().import_id;
     let stage = |rows| import_request(actor, StageTableDataImportRequest {
         import_id: import_id.clone(), table_name: "lines".into(), rows,
-        expected_table_revision: descriptor.table_revision,
+        expected_import_revision: descriptor.import_revision,
     });
     let row = |fields: Vec<(&str, common::proto::kompress::common::CellWrite)>| {
         let mut data = HashMap::from([("card".to_string(), link_cell(card).into())]);
@@ -511,8 +511,8 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
 
     let expected = get_table_data(&context.pool, read.clone()).await.unwrap();
     assert_eq!(expected.resolved_links[LINK_ALIAS].id, parent_id);
-    let snapshot_id = service.list_record_versions(import_request(actor_id, read.clone()))
-        .await.unwrap().into_inner().versions[0].snapshot_id;
+    let version_id = service.list_record_versions(import_request(actor_id, read.clone()))
+        .await.unwrap().into_inner().versions[0].version_id;
     for allowed in [true, false] {
         macro_rules! request {
             ($message:expr) => {{
@@ -556,7 +556,7 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
                     profile_name: read.profile_name.clone(),
                     table_name: read.table_name.clone(),
                     id: read.id,
-                    snapshot_id,
+                    version_id,
                 }))
                 .await,
             |graph: common::proto::kompress::tables_data::RecordVersionGraph| {
@@ -636,7 +636,7 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
                 profile_name: read.profile_name.clone(),
                 table_name: read.table_name.clone(),
                 id: read.id,
-                snapshot_id,
+                version_id,
             },
         ))
         .await
@@ -782,7 +782,7 @@ async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
         row
     };
 
-    let expected_table_revision =
+    let expected_import_revision =
         import_contract_revision(&context.pool, &context.profile_name, CHILD_TABLE).await;
     let import_id = service
         .begin_table_data_import(import_request(
@@ -802,7 +802,7 @@ async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
                 import_id: import_id.clone(),
                 table_name: CHILD_TABLE.to_string(),
                 rows: vec![row("valid", "aaa"), row("invalid", "missing")],
-                expected_table_revision,
+                expected_import_revision,
             },
         ))
         .await
@@ -887,7 +887,7 @@ async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
                     row("second", "aaa"),
                     display_row("numeric display", "12345"),
                 ],
-                expected_table_revision,
+                expected_import_revision,
             },
         ))
         .await
@@ -975,7 +975,7 @@ async fn staged_import_matches_a_link_by_a_target_column() {
         db_pool: context.pool.clone(),
         indexer_tx,
     };
-    let expected_table_revision =
+    let expected_import_revision =
         import_contract_revision(&context.pool, &context.profile_name, CHILD_TABLE).await;
     for (target_column, link) in [("name", "aaa"), ("name", "missing"), ("no_such_column", "aaa")] {
         let import_id = service
@@ -1006,7 +1006,7 @@ async fn staged_import_matches_a_link_by_a_target_column() {
                         }],
                         reference_match: common::proto::kompress::tables_data::ImportReferenceMatch::Key as i32,
                     }],
-                    expected_table_revision,
+                    expected_import_revision,
                 },
             ))
             .await;
@@ -1092,7 +1092,7 @@ async fn import_refuses_a_changed_table_definition_at_stage_and_commit() {
                 import_id: import_id.clone(),
                 table_name: CHILD_TABLE.to_string(),
                 rows: vec![row()],
-                expected_table_revision: 0,
+                expected_import_revision: 0,
             },
         ))
         .await
@@ -1105,7 +1105,7 @@ async fn import_refuses_a_changed_table_definition_at_stage_and_commit() {
                 import_id: import_id.clone(),
                 table_name: CHILD_TABLE.to_string(),
                 rows: vec![row()],
-                expected_table_revision: stale_revision,
+                expected_import_revision: stale_revision,
             },
         ))
         .await
@@ -1139,7 +1139,7 @@ async fn import_refuses_a_changed_table_definition_at_stage_and_commit() {
                 import_id: import_id.clone(),
                 table_name: CHILD_TABLE.to_string(),
                 rows: vec![row()],
-                expected_table_revision: current_revision,
+                expected_import_revision: current_revision,
             },
         ))
         .await
@@ -1195,7 +1195,7 @@ async fn ownership_is_required_in_the_import_descriptor_and_at_commit() {
     })).await.unwrap().into_inner().import_id;
     service.stage_table_data_import(import_request(actor, StageTableDataImportRequest {
         import_id: import_id.clone(), table_name: CHILD_TABLE.into(),
-        expected_table_revision: descriptor.table_revision,
+        expected_import_revision: descriptor.import_revision,
         rows: vec![TableDataImportRow {
             data: value_writes([("label".into(), text("orphan"))]),
             ..Default::default()
@@ -1284,7 +1284,7 @@ async fn staged_import_accepts_unspecified_optional_links_in_both_matching_modes
                 import_id: import_id.clone(),
                 table_name: CHILD_TABLE.into(),
                 rows,
-                expected_table_revision: descriptor.table_revision,
+                expected_import_revision: descriptor.import_revision,
             },
         ))
         .await
@@ -1345,7 +1345,7 @@ async fn staged_import_checks_a_copied_link_by_its_display_value() {
         data: value_writes([
             ("number".to_string(), text("1003")),
             ("customer".to_string(), Value {
-                kind: Some(Kind::Link(common::proto::kompress::common::LinkValue { id: company_id, version: None })),
+                kind: Some(Kind::Link(common::proto::kompress::common::LinkValue { id: company_id, revision: None })),
             }),
         ]),
     }, &indexer_tx).await.expect("order must be insertable").inserted_id;
@@ -1354,7 +1354,7 @@ async fn staged_import_checks_a_copied_link_by_its_display_value() {
         .await
         .expect("test superadmin must exist");
     let service = TablesDataService { db_pool: pool.clone(), indexer_tx };
-    let expected_table_revision = import_contract_revision(&pool, &profile_name, "lines").await;
+    let expected_import_revision = import_contract_revision(&pool, &profile_name, "lines").await;
     for (customer, accepted) in [
         ("Firma ABC s.r.o.", true),
         (company_id.to_string().as_str(), true),
@@ -1384,7 +1384,7 @@ async fn staged_import_checks_a_copied_link_by_its_display_value() {
                     }],
                     reference_match: common::proto::kompress::tables_data::ImportReferenceMatch::Key as i32,
                 }],
-                expected_table_revision,
+                expected_import_revision,
             }))
             .await
             .expect("row must stage");
@@ -1507,7 +1507,7 @@ async fn lookup_and_copied_chain_labels_agree_across_reads_and_import_matching()
     })).await.unwrap().into_inner().import_id;
     service.stage_table_data_import(import_request(actor, StageTableDataImportRequest {
         import_id: import_id.clone(), table_name: "chain_refs".into(),
-        expected_table_revision: import_contract_revision(&pool, &profile, "chain_refs").await,
+        expected_import_revision: import_contract_revision(&pool, &profile, "chain_refs").await,
         rows: vec![TableDataImportRow {
             data: value_writes([("chain".into(), text(&label))]),
             link_matches: vec![ImportLinkMatch { link_column: "chain".into(), by: Some(By::DisplayValue(Default::default())) }],
@@ -1565,7 +1565,7 @@ async fn money_and_temporal_labels_match_the_same_canonical_values_as_reads() {
         })).await.unwrap().into_inner().import_id;
         service.stage_table_data_import(import_request(actor, StageTableDataImportRequest {
             import_id: import_id.clone(), table_name: CHILD_TABLE.into(),
-            expected_table_revision: import_contract_revision(&context.pool, &context.profile_name, CHILD_TABLE).await,
+            expected_import_revision: import_contract_revision(&context.pool, &context.profile_name, CHILD_TABLE).await,
             rows: vec![TableDataImportRow {
                 data: value_writes([("label".into(), text("one column")), (LINK_ALIAS.into(), text(value))]),
                 link_matches: vec![ImportLinkMatch { link_column: LINK_ALIAS.into(), by: Some(By::TargetColumn(column.into())) }],

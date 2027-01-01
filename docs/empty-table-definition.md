@@ -9,7 +9,7 @@ user columns in catalog ordinal order. For existing columns A, B, C with IDs
   "profileName": "example",
   "tableName": "orders",
   "newTableName": "orders",
-  "expectedRowVersion": "7",
+  "expectedTableRevision": "7",
   "replacement": {
     "columns": [
       { "existingColumnId": "101" },

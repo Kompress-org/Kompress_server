@@ -299,7 +299,7 @@ pub(super) async fn preview(
         bindings.push(binding);
     }
     data.retain(|physical, _| relevant.contains(physical));
-    let accepted_versions = link_projections::extract_accepted_versions(&mut data, &columns)?;
+    let accepted_revisions = link_projections::extract_accepted_revisions(&mut data, &columns)?;
     // Pricing reads its rows as text; a stored link is the row id it holds.
     let current_links = current.as_ref().map(|row| {
         PhysicalRow::from_storage(
@@ -308,7 +308,7 @@ pub(super) async fn preview(
                 .filter(|column| column.field_type.link_target().is_some())
                 .filter_map(|column| {
                     let id = row.get(&column.physical_name)?.parse::<i64>().ok()?;
-                    Some((column.physical_name.clone(), Cell::Link { id, version: None }))
+                    Some((column.physical_name.clone(), Cell::Link { id, revision: None }))
                 })
                 .collect(),
         )
@@ -318,7 +318,7 @@ pub(super) async fn preview(
         table_id,
         &data,
         current_links.as_ref(),
-        &accepted_versions,
+        &accepted_revisions,
     )
     .await?;
     let mut row = current.unwrap_or_else(|| PhysicalRow::from_storage(HashMap::new()));

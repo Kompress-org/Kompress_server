@@ -226,7 +226,7 @@ async fn prepare_put(
         _ => table_def.parse(super::value_overrides::write_cells(request_data, &table_def.names)?)?,
     };
     let mut accepted_link_versions =
-        super::link_projections::extract_accepted_versions(&mut parsed.data, &table_def.columns)?;
+        super::link_projections::extract_accepted_revisions(&mut parsed.data, &table_def.columns)?;
     parsed.normalize(tx, false, phone_country).await?;
     let source = &table_def.source;
     let qualified_table = source.read_sql();

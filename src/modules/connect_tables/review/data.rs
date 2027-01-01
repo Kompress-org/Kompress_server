@@ -207,7 +207,7 @@ impl CellKey {
             Cell::Decimal(d) => Self::Decimal(*d),
             Cell::Money(m) => Self::Money(m.currency().iso_alpha_code.to_owned(), *m.amount()),
             Cell::Temporal(t) => Self::Temporal(t.clone()),
-            Cell::Link { id, version } => Self::Link(*id, *version),
+            Cell::Link { id, revision } => Self::Link(*id, *revision),
         }
     }
 }

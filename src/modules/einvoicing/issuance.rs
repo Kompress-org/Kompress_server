@@ -181,7 +181,7 @@ pub(super) async fn store(
     origin["pdf_render_failed"] = (preview.template.is_some() && preview.pdf.is_empty()).into();
     origin["accepted_validation_errors"] = (preview.requires_validation_override && request.accept_validation_errors).into();
     origin["official_validation"] = json!(preview.official_validation);
-    origin["issues"] = json!(preview.issues);
+    origin["issues"] = json!(preview.problems);
     let archive_id = archive.save(tx, EntryKind::File, "application/json", data, origin).await?;
     let id = sqlx::query_scalar(
         "INSERT INTO einvoicing_issues (schema_id, source_table_id, record_id, archive_id)

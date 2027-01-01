@@ -48,11 +48,11 @@ fn display_labels_and_invalid_numeric_values_are_not_domain_states() {
 #[test]
 fn line_ids_preserve_integer_precision_and_reject_empty_links() {
     assert_eq!(
-        rules::parent_id(&Cell::Link { id: 9_007_199_254_740_993, version: None }).unwrap(),
+        rules::parent_id(&Cell::Link { id: 9_007_199_254_740_993, revision: None }).unwrap(),
         9_007_199_254_740_993
     );
     for id in [0, -1] {
-        assert!(rules::parent_id(&Cell::Link { id, version: None }).is_err());
+        assert!(rules::parent_id(&Cell::Link { id, revision: None }).is_err());
     }
     assert!(rules::parent_id(&Cell::Text("1".into())).is_err());
     assert!(rules::parent_id(&Cell::Integer(1)).is_err());
@@ -192,7 +192,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
         kind: Some(value::Kind::Text(value.into())),
     };
     let integer = |value| Cell::Integer(value).to_proto();
-    let link = |id| Cell::Link { id, version: None }.to_proto();
+    let link = |id| Cell::Link { id, revision: None }.to_proto();
     let money = |value| Cell::parse(value, &FieldType::Money, Some("EUR"), "Amount").unwrap().to_proto();
     let (sender, _receiver) = tokio::sync::mpsc::channel(64);
     let post = |table: &str, data: HashMap<String, Value>| PostTableDataRequest {
@@ -319,7 +319,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
         common::proto::kompress::table_definition::SetColumnPresentationRequest {
             profile_name: "sales_rules".into(),
             table_name: "quotes".into(),
-            expected_row_version: version,
+            expected_table_revision: version,
             columns: columns
                 .iter()
                 .filter(|(table, _, _)| table == document)

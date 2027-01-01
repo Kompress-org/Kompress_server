@@ -11,7 +11,7 @@ use common::proto::kompress::table_definition::{
 
 #[derive(Clone, Copy, PartialEq)]
 enum Hold {
-    Frozen,
+    Locked,
     Owner,
     Period,
     Sale,
@@ -222,9 +222,9 @@ async fn invoice(pool: sqlx::PgPool, hold: Hold) {
     f.insert("payment", pay("0")).await;
     assert_eq!(f.read("invoice", id, "unpaid").await, "100.00");
     match hold {
-        Hold::Frozen => f.lock("invoice", id, RowLockLevel::Frozen, vec![]).await,
+        Hold::Locked => f.lock("invoice", id, RowLockLevel::Locked, vec![]).await,
         Hold::Owner => {
-            f.lock("customer", customer, RowLockLevel::Frozen, vec![])
+            f.lock("customer", customer, RowLockLevel::Locked, vec![])
                 .await
         }
         Hold::Sale => {
@@ -281,11 +281,11 @@ async fn invoice(pool: sqlx::PgPool, hold: Hold) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn frozen_row(pool: sqlx::PgPool) {
-    invoice(pool, Hold::Frozen).await
+async fn locked_row(pool: sqlx::PgPool) {
+    invoice(pool, Hold::Locked).await
 }
 #[sqlx::test(migrations = false)]
-async fn frozen_owner(pool: sqlx::PgPool) {
+async fn locked_owner(pool: sqlx::PgPool) {
     invoice(pool, Hold::Owner).await
 }
 #[sqlx::test(migrations = false)]

@@ -93,7 +93,7 @@ async fn debit_notes_and_factoring_use_their_own_reference_and_payee_fields(pool
         let checked = Format::from_proto(&format)
             .unwrap()
             .check(&parse(&doc).unwrap());
-        assert!(checked.can_send(), "{:?}", checked.issues);
+        assert!(checked.can_send(), "{:?}", checked.problems);
     }
 }
 
@@ -112,7 +112,7 @@ fn credit_note_references_are_not_a_format_gate() {
             let mut xml = source.clone();
             xml.replace_range(start..end, reference);
             let doc = parse(&xml.replace(">381<", &format!(">{code}<"))).unwrap();
-            assert!(format.check(&doc).issues.is_empty());
+            assert!(format.check(&doc).problems.is_empty());
         }
     }
 }

@@ -202,7 +202,7 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
     assert_eq!(unchanged_revision, revision);
     crate::tables_data::post_table_data(&db, data::PostTableDataRequest {
         profile_name: "company_test".into(), table_name: "orders".into(),
-        data: common::cell_input::value_writes([("Buyer".into(), common::cell_input::accepted_link_value(response.id, response.version).unwrap())]),
+        data: common::cell_input::value_writes([("Buyer".into(), common::cell_input::accepted_link_value(response.id, response.revision).unwrap())]),
     }, &rows.indexer_tx).await.unwrap();
     // A delayed provider response cannot replace a newer ARES observation.
     let key = selection.key.as_ref().unwrap();
@@ -240,7 +240,7 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
     let newer = link.newer.as_ref().unwrap();
     assert_eq!(newer.changed_fields, ["name", "status", "terminated_on", "vat_id"]);
     assert_eq!(newer.data["terminated_on"], "2026-10-10");
-    assert_eq!(change.proposal.unwrap().proposed_version, 2);
+    assert_eq!(change.proposal.unwrap().proposed_revision, 2);
     for (directory, source, id, country) in [
         (
             CompanyDirectory::Cz,

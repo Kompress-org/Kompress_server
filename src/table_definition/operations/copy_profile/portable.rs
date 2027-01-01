@@ -3080,7 +3080,7 @@ async fn apply_blueprint(
             }
             continue;
         }
-        let mut input = common::proto::kompress::tables_data::VersionHook {
+        let mut input = common::proto::kompress::tables_data::VersionActions {
             manual: rule.manual, buttons: rule.buttons.clone(), script: rule.script.clone(),
             ..Default::default()
         };
@@ -3648,7 +3648,7 @@ async fn restore_declared_settings(
                 profile_name: scope_name(table, target).to_owned(),
                 table_name: table.name.clone(),
                 column_id,
-                expected_row_version,
+                expected_table_revision: expected_row_version,
                 hidden_from_forms: true,
             },
         )
@@ -3834,7 +3834,7 @@ async fn restore_child_presentation(
                 profile_name: target.to_owned(),
                 table_name: table.name.clone(),
                 column_id: column.column_id,
-                expected_row_version,
+                expected_table_revision: expected_row_version,
                 hidden_from_forms: true,
             },
         )

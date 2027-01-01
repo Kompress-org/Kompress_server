@@ -742,18 +742,18 @@ async fn exercise(pool: PgPool) {
 
     let retire = async |profile: &str, table: &str, id| {
         let revision = get(&f, table, id).await.data["row_revision"].parse().unwrap();
-        tables_data::operations::retire_row(
+        tables_data::operations::retire_record(
             &f.api.db, profile, table, id, revision, Some(actor), "", &f.api.indexer,
         ).await.unwrap().row_revision
     };
-    let unretire = async |profile: &str, table: &str, id, revision| {
-        tables_data::operations::unretire_row(
+    let restore = async |profile: &str, table: &str, id, revision| {
+        tables_data::operations::restore_record(
             &f.api.db, profile, table, id, revision, Some(actor), "", &f.api.indexer,
         ).await.unwrap();
     };
     let retired = retire(YEAR, fields["order"], source).await;
     assert_eq!(tracked(source).await.rows[1].targets["line"], new_line);
-    unretire(YEAR, fields["order"], source, retired).await;
+    restore(YEAR, fields["order"], source, retired).await;
 
     edit(&f, "einvoices", recreated, &[("Seller", link(seller).to_proto().into())]).await.unwrap();
     let retired = retire("global", "einvoices", recreated).await;
@@ -767,7 +767,7 @@ async fn exercise(pool: PgPool) {
     let temporary = post(unfinished, "k").await;
     let empty = tracked(unfinished).await.rows[0].targets["invoice"];
     assert_eq!(tracked(unfinished).await.rows[0].targets["seller"], seller);
-    unretire("global", "einvoices", recreated, retired).await;
+    restore("global", "einvoices", recreated, retired).await;
     delete(&f, fields["posting"], temporary).await.unwrap();
     assert!(gone(empty).await);
     assert_eq!(get(&f, fields["order"], unfinished).await.data[fields["state"]], "e");
@@ -783,7 +783,7 @@ async fn exercise(pool: PgPool) {
     let revision = get(&f, "einvoices", recreated).await.data["row_revision"]
         .parse()
         .unwrap();
-    tables_data::operations::freeze_row(
+    tables_data::operations::add_manual_lock(
         &f.api.db,
         "global",
         "einvoices",
@@ -802,7 +802,7 @@ async fn exercise(pool: PgPool) {
                  WHERE target_id = $1")
         .bind(recreated).bind(issued).execute(&f.api.db).await.unwrap();
     let revision = get(&f, fields["posting"], posting).await.data["row_revision"].parse().unwrap();
-    let frozen = tables_data::operations::freeze_row(
+    let locked = tables_data::operations::add_manual_lock(
         &f.api.db, YEAR, fields["posting"], posting, revision, Some(actor), "",
     ).await.unwrap();
     finish(delivery.id, DeliveryStatus::Accepted).await;
@@ -812,8 +812,8 @@ async fn exercise(pool: PgPool) {
     };
     assert!(pending().await);
     assert!(!tracked(source).await.sealed);
-    tables_data::operations::unfreeze_row(
-        &f.api.db, YEAR, fields["posting"], posting, frozen.row_revision, Some(actor), "",
+    tables_data::operations::remove_manual_lock(
+        &f.api.db, YEAR, fields["posting"], posting, locked.row_revision, Some(actor), "",
     ).await.unwrap();
     sqlx::query("UPDATE table_connection_reviews SET taken = jsonb_set(taken, '{actor}', to_jsonb($2::uuid))
                  WHERE target_id = $1")
@@ -1071,7 +1071,7 @@ async fn warehouse_versions_match_from_the_order_and_its_generated_global_invoic
         db_pool: f.api.db.clone(), indexer_tx: f.api.indexer.clone(),
     };
     for (table, id) in [("Zakazka", order), ("einvoices", invoice)] {
-        record_versions::configure(&pool, rows::VersionHook {
+        record_versions::configure(&pool, rows::VersionActions {
             profile_name: YEAR.into(), table_name: table.into(), manual: true, ..Default::default()
         }, true).await.unwrap();
         let reviewed = get(&f, table, id).await;
@@ -1082,7 +1082,7 @@ async fn warehouse_versions_match_from_the_order_and_its_generated_global_invoic
             name: "Dispatched".into(), operation_id: uuid::Uuid::new_v4().to_string(),
         })).await.unwrap().into_inner();
         let graph = service.get_record_version(request(f.actor, rows::GetRecordVersionRequest {
-            profile_name: YEAR.into(), table_name: table.into(), id, snapshot_id: saved.snapshot_id,
+            profile_name: YEAR.into(), table_name: table.into(), id, version_id: saved.version_id,
         })).await.unwrap().into_inner();
         let members = graph.members.iter().map(|m| (m.table_name.as_str(), m.row_id)).collect::<BTreeSet<_>>();
         assert_eq!(members, expected, "root {table}");
@@ -1314,7 +1314,7 @@ fn issue_profile() -> (serde_json::Value, common::proto::kompress::document_data
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn attached_text_keeps_its_closing_rule_and_reserves_the_final_state(pool: PgPool) {
-    use crate::documents::{self, DocumentFormat, DocumentTemplateVersionInput, FinalizeDocumentInput};
+    use crate::documents::{self, DocumentFormat, DocumentTemplateRevisionInput, DocumentRevisionInput};
     use common::proto::kompress::{document_data as docs, table_definition as td};
     use docs::document_data_service_server::DocumentDataService;
 
@@ -1331,13 +1331,13 @@ async fn attached_text_keeps_its_closing_rule_and_reserves_the_final_state(pool:
     let f = Fixture { api: ReviewService { db, indexer }, actor };
     let db = f.api.db.pool();
     let attach = async |source: &str| {
-        let version = documents::register_document_template_version(db, DocumentTemplateVersionInput {
+        let version = documents::register_document_template_revision(db, DocumentTemplateRevisionInput {
             template_name: "Paper".into(), input_table_name: "orders".into(),
             format: DocumentFormat::PlainText, source_code: source.into(),
             renderer_version: common::text_template::VERSION.into(), pdf_layout: None, created_by: Some(actor),
         }).await.unwrap();
         crate::table_definition::apply_invoice_template_table(&f.api.db, td::ApplyInvoiceTemplateTableRequest {
-            profile_name: YEAR.into(), template_name: "Paper".into(), template_version_id: version.id,
+            profile_name: YEAR.into(), template_name: "Paper".into(), template_revision_id: version.id,
             existing_tables: Some(docs::TextTemplateAttachment { root_table: "orders".into(), lists: vec![] }),
             ..Default::default()
         }).await.unwrap();
@@ -1345,7 +1345,7 @@ async fn attached_text_keeps_its_closing_rule_and_reserves_the_final_state(pool:
     };
     let first = attach("Invoice {{ orders.Number }}").await;
     crate::table_definition::apply_invoice_template_table(&f.api.db, td::ApplyInvoiceTemplateTableRequest {
-        profile_name: YEAR.into(), template_name: "Paper".into(), template_version_id: first,
+        profile_name: YEAR.into(), template_name: "Paper".into(), template_revision_id: first,
         issue_closure: Some(rule.clone()), ..Default::default()
     }).await.unwrap();
     let updated = attach("Updated {{ orders.Number }}").await;
@@ -1356,7 +1356,7 @@ async fn attached_text_keeps_its_closing_rule_and_reserves_the_final_state(pool:
     assert!(decisions.column_behaviors["Value"].posting_options.iter()
         .any(|choice| choice.state == "fs" && choice.reserved));
     let service = documents::grpc::DocumentDataServiceImpl { db_pool: f.api.db.clone() };
-    crate::tables_data::operations::record_versions::configure(db, rows::VersionHook {
+    crate::tables_data::operations::record_versions::configure(db, rows::VersionActions {
         profile_name: YEAR.into(), table_name: "orders".into(),
         script: r#"(when (changed-to? "State" "fs") (create-version "Complete"))"#.into(),
         ..Default::default()
@@ -1375,12 +1375,12 @@ async fn attached_text_keeps_its_closing_rule_and_reserves_the_final_state(pool:
         assert!(documents::list_documents(db, YEAR, Some("Paper"), Some(YEAR), Some("orders"), Some(id), 2)
             .await.unwrap().is_empty());
         let draft = service.get_record_document(request(actor, docs::PrepareDocumentRequest {
-            profile_name: YEAR.into(), template_name: "Paper".into(), expected_template_version_id: updated, record_id: id,
+            profile_name: YEAR.into(), template_name: "Paper".into(), expected_template_revision_id: updated, record_id: id,
         })).await.unwrap().into_inner().document.unwrap();
         assert_eq!(draft.issue_closure, (state == "f").then(|| rule.clone()));
         assert_eq!(versions(id).await, 0);
-        documents::finalize_document(db, FinalizeDocumentInput {
-            profile_name: YEAR.into(), document_run_id: draft.document_id, expected_version_number: draft.version_number,
+        documents::issue_document(db, DocumentRevisionInput {
+            profile_name: YEAR.into(), document_run_id: draft.document_id, expected_revision: draft.revision,
         }, actor, draft.issue_closure).await.unwrap();
         assert_eq!(get(&f, "orders", id).await.data["State"], after);
         if state == "k" {
@@ -1389,13 +1389,13 @@ async fn attached_text_keeps_its_closing_rule_and_reserves_the_final_state(pool:
             edit(&f, "decisions", posting, &[("Value", text("f").to_proto().into())]).await.unwrap();
             let closing = service.refresh_document_draft(request(actor, docs::RefreshDocumentDraftRequest {
                 revision: Some(docs::DocumentRevisionRequest {
-                    profile_name: YEAR.into(), document_id: draft.document_id, expected_version_number: draft.version_number,
+                    profile_name: YEAR.into(), document_id: draft.document_id, expected_revision: draft.revision,
                 }),
-                apply_template_version_id: None,
+                apply_template_revision_id: None,
             })).await.unwrap().into_inner().document.unwrap();
             assert_eq!(closing.issue_closure.as_ref(), Some(&rule));
-            documents::finalize_document(db, FinalizeDocumentInput {
-                profile_name: YEAR.into(), document_run_id: closing.document_id, expected_version_number: closing.version_number,
+            documents::issue_document(db, DocumentRevisionInput {
+                profile_name: YEAR.into(), document_run_id: closing.document_id, expected_revision: closing.revision,
             }, actor, closing.issue_closure).await.unwrap();
             assert_eq!(get(&f, "orders", id).await.data["State"], "fs");
         }
@@ -1464,10 +1464,10 @@ async fn document_rule_alone_reserves_the_final_state_and_skips_an_omitted_write
     assert!(edit(&f, "decisions", posting, &[("Value", text("fs").to_proto().into())]).await.is_err());
     let draft = crate::documents::list_documents(db, YEAR, Some("Domestic"), Some(YEAR), Some("orders"), Some(order), 2)
         .await.unwrap().pop().unwrap();
-    let input = crate::documents::FinalizeDocumentInput {
-        profile_name: YEAR.into(), document_run_id: draft.document_run_id, expected_version_number: draft.version_number,
+    let input = crate::documents::DocumentRevisionInput {
+        profile_name: YEAR.into(), document_run_id: draft.document_run_id, expected_revision: draft.revision,
     };
-    crate::documents::finalize_document(db, input, actor, Some(rule)).await.unwrap();
+    crate::documents::issue_document(db, input, actor, Some(rule)).await.unwrap();
     assert_eq!(get(&f, "orders", order).await.data["State"], "fs");
 
     let other = f.insert(YEAR, "orders", &[("Number", text("B"))]).await;
@@ -1475,8 +1475,8 @@ async fn document_rule_alone_reserves_the_final_state_and_skips_an_omitted_write
         .await.unwrap().pop().unwrap();
     delete(&f, "orders", other).await.unwrap();
     let service = crate::documents::grpc::DocumentDataServiceImpl { db_pool: f.api.db.clone() };
-    let viewed = service.get_document_version(request(actor, docs::GetDocumentVersionRequest {
-        profile_name: YEAR.into(), document_id: draft.document_run_id, version_number: draft.version_number,
+    let viewed = service.get_document_revision(request(actor, docs::GetDocumentRevisionRequest {
+        profile_name: YEAR.into(), document_id: draft.document_run_id, revision: draft.revision,
     })).await.unwrap().into_inner().document.unwrap();
     assert!(viewed.issue_closure.is_none());
 
@@ -1495,7 +1495,7 @@ async fn document_rule_alone_reserves_the_final_state_and_skips_an_omitted_write
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn an_issued_copy_with_unchanged_fields_can_be_issued_to_close_the_record(pool: PgPool) {
-    use crate::documents::{self, FinalizeDocumentInput, finalize_document, get_document_output};
+    use crate::documents::{self, DocumentRevisionInput, issue_document, get_document_output};
     use common::proto::kompress::document_data::{self as docs, document_data_service_server::DocumentDataService};
 
     let (db, writer) = xml::tests::database::setup(&pool, &[]).await;
@@ -1513,49 +1513,49 @@ async fn an_issued_copy_with_unchanged_fields_can_be_issued_to_close_the_record(
     let draft = documents::list_documents(db, YEAR, Some("Domestic"), Some(YEAR), Some("orders"), Some(order), 2)
         .await.unwrap().pop().unwrap();
     let run = draft.document_run_id;
-    let input = |expected_version_number| FinalizeDocumentInput {
-        profile_name: YEAR.into(), document_run_id: run, expected_version_number,
+    let input = |expected_revision| DocumentRevisionInput {
+        profile_name: YEAR.into(), document_run_id: run, expected_revision,
     };
     let refresh = async || {
         let current = documents::get_latest_snapshot_for_run(db, YEAR, run).await.unwrap().unwrap();
         service.refresh_document_draft(request(actor, docs::RefreshDocumentDraftRequest {
             revision: Some(docs::DocumentRevisionRequest {
                 profile_name: YEAR.into(), document_id: run,
-                expected_version_number: current.history.last().unwrap().last_revision,
+                expected_revision: current.history.last().unwrap().last_revision,
             }),
-            apply_template_version_id: None,
+            apply_template_revision_id: None,
         })).await.unwrap().into_inner().document.unwrap()
     };
     let state = async |value: &str| {
         edit(&f, "decisions", posting, &[("Value", text(value).to_proto().into())]).await.unwrap();
     };
-    finalize_document(db, input(draft.version_number), actor, None).await.unwrap();
-    let copy = get_document_output(db, YEAR, run, draft.version_number).await.unwrap();
-    assert_eq!(refresh().await.version_number, draft.version_number);
+    issue_document(db, input(draft.revision), actor, None).await.unwrap();
+    let copy = get_document_output(db, YEAR, run, draft.revision).await.unwrap();
+    assert_eq!(refresh().await.revision, draft.revision);
 
     state("f").await;
     let closing = refresh().await;
     assert_eq!(closing.issue_closure.as_ref(), Some(&rule));
     assert_eq!(closing.document_version, 2);
-    assert_eq!(refresh().await.version_number, closing.version_number);
-    assert!(finalize_document(db, input(draft.version_number), actor, Some(rule.clone())).await.is_err());
+    assert_eq!(refresh().await.revision, closing.revision);
+    assert!(issue_document(db, input(draft.revision), actor, Some(rule.clone())).await.is_err());
     state("k").await;
-    assert_eq!(refresh().await.version_number, draft.version_number);
+    assert_eq!(refresh().await.revision, draft.revision);
     state("f").await;
     let fresh = refresh().await;
-    assert!(fresh.version_number > closing.version_number);
+    assert!(fresh.revision > closing.revision);
     assert_eq!(fresh.issue_closure.as_ref(), Some(&rule));
-    finalize_document(db, input(fresh.version_number), actor, fresh.issue_closure).await.unwrap();
+    issue_document(db, input(fresh.revision), actor, fresh.issue_closure).await.unwrap();
     assert_eq!(get(&f, "orders", order).await.data["State"], "fs");
-    assert_eq!(get_document_output(db, YEAR, run, draft.version_number).await.unwrap(), copy);
-    assert_eq!(get_document_output(db, YEAR, run, fresh.version_number).await.unwrap().content, copy.content);
-    assert_eq!(refresh().await.version_number, fresh.version_number);
+    assert_eq!(get_document_output(db, YEAR, run, draft.revision).await.unwrap(), copy);
+    assert_eq!(get_document_output(db, YEAR, run, fresh.revision).await.unwrap().content, copy.content);
+    assert_eq!(refresh().await.revision, fresh.revision);
 }
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn issuing_closes_only_the_reviewed_record_and_rolls_back_on_refusal(pool: PgPool) {
-    use crate::documents::{DocumentState, FinalizeDocumentInput, finalize_document, list_documents};
+    use crate::documents::{DocumentState, DocumentRevisionInput, issue_document, list_documents};
     use crate::tables_data::{operations::row_batch::TransactionScope, row_locks};
     use common::proto::kompress::document_data::IssueClosure;
 
@@ -1578,8 +1578,8 @@ async fn issuing_closes_only_the_reviewed_record_and_rolls_back_on_refusal(pool:
         let doc = list_documents(db, YEAR, Some(name), Some(YEAR), Some("orders"), Some(id), 2)
             .await.unwrap().pop().unwrap();
         assert_eq!(doc.state, DocumentState::Draft);
-        FinalizeDocumentInput {
-            profile_name: YEAR.into(), document_run_id: doc.document_run_id, expected_version_number: doc.version_number,
+        DocumentRevisionInput {
+            profile_name: YEAR.into(), document_run_id: doc.document_run_id, expected_revision: doc.revision,
         }
     };
     let locked = async |id, item| {
@@ -1602,7 +1602,7 @@ async fn issuing_closes_only_the_reviewed_record_and_rolls_back_on_refusal(pool:
         &f.api.db,
         common::proto::kompress::table_definition::ApplyInvoiceTemplateTableRequest {
             profile_name: YEAR.into(), template_name: domestic.template_name.clone(),
-            template_version_id: domestic.id, clear_issue_closure: value.is_none(), issue_closure: value,
+            template_revision_id: domestic.id, clear_issue_closure: value.is_none(), issue_closure: value,
             ..Default::default()
         },
     );
@@ -1616,9 +1616,9 @@ async fn issuing_closes_only_the_reviewed_record_and_rolls_back_on_refusal(pool:
     let (b, other_goods, other_posting) = order("B", "k").await;
     let paper = draft(a, "Domestic").await;
     let sibling = draft(a, "Export").await;
-    let issue = |input| finalize_document(db, input, actor, Some(rule.clone()));
+    let issue = |input| issue_document(db, input, actor, Some(rule.clone()));
     assert!(edit(&f, "decisions", posting, &[("Value", text("fs").to_proto().into())]).await.is_err());
-    assert!(finalize_document(db, paper.clone(), actor, None).await.is_err());
+    assert!(issue_document(db, paper.clone(), actor, None).await.is_err());
 
     // A concurrent save already holds the source and could be waiting for this document run.
     let mut saving = db.begin().await.unwrap();
@@ -1637,15 +1637,15 @@ async fn issuing_closes_only_the_reviewed_record_and_rolls_back_on_refusal(pool:
         .await.unwrap().table_definition_id;
     let source = crate::catalog::shared::table_source::load(&mut *tx, table).await.unwrap();
     row_locks::acquire_row_lock(&mut tx, &source, source.schema_id, table, posting, row_locks::RowLockSpec {
-        owner_module: "manual".into(), owner_ref: "freeze".into(), lock_level: row_locks::RowLockLevel::Frozen,
+        owner_module: "manual".into(), owner_ref: "freeze".into(), lock_level: row_locks::RowLockLevel::Locked,
         locked_columns: vec![], locked_by: Some(actor), reason: "Review".into(),
     }).await.unwrap();
     tx.commit().await.unwrap();
     assert!(issue(paper.clone()).await.is_err());
     assert_eq!(get(&f, "orders", a).await.data["State"], "f");
     assert_eq!(get(&f, "decisions", posting).await.data["Value"], "f");
-    assert!(crate::documents::get_document_output(db, YEAR, paper.document_run_id, paper.expected_version_number).await.is_err());
-    assert_eq!(draft(a, "Domestic").await.expected_version_number, paper.expected_version_number);
+    assert!(crate::documents::get_document_output(db, YEAR, paper.document_run_id, paper.expected_revision).await.is_err());
+    assert_eq!(draft(a, "Domestic").await.expected_revision, paper.expected_revision);
     let mut tx = db.begin().await.unwrap();
     row_locks::release_row_lock(&mut tx, &source, source.schema_id, table, posting, "manual", "freeze", Some(actor)).await.unwrap();
     tx.commit().await.unwrap();
@@ -1657,13 +1657,13 @@ async fn issuing_closes_only_the_reviewed_record_and_rolls_back_on_refusal(pool:
     let refusal = edit(&f, "decisions", posting, &[("Day", changed.to_proto().into())]).await.unwrap_err();
     assert_eq!(refusal.message(), crate::i18n::text("server-record-closed"));
     assert!(f.try_insert(YEAR, "goods", &[("Order", link(a)), ("Item", text("Late"))]).await.is_err());
-    finalize_document(db, draft(a, "Delivery").await, actor, None).await.unwrap();
+    issue_document(db, draft(a, "Delivery").await, actor, None).await.unwrap();
     for input in [paper, sibling] {
         let refusal = crate::documents::status(issue(input).await.unwrap_err());
         assert_eq!(refusal.message(), crate::i18n::text("server-document-closed"));
     }
     let copy = draft(b, "Domestic").await;
-    finalize_document(db, copy, actor, None).await.unwrap();
+    issue_document(db, copy, actor, None).await.unwrap();
     assert_eq!(get(&f, "orders", b).await.data["State"], "k");
     edit(&f, "orders", b, &[("Note", text("Still open").to_proto().into())]).await.unwrap();
     let (table, record) = sqlx::query_as::<_, (i64, i64)>(
@@ -1681,7 +1681,7 @@ async fn issuing_closes_only_the_reviewed_record_and_rolls_back_on_refusal(pool:
     let before = get(&f, "orders", b).await.data;
     let decision = get(&f, "decisions", other_posting).await.data;
     for name in ["Export", "Delivery"] {
-        finalize_document(db, draft(b, name).await, actor, None).await.unwrap();
+        issue_document(db, draft(b, name).await, actor, None).await.unwrap();
     }
     assert_eq!(get(&f, "orders", b).await.data, before);
     assert_eq!(get(&f, "decisions", other_posting).await.data, decision);
@@ -1768,13 +1768,13 @@ async fn dispatch(pool: PgPool) {
     let locked = edit(&f, "dispatches", header, &[("Number", text("24").to_proto().into())]).await.unwrap_err();
     assert_eq!(locked.message(), refusal.message());
     let revision = get(&f, "dispatches", header).await.data["row_revision"].parse().unwrap();
-    let frozen = tables_data::operations::freeze_row(
+    let locked = tables_data::operations::add_manual_lock(
         &f.api.db, YEAR, "dispatches", header, revision, Some(actor), "",
     ).await.unwrap();
     let error = edit(&f, "letters", letter, &[("State", text("s").to_proto().into())]).await.unwrap_err();
     assert!(error.message().contains("dispatches"), "{error}");
-    tables_data::operations::unfreeze_row(
-        &f.api.db, YEAR, "dispatches", header, frozen.row_revision, Some(actor), "",
+    tables_data::operations::remove_manual_lock(
+        &f.api.db, YEAR, "dispatches", header, locked.row_revision, Some(actor), "",
     ).await.unwrap();
     let manual = async |header| {
         let fields = [("Dispatch", link(header)), ("Card", link(card)), ("Quantity", Cell::Decimal(dec!(1)))];
@@ -1834,14 +1834,14 @@ async fn dispatch(pool: PgPool) {
     weigh(dec!(2)).await.unwrap();
     assert_eq!(get(&f, "dispatches", header).await.data["Weight"], "2");
     let revision = get(&f, "dispatches", header).await.data["row_revision"].parse().unwrap();
-    let frozen = tables_data::operations::freeze_row(
+    let locked = tables_data::operations::add_manual_lock(
         &f.api.db, YEAR, "dispatches", header, revision, Some(actor), "",
     ).await.unwrap();
     let error = weigh(dec!(4)).await.unwrap_err();
     assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-connect-locked");
     assert_eq!(get(&f, "orders", order).await.data["Weight"], "2");
-    tables_data::operations::unfreeze_row(
-        &f.api.db, YEAR, "dispatches", header, frozen.row_revision, Some(actor), "",
+    tables_data::operations::remove_manual_lock(
+        &f.api.db, YEAR, "dispatches", header, locked.row_revision, Some(actor), "",
     ).await.unwrap();
     delete(&f, "letters", letter).await.unwrap();
     assert_eq!(balance().await, "10");
@@ -2204,14 +2204,14 @@ async fn followed_dates_and_named_exceptions(pool: PgPool) {
     all.push((flag, CellWrite::manual(Cell::Boolean(true).to_proto())));
     edit(&f, "Zakazka", order, &all).await.unwrap();
     state("k").await;
-    // The pending delivery owns a frozen destination until the provider answers.
+    // The pending delivery owns a locked destination until the provider answers.
     let (table, draft) = tracked("Drafts").await.unwrap();
     let mut tx = f.api.db.begin().await.unwrap();
     let source = crate::catalog::shared::table_source::load(&mut *tx, table).await.unwrap();
     use crate::tables_data::row_locks;
     row_locks::acquire_row_lock(&mut tx, &source, source.schema_id, table, draft, row_locks::RowLockSpec {
         owner_module: einvoicing::ID.into(), owner_ref: "pending".into(),
-        lock_level: row_locks::RowLockLevel::Frozen, locked_columns: vec![], locked_by: Some(actor),
+        lock_level: row_locks::RowLockLevel::Locked, locked_columns: vec![], locked_by: Some(actor),
         reason: "Sending".into(),
     }).await.unwrap();
     tx.commit().await.unwrap();

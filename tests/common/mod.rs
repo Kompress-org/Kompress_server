@@ -34,7 +34,7 @@ pub async fn set_single_column_alias(
         ColumnPresentation, SetColumnPresentationRequest,
     };
 
-    let expected_row_version = sqlx::query_scalar::<_, i64>(
+    let expected_table_revision = sqlx::query_scalar::<_, i64>(
         r#"SELECT definition.row_revision
            FROM table_definitions definition
            JOIN schemas profile ON profile.id = definition.schema_id
@@ -80,7 +80,7 @@ pub async fn set_single_column_alias(
             profile_name: request.profile_name,
             table_name: request.table_name,
             columns,
-            expected_row_version,
+            expected_table_revision,
         },
     )
     .await
@@ -142,12 +142,12 @@ pub async fn seal_test_rows(pool: &sqlx::PgPool, profile: &str, table: &str, row
 pub async fn reviewed_unlock(
     pool: &DatabaseContext, profile: &str, table: &str, id: i64, revision: i64, retired: bool,
 ) {
-    use common::proto::kompress::tables_data::{RowLifecycleActionRequest, tables_data_server::TablesData};
+    use common::proto::kompress::tables_data::{RecordLifecycleActionRequest, tables_data_server::TablesData};
     let actor = data_writer(pool, profile).await;
     let (indexer_tx, _rx) = tokio::sync::mpsc::channel(8);
     let service = server::tables_data::grpc::TablesDataService { db_pool: pool.clone(), indexer_tx };
     let request = |preview_token| {
-        let mut request = tonic::Request::new(RowLifecycleActionRequest {
+        let mut request = tonic::Request::new(RecordLifecycleActionRequest {
             profile_name: profile.into(), table_name: table.into(), id, expected_revision: revision,
             preview_token, ..Default::default()
         });
@@ -155,11 +155,11 @@ pub async fn reviewed_unlock(
         request
     };
     if retired {
-        let preview = service.preview_unretire_row(request(String::new())).await.unwrap().into_inner();
-        service.unretire_row(request(preview.preview_token)).await.unwrap();
+        let preview = service.preview_restore_record(request(String::new())).await.unwrap().into_inner();
+        service.restore_record(request(preview.preview_token)).await.unwrap();
     } else {
-        let preview = service.preview_unfreeze_row(request(String::new())).await.unwrap().into_inner();
-        service.unfreeze_row(request(preview.preview_token)).await.unwrap();
+        let preview = service.preview_remove_manual_lock(request(String::new())).await.unwrap().into_inner();
+        service.remove_manual_lock(request(preview.preview_token)).await.unwrap();
     }
 }
 
@@ -999,7 +999,7 @@ pub fn official_rate_options() -> common::proto::kompress::common::CurrencyConve
         source: ExchangeRateSource::Official as i32,
         specific_rate_date: None,
         custom_rate_record_id: None,
-        custom_rate_version: None,
+        custom_rate_row_revision: None,
         reason: String::new(),
         rate_source_id: None,
     })
@@ -1042,7 +1042,7 @@ pub fn integer_cell(value: i64) -> ::common::proto::kompress::common::CellValue 
 pub fn link_cell(id: i64) -> ::common::proto::kompress::common::CellValue {
     ::common::proto::kompress::common::CellValue {
         kind: Some(::common::proto::kompress::common::cell_value::Kind::Link(
-            ::common::proto::kompress::common::LinkValue { id, version: None },
+            ::common::proto::kompress::common::LinkValue { id, revision: None },
         )),
     }
 }

@@ -216,7 +216,7 @@ impl Journal {
     pub fn view(
         &self,
         received: Option<Timestamp>,
-        revision: Option<Uuid>,
+        answer_token: Option<Uuid>,
         state: api::AnswerViewState,
         may_answer: bool,
     ) -> Result<api::InvoiceAnswers, Status> {
@@ -226,7 +226,7 @@ impl Journal {
         );
         let allowed = rules::ALL
             .into_iter()
-            .filter(|&next| may_answer && fresh && revision.is_some() && self.allows(next))
+            .filter(|&next| may_answer && fresh && answer_token.is_some() && self.allows(next))
             .map(status)
             .collect();
         Ok(api::InvoiceAnswers {
@@ -234,10 +234,10 @@ impl Journal {
             decision: Some(made_at(decision(&self.decision), self.own())),
             history: self.entries.iter().map(Entry::to_proto).collect(),
             allowed,
-            revision: revision.map(|id| id.to_string()).unwrap_or_default(),
+            answer_token: answer_token.map(|id| id.to_string()).unwrap_or_default(),
             state: state.into(),
             history_read: api::InvoiceHistoryRead::Unspecified.into(),
-            can_decide: may_answer && revision.is_some() && match state {
+            can_decide: may_answer && answer_token.is_some() && match state {
                 api::AnswerViewState::NotFound => self.can_keep(),
                 _ => fresh && self.can_decide(),
             },

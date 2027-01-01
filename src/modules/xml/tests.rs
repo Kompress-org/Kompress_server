@@ -1131,7 +1131,7 @@ pub(crate) mod database {
             common::proto::kompress::table_definition::SetColumnPresentationRequest {
                 profile_name: PROFILE.into(),
                 table_name: table.into(),
-                expected_row_version: revision,
+                expected_table_revision: revision,
                 columns: columns
                     .into_iter()
                     .map(|(column_id, alias)| {

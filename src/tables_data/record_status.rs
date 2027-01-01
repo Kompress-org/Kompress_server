@@ -1,6 +1,6 @@
 //! Read models for the record actions menu. All mutations still recheck
 //! permissions, row revisions, and the complete owner chain at write time.
-use super::row_locks::{self, FreezeState, RowLockLevel, RowLockRecord};
+use super::row_locks::{self, LockState, RowLockLevel, RowLockRecord};
 use crate::auth::rbac::{self, action};
 use crate::catalog::shared::{
     link_paths, table_resolution::require_data_scope, table_source::{self, quote},
@@ -9,7 +9,7 @@ use crate::column_types::temporal::InstantText;
 use crate::db::DatabaseContext;
 use crate::error::internal;
 use common::proto::kompress::tables_data::{
-    GetTableDataRequest, LockedColumn, RecordStatus, RetiredRecord, RetiredRecords, RetiredRecordsRequest, RowFreezeState, record_timestamp,
+    GetTableDataRequest, LockedColumn, RecordStatus, RetiredRecord, RetiredRecords, RetiredRecordsRequest, RecordLockState, record_timestamp,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use tonic::{Code, Status};
@@ -71,12 +71,12 @@ impl RetirementView {
     }
 }
 
-impl From<FreezeState> for RowFreezeState {
-    fn from(state: FreezeState) -> Self {
+impl From<LockState> for RecordLockState {
+    fn from(state: LockState) -> Self {
         match state {
-            FreezeState::Open => RowFreezeState::Open,
-            FreezeState::Frozen => RowFreezeState::Frozen,
-            FreezeState::Sealed => RowFreezeState::Sealed,
+            LockState::Open => RecordLockState::Open,
+            LockState::Locked => RecordLockState::Locked,
+            LockState::Sealed => RecordLockState::Sealed,
         }
     }
 }
@@ -115,7 +115,7 @@ pub(super) async fn get_record_status(
                 source.physical_relation(), source.scope_predicate(),
             ))).bind(id).fetch_optional(&mut *tx).await.map_err(internal)?
                 .ok_or_else(|| crate::i18n::status(Code::NotFound, "server-43bf7c34cc60"))?;
-        let state = FreezeState::parse(&row.1)?;
+        let state = LockState::parse(&row.1)?;
         if table_id == target.table_definition_id {
             result.supported = true;
             if source.storage.is_none() {
@@ -138,7 +138,7 @@ pub(super) async fn get_record_status(
                 }
             }
             result.row_revision = row.0;
-            result.freeze_state = RowFreezeState::from(state).into();
+            result.lock_state = RecordLockState::from(state).into();
             result.retired_at = row.2.map(|ts| record_timestamp(ts.to_jiff()));
             if let Some((_, column)) = &parent {
                 result.owner_link_column = sqlx::query_scalar(
@@ -147,7 +147,7 @@ pub(super) async fn get_record_status(
                 ).bind(table_id).bind(column).fetch_optional(&mut *tx).await.map_err(internal)?;
             }
             let locks = row_locks::list_row_locks(&mut tx, source.schema_id, table_id, id).await?;
-            result.manually_locked = state == FreezeState::Frozen
+            result.manually_locked = state == LockState::Locked
                 && locks.iter().any(|lock| lock.owner_module == "manual" && lock.owner_ref == "freeze");
             result.locked_columns = locked_columns(&mut tx, role, table_id, &locks).await?;
         } else {
@@ -159,7 +159,7 @@ pub(super) async fn get_record_status(
                 }
             }
             // A nearer lock cannot hide an inherited retirement higher up.
-            if row.2.is_some() || (!result.inherited && state != FreezeState::Open) {
+            if row.2.is_some() || (!result.inherited && state != LockState::Open) {
                 result.inherited = true;
                 result.owner_retired = row.2.is_some();
                 result.owner_table = disclose.then_some(source.relation);
@@ -252,7 +252,7 @@ pub(super) async fn list_retired_records(
         Ok(RetiredRecord {
             id, row_revision, owner_retired, retired_at: Some(record_timestamp(at.to_jiff())),
             label: labels.remove(&(id, 0)).unwrap_or_default(),
-            sealed: FreezeState::parse(&state)? == FreezeState::Sealed,
+            sealed: LockState::parse(&state)? == LockState::Sealed,
         })
     }).collect::<Result<Vec<_>, Status>>()?;
     Ok(RetiredRecords { rows, has_more })

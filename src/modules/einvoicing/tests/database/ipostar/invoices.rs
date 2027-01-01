@@ -430,7 +430,7 @@ async fn review(db: &DatabaseContext, record_id: i64, validator: Validator) -> a
     };
     let seen = checked("blueprint XML preview", result);
     assert!(seen.xml_unavailable.is_empty(), "{}", seen.xml_unavailable);
-    assert!(seen.can_issue && !seen.requires_validation_override, "Preview failed{}", report::issues(&seen));
+    assert!(seen.can_issue && !seen.requires_validation_override, "Preview failed{}", report::problems(&seen));
     seen
 }
 
@@ -525,7 +525,7 @@ async fn offline_sandbox_invoices(pool: sqlx::PgPool) {
     ] {
         let sent = invoice(&db, participant, participant, &format!("TEST-VAT-{category}"), today(),
             Case::Vat(category, reason), validator).await;
-        assert!(sent.preview.issues.is_empty(), "{}", report::issues(&sent.preview));
+        assert!(sent.preview.problems.is_empty(), "{}", report::problems(&sent.preview));
     }
 }
 

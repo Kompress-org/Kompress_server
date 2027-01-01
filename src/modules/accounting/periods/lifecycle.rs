@@ -1,7 +1,7 @@
 //! Accounting-period lifecycle and snapshots.
 
 use crate::modules::legal_archive;
-use crate::tables_data::audit_events::{RowAuditEventKind, RowAuditEventSpec, record_row_audit_event};
+use crate::tables_data::audit_events::{AuditEventKind, AuditEventSpec, record_audit_event};
 use crate::tables_data::write_transaction;
 use serde_json::json;
 use super::PeriodStatus;
@@ -461,7 +461,7 @@ pub(super) async fn close_period_in_transaction(
     .map_err(|error| {
         crate::error::internal_with("Failed to close accounting period", error)
     })?;
-    freeze_posted_sources(tx, schema_id, request.period_id, closed_by_user_id).await?;
+    lock_posted_sources(tx, schema_id, request.period_id, closed_by_user_id).await?;
     if financial_year_id.is_none() {
         super::balance_carry_forward::store_carry_forward_after_close(tx, request.period_id, closed_by_user_id)
             .await?;
@@ -470,7 +470,7 @@ pub(super) async fn close_period_in_transaction(
     record_accounting_event(
         tx,
         schema_id,
-        RowAuditEventKind::PeriodClosed,
+        AuditEventKind::PeriodClosed,
         closed_by_user_id,
         json!({
             "period_id": request.period_id,
@@ -487,10 +487,10 @@ fn period_lock_ref(period_id: i64) -> String {
     format!("period:{period_id}")
 }
 
-/// Freezes every record whose journal lines belong to the closed period. An
-/// internal period freezes its own journals' sources; the annual close
+/// Locks every record whose journal lines belong to the closed period. An
+/// internal period locks its own journals' sources; the annual close
 /// closes each internal period through this same path.
-async fn freeze_posted_sources(
+async fn lock_posted_sources(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
     period_id: i64,
@@ -509,7 +509,7 @@ async fn freeze_posted_sources(
     .fetch_all(&mut **tx)
     .await
     .map_err(period_row_error)?;
-    crate::tables_data::row_locks::freeze_with_lookups(
+    crate::tables_data::row_locks::lock_with_lookups(
         tx,
         schema_id,
         &sources,
@@ -626,7 +626,7 @@ async fn reopen_accounting_period_attempt(
     record_accounting_event(
         &mut tx,
         schema_id,
-        RowAuditEventKind::PeriodReopened,
+        AuditEventKind::PeriodReopened,
         reopened_by_user_id,
         json!({
             "period_id": previous.id,
@@ -692,7 +692,7 @@ async fn reopen_accounting_period_attempt(
     super::closing::reopen_children(&mut tx, request.period_id, reopened_by_user_id).await?;
     // Reopening releases only this period's own locks, and those of the
     // internal periods the annual reopen reopened with it; other owners'
-    // locks keep their rows frozen.
+    // locks keep their rows locked.
     let reopened: Vec<i64> = sqlx::query_scalar(
         "SELECT id FROM periods WHERE schema_id = $1 AND (id = $2 OR financial_year_id = $2) ORDER BY id",
     )
@@ -806,7 +806,7 @@ async fn approve_profile_attempt(
     record_accounting_event(
         &mut tx,
         schema_id,
-        RowAuditEventKind::ProfileApproved,
+        AuditEventKind::ProfileApproved,
         approved_by_user_id,
         details.clone(),
     )
@@ -838,13 +838,13 @@ async fn approve_profile_attempt(
 async fn record_accounting_event(
     conn: &mut sqlx::PgConnection,
     schema_id: i64,
-    event_kind: RowAuditEventKind,
+    event_kind: AuditEventKind,
     actor_id: Uuid,
     details: serde_json::Value,
 ) -> Result<(), Status> {
-    record_row_audit_event(
+    record_audit_event(
         conn,
-        RowAuditEventSpec {
+        AuditEventSpec {
             schema_id,
             table_definition_id: None,
             row_id: None,

@@ -367,7 +367,7 @@ async fn receive(pool: PgPool) {
         .fetch_one(&f.api.db)
         .await
         .unwrap();
-    tables_data::retire_row(
+    tables_data::retire_record(
         &f.api.db,
         YEAR,
         "review_receipts",
@@ -425,7 +425,7 @@ async fn receive(pool: PgPool) {
 
     let version = sqlx::query_scalar("SELECT row_revision FROM review_year.review_items WHERE id = $1")
         .bind(created[0].row).fetch_one(&f.api.db).await.unwrap();
-    tables_data::retire_row(&f.api.db, YEAR, "review_items", created[0].row, version,
+    tables_data::retire_record(&f.api.db, YEAR, "review_items", created[0].row, version,
         Some(f.actor), "Retire", &f.api.indexer).await.unwrap();
     let mut again = f.invoice("380", "A").await;
     assert!(target(&f.preview(&again).await.unwrap(), "item").needs_choice);
@@ -433,7 +433,7 @@ async fn receive(pool: PgPool) {
     let memory = id("review_memory");
     let version = sqlx::query_scalar("SELECT row_revision FROM review_year.review_memory WHERE id = $1")
         .bind(memory).fetch_one(&f.api.db).await.unwrap();
-    tables_data::retire_row(&f.api.db, YEAR, "review_memory", memory, version,
+    tables_data::retire_record(&f.api.db, YEAR, "review_memory", memory, version,
         Some(f.actor), "Retire", &f.api.indexer).await.unwrap();
     let no_memory = f.preview(&again).await.unwrap();
     assert!(target(&no_memory, "item").needs_choice);

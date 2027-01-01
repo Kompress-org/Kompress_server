@@ -15,7 +15,7 @@ use crate::tables_data::{
         post_table_data::{IncomingRow, TransactionalInsert, insert_row_in_transaction},
         record_duplicate,
     },
-    row_locks::FreezeState, write_transaction,
+    row_locks::LockState, write_transaction,
 };
 use common::proto::kompress::{common::CellWrite, tables_data::RecordDuplicateRequest};
 use tokio::sync::mpsc;
@@ -171,7 +171,7 @@ pub(in crate::modules::einvoicing) async fn create(
         };
         rbac::authorize_catalogue_on(&mut tx, role, table, action::READ).await?;
         let (source, state) = storage::lock_source(&mut tx, table, record).await?;
-        if state != FreezeState::Sealed || source.schema_id != schema {
+        if state != LockState::Sealed || source.schema_id != schema {
             return Err(unavailable());
         }
         let code = choices(&xml::parse(&xml)?).into_iter().find(|(action, _)| *action == kind)
@@ -239,7 +239,7 @@ pub(in crate::modules::einvoicing) async fn create(
             db, &mut tx, &request, &omitted, actor, role, preferences, indexer, operation,
         ).await?;
         if !copy.replayed {
-            let link = |id| Cell::Link { id, version: None };
+            let link = |id| Cell::Link { id, revision: None };
             let insert = TransactionalInsert {
                 profile_name: profile.clone(),
                 table_name: references.table_name.clone(),

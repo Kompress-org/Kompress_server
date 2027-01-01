@@ -186,10 +186,10 @@ pub async fn set_table_lifecycle_policy(
     profile_name: &str,
     table_name: &str,
     policy: TableLifecyclePolicy,
-    expected_row_version: i64,
+    expected_table_revision: i64,
 ) -> Result<(TableLifecyclePolicy, i64), Status> {
     let saved =
-        save_lifecycle_policy(db_pool, profile_name, table_name, policy, expected_row_version)
+        save_lifecycle_policy(db_pool, profile_name, table_name, policy, expected_table_revision)
             .await?;
     Ok((saved.stored, saved.revision))
 }
@@ -199,10 +199,10 @@ pub(crate) async fn set_table_lifecycle_policy_public(
     profile_name: &str,
     table_name: &str,
     policy: TableLifecyclePolicy,
-    expected_row_version: i64,
+    expected_table_revision: i64,
 ) -> Result<(TableLifecyclePolicy, i64), Status> {
     let saved =
-        save_lifecycle_policy(db_pool, profile_name, table_name, policy, expected_row_version)
+        save_lifecycle_policy(db_pool, profile_name, table_name, policy, expected_table_revision)
             .await?;
     Ok((saved.public, saved.revision))
 }
@@ -319,10 +319,10 @@ async fn save_lifecycle_policy(
     profile_name: &str,
     table_name: &str,
     policy: TableLifecyclePolicy,
-    expected_row_version: i64,
+    expected_table_revision: i64,
 ) -> Result<SavedLifecyclePolicy, Status> {
     write_transaction::retry(|| {
-        save_lifecycle_policy_attempt(db_pool, profile_name, table_name, policy.clone(), expected_row_version)
+        save_lifecycle_policy_attempt(db_pool, profile_name, table_name, policy.clone(), expected_table_revision)
     })
     .await
 }
@@ -332,9 +332,9 @@ async fn save_lifecycle_policy_attempt(
     profile_name: &str,
     table_name: &str,
     mut policy: TableLifecyclePolicy,
-    expected_row_version: i64,
+    expected_table_revision: i64,
 ) -> Result<SavedLifecyclePolicy, Status> {
-    if expected_row_version < 1 {
+    if expected_table_revision < 1 {
         return Err(crate::i18n::status(
             Code::InvalidArgument,
             "server-4329f0cb8921",
@@ -363,12 +363,12 @@ async fn save_lifecycle_policy_attempt(
     .await
     .map_err(crate::error::internal)?
     .ok_or_else(|| crate::i18n::status(Code::NotFound, "server-b654319287ec"))?;
-    if row_revision != expected_row_version {
+    if row_revision != expected_table_revision {
         return Err(crate::i18n::status_args(
             Code::FailedPrecondition,
             "server-template-7354ec7031c8",
             &[
-                ("v0", expected_row_version.to_string()),
+                ("v0", expected_table_revision.to_string()),
                 ("v1", row_revision.to_string()),
             ],
         ));
@@ -395,11 +395,11 @@ async fn save_lifecycle_policy_attempt(
             "server-lifecycle-policy-approved-profile",
         ));
     }
-    let row_version = store_lifecycle_policy(&mut tx, resolved.table_definition_id, &policy)
+    let table_revision = store_lifecycle_policy(&mut tx, resolved.table_definition_id, &policy)
         .await?
         .unwrap_or(row_revision);
     write_transaction::commit_schema(tx, None, schema_change).await?;
-    Ok(SavedLifecyclePolicy { stored: policy, public, revision: row_version })
+    Ok(SavedLifecyclePolicy { stored: policy, public, revision: table_revision })
 }
 
 /// Column restrictions must be removed before their columns can be removed.

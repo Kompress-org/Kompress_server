@@ -84,12 +84,12 @@ async fn visibility_is_versioned_and_reported_without_removing_the_column() {
             table_name: "records".to_string(),
             column_id: obsolete_id,
             hidden_from_forms: true,
-            expected_row_version: 1,
+            expected_table_revision: 1,
         },
     )
     .await
     .expect("optional column should be hideable");
-    assert_eq!(hidden.row_version, 2);
+    assert_eq!(hidden.table_revision, 2);
     assert!(hidden.hidden_from_forms);
 
     let details = get_profile_details(
@@ -116,7 +116,7 @@ async fn visibility_is_versioned_and_reported_without_removing_the_column() {
             table_name: "records".to_string(),
             column_id: obsolete_id,
             hidden_from_forms: false,
-            expected_row_version: 1,
+            expected_table_revision: 1,
         },
     )
     .await
@@ -138,7 +138,7 @@ async fn row_identity_and_required_columns_cannot_be_hidden() {
             table_name: "records".to_string(),
             column_id: name_id,
             hidden_from_forms: true,
-            expected_row_version: 1,
+            expected_table_revision: 1,
         },
     )
     .await
@@ -152,7 +152,7 @@ async fn row_identity_and_required_columns_cannot_be_hidden() {
             table_name: "records".to_string(),
             column_id: required_id,
             hidden_from_forms: true,
-            expected_row_version: 1,
+            expected_table_revision: 1,
         },
     )
     .await

@@ -1,6 +1,6 @@
 use super::*;
 use common::proto::kompress::table_definition::BooleanLedgerOperator;
-use row_locks::FreezeState;
+use row_locks::LockState;
 
 fn posts(name: &str, kind: &str, target: &str, date: &str) -> ColumnDefinition {
     ColumnDefinition {
@@ -124,7 +124,7 @@ async fn order_lock_and_held_lookups(
         .fetch_one(f.pool.pool())
         .await
         .unwrap();
-    assert_eq!(FreezeState::parse(&state).unwrap(), FreezeState::Frozen);
+    assert_eq!(LockState::parse(&state).unwrap(), LockState::Locked);
     (lock, held)
 }
 
@@ -145,7 +145,7 @@ async fn sending_an_invoice_keeps_the_locked_order_price(pool: sqlx::PgPool) {
     let invoice = invoice(&f, line).await;
     assert_eq!(f.read("lines", line, "state").await, "k");
     let actor = history::editor(&f).await;
-    let locked = row_lifecycle::freeze_row(
+    let locked = row_lifecycle::add_manual_lock(
         &f.pool,
         PROFILE,
         "orders",
@@ -211,7 +211,7 @@ async fn sending_an_invoice_keeps_the_locked_order_price(pool: sqlx::PgPool) {
         }
     }
     let (opened, _) = unlock(true, &preview.preview_token).await.unwrap();
-    assert_eq!(opened.freeze_state, FreezeState::Open);
+    assert_eq!(opened.lock_state, LockState::Open);
     assert_eq!(f.read("lines", line, "price").await, "12.00");
     assert_eq!(f.read("lines", line, "amount").await, "24.00");
     assert_eq!(f.read("lines", line, "state").await, "fs");
@@ -222,7 +222,7 @@ async fn a_locked_line_follows_its_first_invoice_and_its_removal(pool: sqlx::PgP
     let f = Fixture::new(pool).await;
     tables(&f).await;
     let [_, _, line] = order(&f).await;
-    f.lock("lines", line, RowLockLevel::Frozen, vec![]).await;
+    f.lock("lines", line, RowLockLevel::Locked, vec![]).await;
     assert_eq!(f.read("lines", line, "state").await, "e");
     let first = invoice(&f, line).await;
     assert_eq!(f.read("lines", line, "state").await, "k");
@@ -276,10 +276,10 @@ async fn only_the_letter_can_change_and_stricter_locks_refuse_it(pool: sqlx::PgP
     };
 
     for (table, id, key) in [
-        ("lines", line, "server-row-lock-frozen"),
+        ("lines", line, "server-row-lock-record"),
         ("orders", order, "server-owner-locked"),
     ] {
-        f.lock(table, id, RowLockLevel::Frozen, vec![]).await;
+        f.lock(table, id, RowLockLevel::Locked, vec![]).await;
         let edit = f
             .try_update("lines", line, vec![("quantity", int(3))])
             .await;
@@ -315,7 +315,7 @@ async fn only_the_letter_can_change_and_stricter_locks_refuse_it(pool: sqlx::PgP
         ("lines", line, "server-lifecycle-already-retired"),
         ("orders", order, "server-owner-retired"),
     ] {
-        let retired = row_lifecycle::retire_row(
+        let retired = row_lifecycle::retire_record(
             &f.pool,
             PROFILE,
             table,
@@ -328,9 +328,9 @@ async fn only_the_letter_can_change_and_stricter_locks_refuse_it(pool: sqlx::PgP
         .await
         .unwrap();
         assert!(retired.retired_at.is_some());
-        assert_eq!(retired.freeze_state, FreezeState::Frozen);
+        assert_eq!(retired.lock_state, LockState::Locked);
         unchanged(send().await.unwrap_err(), key).await;
-        row_lifecycle::unretire_row(
+        row_lifecycle::restore_record(
             &f.pool,
             PROFILE,
             table,
@@ -367,7 +367,7 @@ async fn only_the_locked_reader_waits_for_unlock(pool: sqlx::PgPool) {
     assert_eq!(f.read("lines", line, "label").await, "k");
     assert_eq!(f.read("report", report, "label").await, "k");
 
-    f.lock("lines", line, RowLockLevel::Frozen, vec![]).await;
+    f.lock("lines", line, RowLockLevel::Locked, vec![]).await;
     f.update("invoicing", invoice, vec![("letter", text("fs"))])
         .await;
     assert_eq!(f.read("lines", line, "state").await, "fs");

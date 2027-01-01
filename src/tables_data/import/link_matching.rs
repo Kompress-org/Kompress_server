@@ -327,7 +327,7 @@ impl ImportLinkResolver {
                 link_name.clone(),
                 Cell::Link {
                     id: target_row_id,
-                    version: None,
+                    revision: None,
                 },
             );
         }

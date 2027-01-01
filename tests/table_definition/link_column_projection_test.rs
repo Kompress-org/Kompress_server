@@ -75,7 +75,7 @@ fn linked_value_as(name: &str, link: &str, source: &str, mode: LinkMode) -> Colu
 
 fn row_id(id: i64) -> Value {
     Value {
-        kind: Some(Kind::Link(common::proto::kompress::common::LinkValue { id, version: None })),
+        kind: Some(Kind::Link(common::proto::kompress::common::LinkValue { id, revision: None })),
     }
 }
 
@@ -210,7 +210,7 @@ async fn link_projection_is_inferred_virtual_and_read_only(#[future] pool: Datab
             table_name: "orders".into(),
             column_id: orders.column_behaviors["customer_name"].column_id,
             unique: true,
-            expected_row_version: orders.row_version,
+            expected_table_revision: orders.table_revision,
         },
     ).await.unwrap_err();
     assert_eq!(unique_error.code(), tonic::Code::InvalidArgument);
@@ -221,7 +221,7 @@ async fn link_projection_is_inferred_virtual_and_read_only(#[future] pool: Datab
             profile_name: profile.clone(),
             table_name: "orders".into(),
             indexes: vec!["customer_name".into()],
-            expected_row_version: orders.row_version,
+            expected_table_revision: orders.table_revision,
         },
     ).await.unwrap_err();
     assert_eq!(index_error.code(), tonic::Code::InvalidArgument);
@@ -421,7 +421,7 @@ async fn linked_values_keep_accepted_data_and_refresh_only_the_selected_fk() {
             table_name: "orders".into(),
             column_id: orders.column_behaviors["secondary_address"].column_id,
             required: true,
-            expected_row_version: orders.row_version,
+            expected_table_revision: orders.table_revision,
         },
     )
     .await
@@ -741,7 +741,7 @@ async fn linked_values_keep_accepted_data_and_refresh_only_the_selected_fk() {
             profile_name: profile.clone(),
             table_name: "empty_orders".into(),
             new_table_name: "empty_orders".into(),
-            expected_row_version: empty.row_version,
+            expected_table_revision: empty.table_revision,
             remove_column_ids: vec![empty.column_behaviors["address"].column_id],
             ..Default::default()
         },
@@ -778,7 +778,7 @@ async fn linked_values_keep_accepted_data_and_refresh_only_the_selected_fk() {
         &pool,
         common::proto::kompress::table_definition::PutTableDefinitionRequest {
             profile_name: profile.clone(), table_name: "orders".into(), new_table_name: "orders".into(),
-            expected_row_version: orders.row_version,
+            expected_table_revision: orders.table_revision,
             remove_column_ids: vec![orders.column_behaviors["lookup_address"].column_id],
             ..Default::default()
         },
@@ -1225,7 +1225,7 @@ fn selection(id: i64, version: i64) -> Value {
     Value {
         kind: Some(Kind::Link(common::proto::kompress::common::LinkValue {
             id,
-            version: Some(version),
+            revision: Some(version),
         })),
     }
 }
@@ -1770,7 +1770,7 @@ async fn linked_values_create_no_database_views_or_functions(#[future] pool: Dat
         ).bind(&profile).bind(table).fetch_one(&pool).await.unwrap();
         server::table_definition::put_table_definition(&pool, PutTableDefinitionRequest {
             profile_name: profile.clone(), table_name: table.into(), new_table_name: renamed.into(),
-            expected_row_version: revision, ..Default::default()
+            expected_table_revision: revision, ..Default::default()
         }).await.unwrap();
         let source = server::catalog::shared::schema_qualifier::qualify_table_name_for_data(&pool, &profile, renamed).await.unwrap();
         sqlx::query(sqlx::AssertSqlSafe(format!("SELECT * FROM {source} owner LIMIT 0"))).fetch_all(&pool).await.unwrap();

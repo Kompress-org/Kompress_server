@@ -238,7 +238,7 @@ async fn guard_matched_source(
     let table = source.table_id;
     let optional = |value: Option<i64>| value.map_or(Cell::Empty, Cell::Integer);
     let current = [
-        ("binding_id", Cell::Link { id: binding, version: None }),
+        ("binding_id", Cell::Link { id: binding, revision: None }),
         ("table_id", Cell::Integer(table)),
         ("kind", Cell::Text(source.kind)),
         ("amount_column_id", Cell::Integer(source.amount_column_id)),
@@ -527,7 +527,7 @@ async fn source_record(
         api::Flow::Unspecified => unreachable!(),
     };
     public_record(connection, profile, tables::SOURCES, [
-        ("binding_id", Cell::Link { id: binding_id, version: None }),
+        ("binding_id", Cell::Link { id: binding_id, revision: None }),
         ("kind", Cell::Text(kind.to_string())),
         ("table_id", Cell::Integer(model::id(&source.table_id)?)),
         ("amount_column_id", Cell::Integer(model::id(&source.amount_column_id)?)),

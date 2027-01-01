@@ -80,7 +80,7 @@ fn line(id: i64, account: &str, side: AccountSide, amount: Option<&str>) -> Line
 fn invoice() -> Template {
     Template {
         id: 1,
-        version: 1,
+        revision: 1,
         name: "Received invoice".into(),
         active: true,
         target: target(),
