@@ -64,8 +64,9 @@ pub(crate) struct CapturedCell {
 }
 
 /// Record states are immutable and found again by the digest of their
-/// content, which calls the revision of a link `version`. Keep that key.
-fn stored_value<S: serde::Serializer>(
+/// content, which calls the revision of a link `version`. Keep that key,
+/// also for the saved result of an overridden script.
+pub(super) fn stored_value<S: serde::Serializer>(
     value: &common::proto::kompress::common::CellValue, serializer: S,
 ) -> Result<S::Ok, S::Error> {
     use common::proto::kompress::common::cell_value::Kind;

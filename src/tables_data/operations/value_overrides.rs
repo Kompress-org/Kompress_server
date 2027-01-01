@@ -164,6 +164,9 @@ pub(crate) async fn persist(
 ) -> Result<(), Status> {
     for (column, entry) in changes {
         if let Some(entry) = entry {
+            let baseline = entry.script_baseline.as_ref()
+                .map(|value| super::link_positions::stored_value(value, serde_json::value::Serializer))
+                .transpose().map_err(internal)?;
             sqlx::query(
                 "INSERT INTO table_row_value_overrides AS previous
                     (table_definition_id, row_id, target_column, script_baseline, overridden_by)
@@ -173,7 +176,7 @@ pub(crate) async fn persist(
                     overridden_by = CASE WHEN $6 THEN previous.overridden_by ELSE EXCLUDED.overridden_by END,
                     overridden_at = CASE WHEN $6 THEN previous.overridden_at ELSE EXCLUDED.overridden_at END",
             )
-            .bind(table_id).bind(row_id).bind(column).bind(entry.script_baseline.as_ref().map(Json))
+            .bind(table_id).bind(row_id).bind(column).bind(baseline)
             .bind(actor.filter(|id| !id.is_nil())).bind(entry.retained)
             .execute(&mut *conn).await.map_err(internal)?;
         } else {
