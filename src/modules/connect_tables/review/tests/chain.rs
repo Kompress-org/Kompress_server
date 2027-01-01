@@ -247,7 +247,7 @@ async fn run_long_chain(pool: PgPool) {
     );
 
     let updated = chain
-        .put("chain_0", first.inserted_id, first.row_revision, "updated")
+        .put("chain_0", first.inserted_id, first.record_revision, "updated")
         .await
         .unwrap();
     for i in 0..TABLES {
@@ -259,7 +259,7 @@ async fn run_long_chain(pool: PgPool) {
     );
 
     chain
-        .delete("chain_0", first.inserted_id, updated.row_revision)
+        .delete("chain_0", first.inserted_id, updated.record_revision)
         .await
         .unwrap();
     for i in 0..TABLES {

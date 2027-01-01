@@ -365,7 +365,7 @@ impl Fixture {
                 profile_name: self.profile.clone(),
                 table_name: "price_lists".into(),
                 id: list.inserted_id,
-                expected_revision: list.row_revision,
+                expected_revision: list.record_revision,
                 data: self.row("price_lists", vec![("publication", text("published"))]).data,
             }))
             .await
@@ -373,7 +373,7 @@ impl Fixture {
         self.put(
             "price_links",
             binding.inserted_id,
-            binding.row_revision,
+            binding.record_revision,
             vec![("default_list_id", link_cell(list.inserted_id))],
         )
         .await
@@ -473,7 +473,7 @@ async fn binding_provisions_a_read_only_companion_and_invalidates_cached_reads()
     f.put(
         "price_links",
         binding.inserted_id,
-        binding.row_revision,
+        binding.record_revision,
         vec![("name", text("Renamed"))],
     )
     .await
@@ -483,7 +483,7 @@ async fn binding_provisions_a_read_only_companion_and_invalidates_cached_reads()
         .put(
             "sales",
             sale.inserted_id,
-            sale.row_revision,
+            sale.record_revision,
             vec![("Price conversion", link_cell(1))],
         )
         .await
@@ -505,7 +505,7 @@ async fn no_exchange_rates_means_no_companion() {
     f.put(
         "price_links",
         binding.inserted_id,
-        binding.row_revision,
+        binding.record_revision,
         vec![("name", text("Retry"))],
     )
     .await
@@ -538,7 +538,7 @@ async fn accepted_foreign_price_links_to_proof_keep_retains_it_and_manual_clears
     let proof = f.proof(sale.inserted_id).await.unwrap();
     let read = f.read(sale.inserted_id).await;
     assert_eq!(read.data["Price conversion"], proof.to_string());
-    assert_eq!(read.data["row_revision"], sale.row_revision.to_string());
+    assert_eq!(read.data["row_revision"], sale.record_revision.to_string());
     let kept = f
         .pricing
         .put_priced_record(f.auth(PutPricedRecordRequest {
@@ -547,7 +547,7 @@ async fn accepted_foreign_price_links_to_proof_keep_retains_it_and_manual_clears
                 profile_name: f.profile.clone(),
                 table_name: "sales".into(),
                 id: sale.inserted_id,
-                expected_revision: sale.row_revision,
+                expected_revision: sale.record_revision,
                 data: common::cell_input::value_writes([("Quantity".into(), decimal("2"))]),
             }),
             choices: vec![PricingChoice {
@@ -574,7 +574,7 @@ async fn accepted_foreign_price_links_to_proof_keep_retains_it_and_manual_clears
                 profile_name: f.profile.clone(),
                 table_name: "sales".into(),
                 id: sale.inserted_id,
-                expected_revision: kept.row_revision,
+                expected_revision: kept.record_revision,
                 data: common::cell_input::value_writes([("Price".into(), money_cell("7", "EUR"))]),
             }),
             choices: vec![PricingChoice {
@@ -591,7 +591,7 @@ async fn accepted_foreign_price_links_to_proof_keep_retains_it_and_manual_clears
         .into_inner();
     let read = f.read(sale.inserted_id).await;
     assert_eq!(read.data["Price conversion"], "");
-    assert_eq!(read.data["row_revision"], manual.row_revision.to_string());
+    assert_eq!(read.data["row_revision"], manual.record_revision.to_string());
     let exists: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM conversions WHERE id = $1)")
             .bind(proof)
@@ -610,8 +610,8 @@ async fn same_currency_acceptance_keeps_empty_link_and_original_revision() {
     let sale = f.accepted(binding.inserted_id, "EUR").await;
     let read = f.read(sale.inserted_id).await;
     assert_eq!(read.data["Price conversion"], "");
-    assert_eq!(read.data["row_revision"], sale.row_revision.to_string());
-    assert_eq!(sale.row_revision, 1);
+    assert_eq!(read.data["row_revision"], sale.record_revision.to_string());
+    assert_eq!(sale.record_revision, 1);
     assert_eq!(f.proof(sale.inserted_id).await, None);
 }
 

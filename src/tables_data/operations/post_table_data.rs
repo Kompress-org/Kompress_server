@@ -525,7 +525,7 @@ async fn prepare_post(
                 ));
             }
 
-            let (Some(inserted_id), Some(row_revision)) = (previous.inserted_id, previous.row_revision) else {
+            let (Some(inserted_id), Some(record_revision)) = (previous.inserted_id, previous.row_revision) else {
                 return Err(crate::error::internal(
                     "Committed idempotency record has no stored result",
                 ));
@@ -536,7 +536,7 @@ async fn prepare_post(
                 success: true,
                 message: crate::i18n::text("server-final-8cc6a63a691d").into(),
                 inserted_id,
-                row_revision,
+                record_revision,
                 module_records: Vec::new(),
                 value_overrides: super::value_overrides::warnings(
                     &mut **tx,
@@ -718,7 +718,7 @@ async fn post_table_data_attempt(
     ).await?;
     let tx = transaction.as_mut();
     let committed = pending.finish(tx, &profile_name).await?;
-    let row_revision = committed.revision;
+    let record_revision = committed.revision;
     if let Some(idempotency) = &idempotency {
         let updated = sqlx::query!(
             r#"UPDATE table_data_post_idempotency
@@ -726,7 +726,7 @@ async fn post_table_data_attempt(
                WHERE actor_id = $4 AND idempotency_key = $1"#,
             idempotency.key,
             inserted_id,
-            row_revision,
+            record_revision,
             idempotency.actor_id,
         )
         .execute(&mut **tx)
@@ -778,7 +778,7 @@ async fn post_table_data_attempt(
         success: true,
         message: crate::i18n::text("server-final-8cc6a63a691d").into(),
         inserted_id: committed.id,
-        row_revision,
+        record_revision,
         module_records: Vec::new(),
         value_overrides: committed.value_overrides,
     };

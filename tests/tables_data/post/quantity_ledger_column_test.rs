@@ -241,7 +241,7 @@ async fn quantity_ledger_column_is_zero_read_only_and_cannot_own_a_script(pool: 
             table_name: table.to_string(),
             id: inserted.inserted_id,
             data: value_writes([("stock".to_string(), number_value(5))]),
-            expected_revision: inserted.row_revision,
+            expected_revision: inserted.record_revision,
         },
         &indexer_tx,
     )
@@ -760,7 +760,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
         "80"
     );
 
-    let mut sources = vec![(delivery.inserted_id, delivery.row_revision)];
+    let mut sources = vec![(delivery.inserted_id, delivery.record_revision)];
     assert_effect_history(&pool, profile, &sources, &[(80, None, 80)]).await;
 
     let updated = put_table_data(
@@ -773,7 +773,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
                 ("quantity".to_string(), number_value(70)),
                 ("processed".to_string(), number_value(70)),
             ]),
-            expected_revision: delivery.row_revision,
+            expected_revision: delivery.record_revision,
         },
         &indexer_tx,
     )
@@ -793,7 +793,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
         .data["stock"],
         "70"
     );
-    sources.extend([(delivery.inserted_id, updated.row_revision); 2]);
+    sources.extend([(delivery.inserted_id, updated.record_revision); 2]);
     assert_effect_history(&pool, profile, &sources, &[(80, None, 80), (-80, Some(0), 0), (70, Some(0), 70)]).await;
     let updated = put_table_data(
         &pool,
@@ -805,13 +805,13 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
                 ("quantity".to_string(), number_value(75)),
                 ("processed".to_string(), number_value(75)),
             ]),
-            expected_revision: updated.row_revision,
+            expected_revision: updated.record_revision,
         },
         &indexer_tx,
     )
     .await
     .unwrap();
-    sources.extend([(delivery.inserted_id, updated.row_revision); 2]);
+    sources.extend([(delivery.inserted_id, updated.record_revision); 2]);
     assert_effect_history(&pool, profile, &sources, &[
         (80, None, 80), (-80, Some(0), 0), (70, Some(0), 70),
         (-70, Some(0), 0), (75, Some(0), 75),
@@ -841,7 +841,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
                 ("quantity".to_string(), number_value(75)),
                 ("processed".to_string(), number_value(75)),
             ]),
-            expected_revision: updated.row_revision,
+            expected_revision: updated.record_revision,
         },
         &indexer_tx,
     )
@@ -862,14 +862,14 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
             profile_name: profile.to_string(),
             table_name: delivery_table.to_string(),
             record_id: delivery.inserted_id,
-            expected_revision: unchanged.row_revision,
+            expected_revision: unchanged.record_revision,
         },
         &indexer_tx,
         None,
     )
     .await
     .unwrap();
-    sources.push((delivery.inserted_id, unchanged.row_revision + 1));
+    sources.push((delivery.inserted_id, unchanged.record_revision + 1));
     assert_effect_history(&pool, profile, &sources, &[
         (80, None, 80), (-80, Some(0), 0), (70, Some(0), 70),
         (-70, Some(0), 0), (75, Some(0), 75), (-75, Some(0), 0),
@@ -908,7 +908,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
                 "product".to_string(),
                 crate::common::link_cell(second_product.inserted_id),
             )]),
-            expected_revision: delivery.row_revision,
+            expected_revision: delivery.record_revision,
         },
     )
     .await
@@ -942,8 +942,8 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
         "70"
     );
 
-    sources.push((delivery.inserted_id, delivery.row_revision));
-    sources.extend([(delivery.inserted_id, moved.row_revision); 2]);
+    sources.push((delivery.inserted_id, delivery.record_revision));
+    sources.extend([(delivery.inserted_id, moved.record_revision); 2]);
     assert_effect_history(&pool, profile, &sources, &[
         (80, None, 80), (-80, Some(0), 0), (70, Some(0), 70),
         (-70, Some(0), 0), (75, Some(0), 75), (-75, Some(0), 0),
@@ -956,7 +956,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
             profile_name: profile.to_string(),
             table_name: delivery_table.to_string(),
             record_id: delivery.inserted_id,
-            expected_revision: moved.row_revision,
+            expected_revision: moved.record_revision,
         },
         &indexer_tx,
         None,
@@ -977,7 +977,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
         .data["stock"],
         "0"
     );
-    sources.push((delivery.inserted_id, moved.row_revision + 1));
+    sources.push((delivery.inserted_id, moved.record_revision + 1));
     assert_effect_history(&pool, profile, &sources, &[
         (80, None, 80), (-80, Some(0), 0), (70, Some(0), 70),
         (-70, Some(0), 0), (75, Some(0), 75), (-75, Some(0), 0),

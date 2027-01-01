@@ -158,8 +158,8 @@ pub async fn reviewed_unlock(
         let preview = service.preview_restore_record(request(String::new())).await.unwrap().into_inner();
         service.restore_record(request(preview.preview_token)).await.unwrap();
     } else {
-        let preview = service.preview_unlock_record_manually(request(String::new())).await.unwrap().into_inner();
-        service.unlock_record_manually(request(preview.preview_token)).await.unwrap();
+        let preview = service.preview_remove_manual_lock(request(String::new())).await.unwrap().into_inner();
+        service.remove_manual_lock(request(preview.preview_token)).await.unwrap();
     }
 }
 

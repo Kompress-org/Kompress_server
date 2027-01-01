@@ -956,7 +956,7 @@ async fn execute(
     sqlx::query(
         "UPDATE table_data_post_idempotency SET inserted_id = $3, row_revision = $4
          WHERE actor_id = $1 AND idempotency_key = $2",
-    ).bind(actor).bind(key).bind(root.inserted_id).bind(root.row_revision)
+    ).bind(actor).bind(key).bind(root.inserted_id).bind(root.record_revision)
         .execute(&mut **tx).await.map_err(internal)?;
     Ok((preview, Some(written)))
 }

@@ -212,10 +212,10 @@ async fn full_text_tracks_lock_release_and_batch_seal_revisions() {
         assert_eq!(found(&service, request.clone()).await, [("bills".into(), id)]);
     };
     assert_visible().await;
-    let locked = server::tables_data::lock_record_manually(&pool, &profile, "bills", id, revision, None, "review")
+    let locked = server::tables_data::add_manual_lock(&pool, &profile, "bills", id, revision, None, "review")
         .await.unwrap();
     assert_visible().await;
-    server::tables_data::unlock_record_manually(&pool, &profile, "bills", id, locked.row_revision, None, "done")
+    server::tables_data::remove_manual_lock(&pool, &profile, "bills", id, locked.record_revision, None, "done")
         .await.unwrap();
     assert_visible().await;
     crate::common::seal_test_rows(&pool, &profile, "bills", &[id]).await;
@@ -440,7 +440,7 @@ async fn a_search_sent_on_the_index_notice_sees_the_new_edited_and_retired_row()
     let revision = async |id: i64| sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         r#"SELECT row_revision FROM "{profile}".bills WHERE id = $1"#,
     ))).bind(id).fetch_one(pool.pool()).await.unwrap();
-    server::tables_data::lock_record_manually(&pool, &profile, "bills", old, revision(old).await, None, "review")
+    server::tables_data::add_manual_lock(&pool, &profile, "bills", old, revision(old).await, None, "review")
         .await.unwrap();
     next_notice(&mut listener).await;
     assert_eq!(bills().await, [old, new]);

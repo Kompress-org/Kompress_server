@@ -208,7 +208,7 @@ async fn save(
         Trigger::Event => (None, None, None),
     };
     let snapshot = capture::graph(tx, scope, target, row, manual).await?;
-    let revision = snapshot.graph.members[0].row_revision;
+    let revision = snapshot.graph.members[0].record_revision;
     if expected.is_some_and(|expected| expected != revision) {
         return Err(stale());
     }
@@ -234,11 +234,11 @@ async fn save(
     .fetch_optional(&mut **tx).await.map_err(database)?
     .ok_or_else(|| Status::aborted("Concurrent version request"))?;
     snapshot.persist(tx, result.id).await?;
-    use crate::tables_data::audit_events::{record_audit_event, RecordAuditEventKind, RecordAuditEventSpec};
-    record_audit_event(tx, RecordAuditEventSpec {
+    use crate::tables_data::audit_events::{record_audit_event, AuditEventKind, AuditEventSpec};
+    record_audit_event(tx, AuditEventSpec {
         schema_id: scope, table_definition_id: Some(table), row_id: Some(row),
-        event_kind: RecordAuditEventKind::VersionSaved,
-        actor_id: (!actor.is_nil()).then_some(actor), row_revision: Some(revision),
+        event_kind: AuditEventKind::VersionSaved,
+        actor_id: (!actor.is_nil()).then_some(actor), record_revision: Some(revision),
         version_number: Some(result.number), reason: name.to_owned(), details: serde_json::json!({}),
     }).await?;
     Ok(result.info())

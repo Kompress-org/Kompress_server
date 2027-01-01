@@ -1126,7 +1126,7 @@ mod linked_index {
             profile_name: profile.into(), table_name: table.into(),
             data: data.iter().map(|(key, value)| ((*key).into(), value.clone().into())).collect(),
         }, sender).await.unwrap();
-        (row.inserted_id, row.row_revision)
+        (row.inserted_id, row.record_revision)
     }
 
     async fn hits(pool: &DatabaseContext, profile: &str, table: Option<&str>, query: &str) -> Vec<(String, i64)> {
@@ -1218,7 +1218,7 @@ mod linked_index {
         let lookup_invoice = owners.iter().find(|(name, _)| name == "lookup_invoices").unwrap().1;
         put_table_data(&pool, PutTableDataRequest {
             profile_name: profile.clone(), table_name: "customers".into(), id: customer,
-            expected_revision: updated.row_revision,
+            expected_revision: updated.record_revision,
             data: common::cell_input::value_writes([("name".into(), value("Newname")), ("ico".into(), value("ICObeta"))]),
         }, &sender).await.unwrap();
         synchronize_search_index(&pool).await.unwrap();

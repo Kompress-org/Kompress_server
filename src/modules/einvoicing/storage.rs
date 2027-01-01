@@ -773,7 +773,7 @@ pub(super) async fn lock_source(
         return Err(crate::i18n::status(tonic::Code::NotFound, "server-row-lock-row-missing"));
     };
     let state = row_lifecycle::invoice_state(tx, &source, record_id).await?;
-    if state == LockState::Unlocked {
+    if state == LockState::Open {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-invoice-check-first"));
     }
     Ok((source, state))

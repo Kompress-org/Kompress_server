@@ -15,7 +15,7 @@ async fn a_missing_buyer_name_can_still_be_filled_in_after_the_preview(pool: sql
     let (buyer_xml, _) = customer.split_once("</cac:AccountingCustomerParty>").unwrap();
     assert!(!buyer_xml.contains("RegistrationName"));
     assert_ne!(seen.review_sha256, complete.review_sha256);
-    assert_eq!(record_state(&db, PROFILE, id).await, (RecordLockState::Unlocked, RecordDelivery::None));
+    assert_eq!(record_state(&db, PROFILE, id).await, (RecordLockState::Open, RecordDelivery::None));
     type_over(&db, "einvoice_adresar", buyer, &[("Nazov", "Odberateľ a.s.")]).await;
     assert_eq!(preview(&db, PROFILE, id).await.unwrap().xml, EXPECTED);
 }

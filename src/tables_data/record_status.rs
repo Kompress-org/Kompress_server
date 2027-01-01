@@ -9,7 +9,8 @@ use crate::column_types::temporal::InstantText;
 use crate::db::DatabaseContext;
 use crate::error::internal;
 use common::proto::kompress::tables_data::{
-    GetTableDataRequest, LockedColumn, RecordStatus, RetiredRecord, RetiredRecords, RetiredRecordsRequest, RecordLockState, record_timestamp,
+    GetTableDataRequest, LockedColumn, RecordAction, RecordDelivery, RecordStatus, RetiredRecord, RetiredRecords,
+    RetiredRecordsRequest, RecordLockState, record_timestamp,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use tonic::{Code, Status};
@@ -74,10 +75,45 @@ impl RetirementView {
 impl From<LockState> for RecordLockState {
     fn from(state: LockState) -> Self {
         match state {
-            LockState::Unlocked => RecordLockState::Unlocked,
+            LockState::Open => RecordLockState::Open,
             LockState::Locked => RecordLockState::Locked,
             LockState::Sealed => RecordLockState::Sealed,
         }
+    }
+}
+
+/// What a person may change and see of the record they ask about.
+#[derive(Clone, Copy)]
+pub(crate) struct Viewer<'a> {
+    pub role: &'a str,
+    pub may_read: bool,
+    pub may_update: bool,
+}
+
+/// A status as read in a transaction. Why a delivery failed comes last,
+/// because it is asked for on a connection of its own.
+pub(crate) struct ReadStatus {
+    status: RecordStatus,
+    attempt: Option<crate::modules::einvoicing::RecordAttempt>,
+}
+
+impl ReadStatus {
+    pub(crate) async fn finish(self, db: &DatabaseContext, role: &str, profile: &str) -> Result<RecordStatus, Status> {
+        let Self { mut status, attempt } = self;
+        if let Some(delivery) = attempt {
+            status.delivery_reason = delivery.reason_for(db, role, profile).await?;
+        }
+        Ok(status)
+    }
+
+    /// The status after a saved change. It is answered even when the text of
+    /// its delivery cannot be read any more.
+    pub(crate) async fn finish_saved(self, db: &DatabaseContext, role: &str, profile: &str) -> RecordStatus {
+        let known = self.status.clone();
+        self.finish(db, role, profile).await.unwrap_or_else(|error| {
+            tracing::warn!(?error, "Could not read why a delivery failed");
+            known
+        })
     }
 }
 
@@ -88,24 +124,69 @@ pub(super) async fn get_record_status(
         db, role, &args.profile_name, &args.table_name,
     ).await?;
     require_data_scope(db, &args.profile_name).await?;
+    let may_update = permitted(
+        rbac::authorize_table_for_role(db, role, &args.profile_name, &args.table_name, action::UPDATE).await,
+    )?;
     let mut tx = db.begin().await.map_err(internal)?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").execute(&mut *tx).await.map_err(internal)?;
+    let viewer = Viewer { role, may_read: true, may_update };
+    let status = read_status(&mut tx, viewer, target.table_definition_id, args.id).await?;
+    tx.commit().await.map_err(internal)?;
+    status.finish(db, role, &args.profile_name).await
+}
+
+fn permitted(decision: Result<(), Status>) -> Result<bool, Status> {
+    match decision {
+        Ok(()) => Ok(true),
+        Err(error) if error.code() == Code::PermissionDenied => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// The actions open to somebody who may update the record. A lock of another
+/// holder keeps the record locked, but only a manual lock can be removed here.
+fn available_actions(status: &RecordStatus, may_update: bool) -> Vec<RecordAction> {
+    let delivered = !matches!(
+        status.delivery_state(),
+        RecordDelivery::None | RecordDelivery::Refused | RecordDelivery::NotSent | RecordDelivery::Tested,
+    );
+    if !may_update || !status.supported || status.inherited || delivered {
+        return Vec::new();
+    }
+    let mut actions = match status.lock_state() {
+        RecordLockState::Sealed | RecordLockState::Unspecified => return Vec::new(),
+        RecordLockState::Open | RecordLockState::Locked if status.retired_at.is_some() => return vec![RecordAction::Restore],
+        RecordLockState::Open | RecordLockState::Locked if status.manually_locked => vec![RecordAction::RemoveManualLock],
+        RecordLockState::Open => vec![RecordAction::AddManualLock],
+        RecordLockState::Locked => Vec::new(),
+    };
+    actions.push(RecordAction::Retire);
+    actions
+}
+
+/// Every part of the protection of one record, from its own locks up the
+/// whole owner chain. Somebody who may change but not read the table learns
+/// the protection, not what it comes from.
+pub(crate) async fn read_status(
+    tx: &mut sqlx::PgConnection, viewer: Viewer<'_>, target: i64, id: i64,
+) -> Result<ReadStatus, Status> {
+    let Viewer { role, may_read, may_update } = viewer;
     let mut result = RecordStatus::default();
     let mut attempt = None;
     let mut seen = BTreeSet::new();
-    let mut table_id = target.table_definition_id;
-    let mut id = args.id;
-    let mut disclose = true;
+    let mut table_id = target;
+    let mut id = id;
+    let mut disclose = may_read;
     loop {
         if !seen.insert(table_id) {
             return Err(crate::table_definition::lifecycle_policy::invalid_owner());
         }
         let source = table_source::load(&mut *tx, table_id).await?;
         if !source.has_retirement_columns() {
-            return Ok(result);
+            return Ok(ReadStatus { status: result, attempt: None });
         }
         let parent = if source.storage.is_none() {
-            row_locks::owner_link(&mut tx, table_id).await?
+            row_locks::owner_link(&mut *tx, table_id).await?
         } else { None };
         let owner = parent.as_ref().map(|(_, column)| quote(column)).unwrap_or_else(|| "NULL::bigint".into());
         let row: (i64, String, Option<jiff_sqlx::Timestamp>, Option<i64>) =
@@ -116,7 +197,7 @@ pub(super) async fn get_record_status(
             ))).bind(id).fetch_optional(&mut *tx).await.map_err(internal)?
                 .ok_or_else(|| crate::i18n::status(Code::NotFound, "server-43bf7c34cc60"))?;
         let state = LockState::parse(&row.1)?;
-        if table_id == target.table_definition_id {
+        if table_id == target {
             result.supported = true;
             if source.storage.is_none() {
                 let (dynamic, invoicing) = sqlx::query_as::<_, (bool, bool)>(
@@ -128,7 +209,7 @@ pub(super) async fn get_record_status(
                 result.dynamic = dynamic;
                 if invoicing {
                     let delivery = crate::modules::einvoicing::record_delivery(
-                        &mut tx, source.schema_id, table_id, id,
+                        &mut *tx, source.schema_id, table_id, id,
                     ).await?;
                     let badge = crate::modules::einvoicing::schema::badge(state.into(), delivery.state);
                     result.delivery_state = badge.into();
@@ -137,29 +218,27 @@ pub(super) async fn get_record_status(
                     }
                 }
             }
-            result.row_revision = row.0;
+            result.record_revision = row.0;
             result.lock_state = RecordLockState::from(state).into();
             result.retired_at = row.2.map(|ts| record_timestamp(ts.to_jiff()));
-            if let Some((_, column)) = &parent {
+            if may_read && let Some((_, column)) = &parent {
                 result.owner_link_column = sqlx::query_scalar(
                     "SELECT display_name FROM table_definition_columns WHERE table_definition_id = $1
                      AND physical_name = $2 AND child_link_column_id IS NULL",
                 ).bind(table_id).bind(column).fetch_optional(&mut *tx).await.map_err(internal)?;
             }
-            let locks = row_locks::list_row_locks(&mut tx, source.schema_id, table_id, id).await?;
-            result.manually_locked = state == LockState::Locked
-                && locks.iter().any(|lock| lock.owner_module == "manual" && lock.owner_ref == "freeze");
-            result.locked_columns = locked_columns(&mut tx, role, table_id, &locks).await?;
+            let locks = row_locks::list_row_locks(&mut *tx, source.schema_id, table_id, id).await?;
+            // Also below the seal of another holder.
+            result.manually_locked = locks.iter().any(super::operations::row_lifecycle::is_manual_lock);
+            if may_read {
+                result.locked_columns = locked_columns(&mut *tx, role, table_id, &locks).await?;
+            }
         } else {
             if disclose {
-                match rbac::authorize_catalogue_on(&mut tx, role, table_id, action::READ).await {
-                    Ok(()) => {}
-                    Err(error) if error.code() == Code::PermissionDenied => disclose = false,
-                    Err(error) => return Err(error),
-                }
+                disclose = permitted(rbac::authorize_catalogue_on(&mut *tx, role, table_id, action::READ).await)?;
             }
             // A nearer lock cannot hide an inherited retirement higher up.
-            if row.2.is_some() || (!result.inherited && state != LockState::Unlocked) {
+            if row.2.is_some() || (!result.inherited && state != LockState::Open) {
                 result.inherited = true;
                 result.owner_retired = row.2.is_some();
                 result.owner_table = disclose.then_some(source.relation);
@@ -171,11 +250,12 @@ pub(super) async fn get_record_status(
         id = row.3.ok_or_else(crate::table_definition::lifecycle_policy::invalid_owner)?;
         table_id = next;
     }
-    tx.commit().await.map_err(internal)?;
-    if let Some(delivery) = attempt {
-        result.delivery_reason = delivery.reason_for(db, role, &args.profile_name).await?;
+    result.available_actions = available_actions(&result, may_update).into_iter().map(Into::into).collect();
+    if !may_read {
+        result.set_delivery_state(RecordDelivery::None);
+        attempt = None;
     }
-    Ok(result)
+    Ok(ReadStatus { status: result, attempt })
 }
 
 /// The columns only another record or module may change, under their public
@@ -248,12 +328,69 @@ pub(super) async fn list_retired_records(
         &mut tx, target.table_definition_id, &ids, None, link_paths::MAX_DEPTH, InstantText::Canonical,
     ).await?;
     tx.commit().await.map_err(internal)?;
-    let rows = rows.into_iter().map(|(id, row_revision, at, state, owner_retired)| {
+    let rows = rows.into_iter().map(|(id, record_revision, at, state, owner_retired)| {
         Ok(RetiredRecord {
-            id, row_revision, owner_retired, retired_at: Some(record_timestamp(at.to_jiff())),
+            id, record_revision, owner_retired, retired_at: Some(record_timestamp(at.to_jiff())),
             label: labels.remove(&(id, 0)).unwrap_or_default(),
             sealed: LockState::parse(&state)? == LockState::Sealed,
         })
     }).collect::<Result<Vec<_>, Status>>()?;
     Ok(RetiredRecords { rows, has_more })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use RecordAction::{AddManualLock, RemoveManualLock, Restore, Retire};
+
+    fn status(lock_state: RecordLockState, manually_locked: bool) -> RecordStatus {
+        RecordStatus { supported: true, lock_state: lock_state.into(), manually_locked, ..Default::default() }
+    }
+
+    #[test]
+    fn the_holders_of_a_record_decide_what_a_person_can_do() {
+        let open = status(RecordLockState::Open, false);
+        let manual = status(RecordLockState::Locked, true);
+        let module = status(RecordLockState::Locked, false);
+        assert_eq!(available_actions(&open, true), [AddManualLock, Retire]);
+        assert_eq!(available_actions(&manual, true), [RemoveManualLock, Retire]);
+        assert_eq!(available_actions(&module, true), [Retire], "another holder keeps its lock");
+        for manually_locked in [false, true] {
+            assert!(available_actions(&status(RecordLockState::Sealed, manually_locked), true).is_empty());
+            assert!(available_actions(&status(RecordLockState::Unspecified, manually_locked), true).is_empty());
+        }
+        let retired_at = Some(record_timestamp(jiff::Timestamp::UNIX_EPOCH));
+        let retired = RecordStatus { retired_at, ..manual.clone() };
+        assert_eq!(available_actions(&retired, true), [Restore]);
+        for closed in [
+            RecordStatus { supported: false, ..open.clone() },
+            RecordStatus { inherited: true, ..open.clone() },
+            RecordStatus { inherited: true, ..retired.clone() },
+        ] {
+            assert!(available_actions(&closed, true).is_empty(), "{closed:?}");
+        }
+        for state in [open, manual, module, retired] {
+            assert!(available_actions(&state, false).is_empty(), "without permission to update");
+        }
+    }
+
+    #[test]
+    fn a_delivered_invoice_offers_no_action() {
+        for (delivery, offered) in [
+            (RecordDelivery::None, true),
+            (RecordDelivery::Waiting, false),
+            (RecordDelivery::Delivered, false),
+            (RecordDelivery::ReceiverRefused, false),
+            (RecordDelivery::Refused, true),
+            (RecordDelivery::Tested, true),
+            (RecordDelivery::Unknown, false),
+            (RecordDelivery::Undelivered, false),
+            (RecordDelivery::Accepted, false),
+            (RecordDelivery::NotSent, true),
+            (RecordDelivery::SendAgain, false),
+        ] {
+            let locked = RecordStatus { delivery_state: delivery.into(), ..status(RecordLockState::Locked, true) };
+            assert_eq!(!available_actions(&locked, true).is_empty(), offered, "{delivery:?}");
+        }
+    }
 }

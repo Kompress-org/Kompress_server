@@ -2934,7 +2934,7 @@ async fn source_edits_preserve_issued_documents_and_copied_issue_numbers() {
         profile_name: profile.clone(), table_name: "invoices".into(), id: source.record_id,
     });
     let row = read_invoice().await.unwrap();
-    let locked = server::tables_data::lock_record_manually(
+    let locked = server::tables_data::add_manual_lock(
         &pool, &profile, "invoices", source.record_id, row.data["row_revision"].parse().unwrap(), None, "review",
     ).await.unwrap();
     let protected = read_invoice().await.unwrap().data;
@@ -3000,8 +3000,8 @@ async fn source_edits_preserve_issued_documents_and_copied_issue_numbers() {
     assert_eq!(issued_text(&issued_graph(&pool, &third).await, &third.source_records[0], "Number"), "F-2");
     assert_eq!(third.history[2].template_version, Some(2));
     assert_eq!(read_invoice().await.unwrap().data, protected);
-    server::tables_data::unlock_record_manually(
-        &pool, &profile, "invoices", source.record_id, locked.row_revision, None, "reviewed",
+    server::tables_data::remove_manual_lock(
+        &pool, &profile, "invoices", source.record_id, locked.record_revision, None, "reviewed",
     ).await.unwrap();
     assert_eq!(refresh_document_draft(&pool, revision(third.revision), None, None).await.unwrap().id, third.id);
     assert_eq!(server::documents::get_document_output(&pool, &profile, draft.document_run_id, edited.revision)
@@ -3716,12 +3716,12 @@ async fn lookup_refresh_preserves_the_layout_and_requires_review_before_issue() 
     let row = server::tables_data::get_table_data(&db, common::proto::kompress::tables_data::GetTableDataRequest {
         profile_name: profile.clone(), table_name: "invoices".into(), id: invoice.record_id,
     }).await.unwrap();
-    let locked = server::tables_data::lock_record_manually(
+    let locked = server::tables_data::add_manual_lock(
         &db, &profile, "invoices", invoice.record_id, row.data["row_revision"].parse().unwrap(), None, "review",
     ).await.unwrap();
     edit_source(&db, &buyer, "Name", "Fifth").await;
     assert_eq!(refresh_document_draft(&db, revision(3), None, None).await.unwrap().id, issued.id);
-    test_support::reviewed_unlock(&db, &profile, "invoices", invoice.record_id, locked.row_revision, false).await;
+    test_support::reviewed_unlock(&db, &profile, "invoices", invoice.record_id, locked.record_revision, false).await;
     let restored = refresh_document_draft(&db, revision(3), None, None).await.unwrap();
     assert_eq!(restored.state, DocumentState::Draft);
     assert_eq!(restored.data["buyer"]["name"], "Fifth");
@@ -4036,7 +4036,7 @@ async fn issued_lines_keep_distinct_movements_for_the_same_product() {
         assert_eq!(via.links[0].column_name, "product");
         let position = &graph.members[row.member_index.unwrap() as usize];
         assert_eq!(position.row_id, product.record_id);
-        assert_eq!(position.row_revision, via.source_revision);
+        assert_eq!(position.record_revision, via.source_revision);
         assert!(position.baseline);
         assert_eq!(position.movements.len(), 1);
         let movement = &position.movements[0];

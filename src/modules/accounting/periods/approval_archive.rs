@@ -9,7 +9,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use crate::modules::legal_archive::{self, EntryKind};
-use crate::tables_data::audit_events::RecordAuditEventKind;
+use crate::tables_data::audit_events::AuditEventKind;
 use crate::tables_data::write_transaction;
 
 const CERTIFICATE_KIND: &str = "accounting_profile_approval";
@@ -161,7 +161,7 @@ async fn approval_event_details(
          ORDER BY id DESC LIMIT 1",
     )
     .bind(schema_id)
-    .bind(RecordAuditEventKind::ProfileApproved.as_str())
+    .bind(AuditEventKind::ProfileApproved.as_str())
     .fetch_optional(&mut *tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load the approval event: {error}")))

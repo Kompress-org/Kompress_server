@@ -167,7 +167,7 @@ async fn company_sources_follow_modules_enabled_later_and_manual_scope_is_separa
     ])))).await.unwrap().into_inner();
     rows.delete_table_data(request(writer, data::DeleteTableDataRequest {
         profile_name: "directories".into(), table_name: "company_directory".into(),
-        record_id: manual_id, expected_revision: updated.row_revision,
+        record_id: manual_id, expected_revision: updated.record_revision,
     })).await.unwrap();
     assert_eq!(service.search_companies(request(actor, search(CompanyDirectory::Manual)))
         .await.unwrap().into_inner().suggestions.len(), 1);
@@ -1039,7 +1039,7 @@ async fn review_company_acceptance(pool: PgPool, scripted_supplier: bool) {
     }, &indexer).await.unwrap();
     server::tables_data::put_table_data(&db, data::PutTableDataRequest {
         profile_name: "first".into(), table_name: "company_directory".into(),
-        id: company.inserted_id, expected_revision: company.row_revision,
+        id: company.inserted_id, expected_revision: company.record_revision,
         data: value_writes([("name".into(), text("After"))]),
     }, &indexer).await.unwrap();
 

@@ -416,8 +416,8 @@ async fn returning_to_draft_reviews_header_and_unowned_line_prices(pool: sqlx::P
 async fn unchanged_lookups_resume_after_manual_and_sales_unlock(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
     let [chair, deal, _] = sale(&f, "quote").await;
-    let lock = row_lifecycle::lock_record_manually(&f.pool, PROFILE, "deal", deal, f.revision("deal", deal).await, None, "").await.unwrap();
-    row_lifecycle::unlock_record_manually(&f.pool, PROFILE, "deal", deal, lock.row_revision, None, "").await.unwrap();
+    let lock = row_lifecycle::add_manual_lock(&f.pool, PROFILE, "deal", deal, f.revision("deal", deal).await, None, "").await.unwrap();
+    row_lifecycle::remove_manual_lock(&f.pool, PROFILE, "deal", deal, lock.record_revision, None, "").await.unwrap();
     f.update("product", chair, vec![("price", eur("11"))]).await;
     assert_eq!(f.read("deal", deal, "price").await, "11.00");
     f.update("deal", deal, vec![("approval", text("sent"))]).await;
@@ -432,8 +432,8 @@ async fn releasing_a_temporary_lock_resumes_links_beside_a_column_lock(pool: sql
     let [chair, deal, _] = sale(&f, "quote").await;
     let customer = f.physical("deal", "customer").await;
     f.lock("deal", deal, RowLockLevel::Columns, vec![customer]).await;
-    let lock = row_lifecycle::lock_record_manually(&f.pool, PROFILE, "deal", deal, f.revision("deal", deal).await, None, "").await.unwrap();
-    row_lifecycle::unlock_record_manually(&f.pool, PROFILE, "deal", deal, lock.row_revision, None, "").await.unwrap();
+    let lock = row_lifecycle::add_manual_lock(&f.pool, PROFILE, "deal", deal, f.revision("deal", deal).await, None, "").await.unwrap();
+    row_lifecycle::remove_manual_lock(&f.pool, PROFILE, "deal", deal, lock.record_revision, None, "").await.unwrap();
     f.update("product", chair, vec![("price", eur("15"))]).await;
     assert_eq!(f.read("deal", deal, "price").await, "15.00");
 }

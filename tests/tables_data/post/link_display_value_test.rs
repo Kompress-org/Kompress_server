@@ -493,7 +493,7 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
         id: inserted.inserted_id,
     };
     crate::tables_data::lifecycle_policy_test::save_named(
-        &context.pool, &context.profile_name, CHILD_TABLE, read.id, inserted.row_revision,
+        &context.pool, &context.profile_name, CHILD_TABLE, read.id, inserted.record_revision,
     ).await.unwrap();
 
     let expected = get_table_data(&context.pool, read.clone()).await.unwrap();
@@ -610,7 +610,7 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
             table_name: read.table_name.clone(),
             id: read.id,
             data: value_writes([("label".to_string(), text("updated product"))]),
-            expected_revision: inserted.row_revision,
+            expected_revision: inserted.record_revision,
         },
         &service.indexer_tx,
     )
@@ -640,7 +640,7 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
         .unwrap()
         .into_inner();
     assert_eq!(current.data["label"], "updated product");
-    assert!(current.data["row_revision"].parse::<i64>().unwrap() > saved.row_revision);
+    assert!(current.data["row_revision"].parse::<i64>().unwrap() > saved.record_revision);
 }
 
 #[tokio::test]
@@ -1553,7 +1553,7 @@ async fn lookup_and_copied_chain_labels_agree_across_reads_and_import_matching()
     }, &indexer_tx).await.unwrap();
     server::tables_data::put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "leaves".into(), id: leaf.inserted_id,
-        expected_revision: leaf.row_revision, data: value_writes([("name".into(), text("New"))]),
+        expected_revision: leaf.record_revision, data: value_writes([("name".into(), text("New"))]),
     }, &indexer_tx).await.unwrap();
     let current_middle = get_table_data(&pool, GetTableDataRequest {
         profile_name: profile.clone(), table_name: "chains".into(), id: chain.inserted_id,
@@ -1584,7 +1584,7 @@ async fn lookup_and_copied_chain_labels_agree_across_reads_and_import_matching()
     let mut refresh = PutTableDataConfirmedRequest {
         update: Some(PutTableDataRequest {
             profile_name: profile.clone(), table_name: "middle".into(), id: middle.inserted_id,
-            expected_revision: middle.row_revision, data: [(
+            expected_revision: middle.record_revision, data: [(
                 "leaf".into(), crate::common::accept_link(leaf.inserted_id, current_leaf.data["row_revision"].parse().unwrap()),
             )].into(),
         }),

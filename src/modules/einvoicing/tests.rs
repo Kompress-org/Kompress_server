@@ -383,7 +383,7 @@ pub(super) mod database {
         let status = async || values(&db, PROFILE, "invoices_for_year", link, &["Current status"]).await;
         assert_eq!(status().await, ["draft"]);
         let revision = values(&db, "global", "einvoices", invoice, &["row_revision"]).await[0].parse().unwrap();
-        crate::tables_data::operations::lock_record_manually(
+        crate::tables_data::operations::add_manual_lock(
             &db, "global", "einvoices", invoice, revision, Some(writer.actor), "",
         ).await.unwrap();
         assert_eq!(status().await, ["locked"]);
@@ -958,7 +958,7 @@ pub(super) mod database {
     async fn locked_invoice(db: &DatabaseContext) -> i64 {
         let id = fill_invoice(db, PROFILE, "2020123456").await;
         let revision = values(db, PROFILE, "einvoices", id, &["row_revision"]).await[0].parse().unwrap();
-        crate::tables_data::operations::lock_record_manually(db, PROFILE, "einvoices", id, revision, None, "").await.unwrap();
+        crate::tables_data::operations::add_manual_lock(db, PROFILE, "einvoices", id, revision, None, "").await.unwrap();
         id
     }
 
@@ -986,7 +986,7 @@ pub(super) mod database {
         let review = preview(&db, PROFILE, note).await.unwrap();
         assert!(review.xml.contains("<cac:BillingReferenceLine>"));
         assert!(!review.can_issue);
-        assert_eq!(record_state(&db, PROFILE, note).await.0, RecordLockState::Unlocked);
+        assert_eq!(record_state(&db, PROFILE, note).await.0, RecordLockState::Open);
         assert!(review.problems.iter().any(|problem| problem.message == crate::i18n::text("server-invoice-original-required")));
     }
 
@@ -1161,7 +1161,7 @@ pub(super) mod database {
         }
 
         let revision = values(&db, PROFILE, "einvoices", id, &["row_revision"]).await[0].parse().unwrap();
-        crate::tables_data::operations::lock_record_manually(&db, PROFILE, "einvoices", id, revision, None, "").await.unwrap();
+        crate::tables_data::operations::add_manual_lock(&db, PROFILE, "einvoices", id, revision, None, "").await.unwrap();
         for (role, second) in chosen {
             type_over(&db, book, second, &[("Nazov", "Premenovaná s.r.o."), ("Ulica", "Dlhá 9"), ("IC DPH", "SK1")]).await;
             assert_eq!(values(&db, PROFILE, book, second, &["Ulica"]).await, ["Dlhá 9"]);
@@ -1709,7 +1709,7 @@ pub(super) mod database {
             &db, PROFILE, "einvoices", record_id, retired.row_revision, actor, "", &indexer,
         ).await.unwrap();
         assert_eq!(preview(&db, PROFILE, record_id).await.unwrap().xml, EXPECTED);
-        assert_eq!(state().await, (RecordLockState::Unlocked, RecordDelivery::None));
+        assert_eq!(state().await, (RecordLockState::Open, RecordDelivery::None));
 
         let first = deliveries::seed(&db, PROFILE, CHANNEL, record_id, false).await;
         assert_eq!(state().await, (RecordLockState::Locked, RecordDelivery::Waiting));
@@ -1753,7 +1753,7 @@ pub(super) mod database {
             &mut connection, schema_id, channel.table_id, record_id,
         ).await.unwrap();
         drop(connection);
-        assert_eq!(events.iter().filter(|e| e.event.event_kind == crate::tables_data::audit_events::RecordAuditEventKind::RecordSealed).count(), 1);
+        assert_eq!(events.iter().filter(|e| e.event.event_kind == crate::tables_data::audit_events::AuditEventKind::RecordSealed).count(), 1);
 
         // Another module sealed the record before the provider accepted it.
         let other = fill_invoice(&db, PROFILE, "2020123456").await;
@@ -3294,7 +3294,7 @@ pub(super) mod database {
         assert!(!review.xml.contains("Hlavná 1"));
         assert!(review.can_issue && review.requires_validation_override);
         assert!(review.problems.iter().any(|problem| problem.severity() == api::Severity::Error));
-        assert_eq!(record_state(&db, PROFILE, record_id).await.0, RecordLockState::Unlocked);
+        assert_eq!(record_state(&db, PROFILE, record_id).await.0, RecordLockState::Open);
         type_over(&db, "einvoices", record_id, &[("Number", "FIX-1")]).await;
     }
 

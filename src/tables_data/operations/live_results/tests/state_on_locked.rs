@@ -145,7 +145,7 @@ async fn sending_an_invoice_keeps_the_locked_order_price(pool: sqlx::PgPool) {
     let invoice = invoice(&f, line).await;
     assert_eq!(f.read("lines", line, "state").await, "k");
     let actor = history::editor(&f).await;
-    let locked = row_lifecycle::lock_record_manually(
+    let locked = row_lifecycle::add_manual_lock(
         &f.pool,
         PROFILE,
         "orders",
@@ -184,7 +184,7 @@ async fn sending_an_invoice_keeps_the_locked_order_price(pool: sqlx::PgPool) {
             PROFILE,
             "orders",
             order,
-            locked.row_revision,
+            locked.record_revision,
             Some(actor),
             "",
             None,
@@ -211,7 +211,7 @@ async fn sending_an_invoice_keeps_the_locked_order_price(pool: sqlx::PgPool) {
         }
     }
     let (opened, _) = unlock(true, &preview.preview_token).await.unwrap();
-    assert_eq!(opened.lock_state, LockState::Unlocked);
+    assert_eq!(opened.lock_state, LockState::Open);
     assert_eq!(f.read("lines", line, "price").await, "12.00");
     assert_eq!(f.read("lines", line, "amount").await, "24.00");
     assert_eq!(f.read("lines", line, "state").await, "fs");
@@ -335,7 +335,7 @@ async fn only_the_letter_can_change_and_stricter_locks_refuse_it(pool: sqlx::PgP
             PROFILE,
             table,
             id,
-            retired.row_revision,
+            retired.record_revision,
             None,
             "",
             &f.indexer,

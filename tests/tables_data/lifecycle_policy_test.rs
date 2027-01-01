@@ -19,8 +19,8 @@ use server::table_definition::{
 };
 use server::tables_data::row_locks::LockState;
 use server::tables_data::{
-    delete_table_data, lock_record_manually, get_table_data, post_table_data, put_table_data,
-    grpc::TablesDataService, unlock_record_manually,
+    delete_table_data, add_manual_lock, get_table_data, post_table_data, put_table_data,
+    grpc::TablesDataService, remove_manual_lock,
 };
 use tokio::sync::mpsc;
 use tonic::{Code, Status};
@@ -333,7 +333,7 @@ impl Fixture {
 
     pub(super) async fn lock(&self, table: &str, id: i64) -> Result<LockState, Status> {
         let expected_revision = self.revision(table, id).await;
-        lock_record_manually(
+        add_manual_lock(
             &self.pool,
             &self.profile,
             table,
@@ -348,7 +348,7 @@ impl Fixture {
 
     pub(super) async fn unlock(&self, table: &str, id: i64, reason: &str) -> Result<LockState, Status> {
         let expected_revision = self.revision(table, id).await;
-        unlock_record_manually(
+        remove_manual_lock(
             &self.pool,
             &self.profile,
             table,
@@ -509,7 +509,7 @@ async fn suspended_lookup_keeps_current_values_nulls_and_labels_without_replacin
     assert_eq!(f.read("orders", order, "address").await, "Vienna");
     let saved = f.graph("batches", batch, 1).await;
     let old = member(&saved, "orders", order);
-    assert_eq!(old.row_revision, held_revision);
+    assert_eq!(old.record_revision, held_revision);
     assert_eq!(field(old, "address"), text("Prague"));
     assert_eq!(field(old, "original"), text("Bratislava"));
     assert!(matches!(field(old, "area").kind, Some(Kind::Empty(_))));
@@ -841,7 +841,7 @@ async fn owned_history_reuses_unchanged_lines_and_survives_moves_deletion_and_re
     assert_eq!(field(old, "memo"), text("Laptop 2"));
     assert_eq!(field(member(&later, &lines, a), "memo"), text("Laptop 3"));
     assert_eq!(field(member(&earlier, &lines, b), "memo"), text("Mouse 5"));
-    assert_eq!(member(&earlier, &lines, b).row_revision, member(&later, &lines, b).row_revision);
+    assert_eq!(member(&earlier, &lines, b).record_revision, member(&later, &lines, b).record_revision);
     assert!(f.saved_versions(&lines, b).await.is_empty());
     assert!(f.saved_versions(&references, reference).await.is_empty());
 }
@@ -1285,7 +1285,7 @@ async fn ordinary_edits_never_create_versions_based_on_age() {
     fixture.put(&lines, id, vec![("memo", text("Third"))]).await.unwrap();
     assert_eq!(fixture.saved_versions(&lines, id).await, [1]);
     let saved = fixture.graph(&lines, id, 1).await;
-    assert_eq!(saved.members[0].row_revision, revision);
+    assert_eq!(saved.members[0].record_revision, revision);
     assert_eq!(field(&saved.members[0], "memo"), text("Second"));
 }
 
@@ -1725,7 +1725,7 @@ async fn locking_and_unlocking_do_not_create_versions_or_allow_locked_postings()
     );
     assert_eq!(fixture.read(&goods, id, "stock").await, "3");
     assert_eq!(fixture.freeze_state(&goods, id).await, "frozen");
-    assert_eq!(fixture.unlock(&goods, id, "").await.unwrap(), LockState::Unlocked);
+    assert_eq!(fixture.unlock(&goods, id, "").await.unwrap(), LockState::Open);
     assert!(fixture.saved_versions(&goods, id).await.is_empty());
 
     // A real snapshot still pins the ledger movement.
@@ -2004,7 +2004,7 @@ async fn a_locked_owner_protects_its_lines() {
 
     assert_eq!(
         fixture.unlock(&invoices, issued, "").await.unwrap(),
-        LockState::Unlocked
+        LockState::Open
     );
     fixture
         .put(&lines, line, vec![("memo", text("changed"))])

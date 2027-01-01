@@ -50,4 +50,4 @@ pub use put_table_data::{
     put_table_data, put_table_data_for_actor_timezone,
     put_table_data_for_timezone,
 };
-pub use row_lifecycle::{RecordLifecycleOutcome, lock_record_manually, retire_record, unlock_record_manually, restore_record};
+pub use row_lifecycle::{RecordLifecycleOutcome, add_manual_lock, retire_record, remove_manual_lock, restore_record};

@@ -1,5 +1,5 @@
 // src/tables_data/operations/delete_table_data.rs
-use crate::tables_data::audit_events::{RecordAuditEventKind, RecordAuditEventSpec, record_audit_event};
+use crate::tables_data::audit_events::{AuditEventKind, AuditEventSpec, record_audit_event};
 use crate::tables_data::write_transaction;
 use crate::catalog::shared::system_table::reject_system_table_rows_by_id;
 use crate::search::{
@@ -328,13 +328,13 @@ async fn delete_table_data_attempt_with_transaction(
         .map_err(crate::error::internal)?;
         record_audit_event(
             &mut tx,
-            RecordAuditEventSpec {
+            AuditEventSpec {
                 schema_id: resolved.schema_id,
                 table_definition_id: Some(resolved.table_definition_id),
                 row_id: Some(request.record_id),
-                event_kind: RecordAuditEventKind::RecordSoftDeleted,
+                event_kind: AuditEventKind::RecordSoftDeleted,
                 actor_id,
-                row_revision: Some(source_row_revision),
+                record_revision: Some(source_row_revision),
                 version_number: None,
                 reason: String::new(),
                 details: serde_json::json!({}),

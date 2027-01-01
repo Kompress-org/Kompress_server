@@ -190,7 +190,7 @@ async fn enum_ledger_holds_the_latest_dated_push(pool: sqlx::PgPool) {
             profile_name: PROFILE.to_string(),
             table_name: "moves".to_string(),
             record_id: received.inserted_id,
-            expected_revision: received.row_revision,
+            expected_revision: received.record_revision,
         },
         &indexer_tx,
         None,
@@ -210,7 +210,7 @@ async fn enum_ledger_holds_the_latest_dated_push(pool: sqlx::PgPool) {
                 ("moved_on".to_string(), day("2026-11-05")),
                 ("pushed".to_string(), text("received")),
             ]),
-            expected_revision: returned.row_revision,
+            expected_revision: returned.record_revision,
         },
         &indexer_tx,
     )

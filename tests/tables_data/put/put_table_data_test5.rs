@@ -159,7 +159,7 @@ async fn test_update_type_mismatch_string_for_integer(
         table_name: context.table_name.clone(),
         id: created.id,
         data: value_writes(update_data),
-        expected_revision: created.row_revision,
+        expected_revision: created.record_revision,
     };
 
     let result =
@@ -194,7 +194,7 @@ async fn test_update_type_mismatch_number_for_boolean(
         table_name: context.table_name.clone(),
         id: created.id,
         data: value_writes(update_data),
-        expected_revision: created.row_revision,
+        expected_revision: created.record_revision,
     };
 
     let result =
@@ -219,7 +219,7 @@ async fn test_update_with_various_valid_timestamp_formats(
     // Arrange
     let context = data_type_test_context.await;
     let created = create_initial_data_type_row(&context).await;
-    let mut revision = created.row_revision;
+    let mut revision = created.record_revision;
 
     let valid_timestamps = vec![
         "2025-06-24T18:30:00",
@@ -253,7 +253,7 @@ async fn test_update_with_various_valid_timestamp_formats(
             "Update should succeed for valid timestamp format: {}",
             timestamp_str
         );
-        revision = result.unwrap().row_revision;
+        revision = result.unwrap().record_revision;
         let my_timestamp_column =
             db_column_for(&context.pool, &context.profile_name, &context.table_name, "my_timestamp")
                 .await;

@@ -93,7 +93,7 @@ async fn tantivy_keeps_named_versions_out_of_current_search_after_alias_changes(
         1
     );
 
-    let version = save_named(&pool, &profile, &table_name, inserted.inserted_id, inserted.row_revision).await.unwrap();
+    let version = save_named(&pool, &profile, &table_name, inserted.inserted_id, inserted.record_revision).await.unwrap();
     put_table_data(
         &pool,
         PutTableDataRequest {
@@ -101,7 +101,7 @@ async fn tantivy_keeps_named_versions_out_of_current_search_after_alias_changes(
             table_name: table_name.clone(),
             id: inserted.inserted_id,
             data: value_writes([("name".to_string(), text("New searchable name"))]),
-            expected_revision: inserted.row_revision,
+            expected_revision: inserted.record_revision,
         },
         &indexer_tx,
     )
@@ -435,7 +435,7 @@ async fn current_search_indexes_typed_terms_without_indexing_snapshot_fields() {
         );
     }
 
-    let version = save_named(&pool, &profile, &rows, row_id, inserted.row_revision).await.unwrap();
+    let version = save_named(&pool, &profile, &rows, row_id, inserted.record_revision).await.unwrap();
     put_table_data(
         &pool,
         PutTableDataRequest {
@@ -446,7 +446,7 @@ async fn current_search_indexes_typed_terms_without_indexing_snapshot_fields() {
                 ("name".to_string(), text("Replaced row")),
                 ("amount".to_string(), crate::common::decimal_cell("20.00")),
             ]),
-            expected_revision: inserted.row_revision,
+            expected_revision: inserted.record_revision,
         },
         &indexer_tx,
     )
@@ -1001,11 +1001,11 @@ async fn global_source_snapshots_are_profile_scoped_and_do_not_advance_copied_re
     referencing_documents.push((late_profile.clone(), late_document.inserted_id));
 
     crate::common::data_writer(&pool, "global").await;
-    let version = save_named(&pool, &first_profile, &global_table, current.inserted_id, current.row_revision)
+    let version = save_named(&pool, &first_profile, &global_table, current.inserted_id, current.record_revision)
         .await.unwrap();
     let graph = open_named(&pool, &first_profile, &global_table, current.inserted_id, version).await;
     assert_eq!(field(&graph.members[0], "address"), text("Old Street"));
-    assert_eq!(graph.members[0].row_revision, current.row_revision);
+    assert_eq!(graph.members[0].record_revision, current.record_revision);
     assert_eq!(graph.members.iter().filter(|m| !m.baseline && m.table_name == local_table).count(), 1);
 
     for profile in [&first_profile, &second_profile] {
@@ -1037,13 +1037,13 @@ async fn global_source_snapshots_are_profile_scoped_and_do_not_advance_copied_re
             table_name: global_table.clone(),
             id: current.inserted_id,
             data: value_writes([("address".to_string(), text("New Street"))]),
-            expected_revision: current.row_revision,
+            expected_revision: current.record_revision,
         },
         &indexer_tx,
     )
     .await
     .unwrap();
-    assert_eq!(updated.row_revision, current.row_revision + 1);
+    assert_eq!(updated.record_revision, current.record_revision + 1);
     assert_eq!(open_named(&pool, &first_profile, &global_table, current.inserted_id, version).await, graph);
 
     let newest = get_table_data(
@@ -1207,13 +1207,13 @@ async fn editing_and_deleting_a_copied_target_preserves_accepted_values_without_
             table_name: companies.clone(),
             id: company.inserted_id,
             data: value_writes([("name".to_string(), text("New name"))]),
-            expected_revision: company.row_revision,
+            expected_revision: company.record_revision,
         },
         &indexer_tx,
     )
     .await
     .unwrap();
-    assert!(updated_company.row_revision > company.row_revision);
+    assert!(updated_company.record_revision > company.record_revision);
 
     let customer = resolve_db_column_name(&pool, &profile, &documents, "customer").await;
     let supplier = resolve_db_column_name(&pool, &profile, &documents, "supplier").await;
@@ -1368,7 +1368,7 @@ async fn editing_and_deleting_a_copied_target_preserves_accepted_values_without_
         profile_name: profile.clone(),
         table_name: companies.clone(),
         record_id: company.inserted_id,
-        expected_revision: updated_company.row_revision,
+        expected_revision: updated_company.record_revision,
     };
     delete_table_data(&pool, delete_request, &indexer_tx, None).await.unwrap();
 
@@ -1487,7 +1487,7 @@ async fn invoice_versions_advance_only_live_lookups_and_reuse_the_accepted_produ
     assert_eq!(counts().await.unwrap(), (1, 2));
     let historical = f.graph("invoices", invoice, 1).await;
     let root = &historical.members[0];
-    assert_eq!(root.row_revision, before.data["row_revision"].parse::<i64>().unwrap());
+    assert_eq!(root.record_revision, before.data["row_revision"].parse::<i64>().unwrap());
     assert_eq!(field(root, "fixed"), money_cell("10.00", "EUR"));
     assert_eq!(field(root, "current"), money_cell("15.00", "EUR"));
     assert_eq!(field(root, "mixed"), money_cell("10.00", "EUR"));
@@ -1629,7 +1629,7 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
     let saved_company = get_table_data(&pool, GetTableDataRequest {
         profile_name: profile.clone(), table_name: companies.clone(), id: company.inserted_id,
     }).await.unwrap();
-    let version = save_named(&pool, &profile, &companies, company.inserted_id, company.row_revision).await.unwrap();
+    let version = save_named(&pool, &profile, &companies, company.inserted_id, company.record_revision).await.unwrap();
     put_table_data(
         &pool,
         PutTableDataRequest {
@@ -1644,7 +1644,7 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
                 ("registered_at".to_string(), crate::common::temporal_cell("2025-02-16T11:45:00")),
                 ("registered_on".to_string(), crate::common::temporal_cell("2025-02-16")),
             ]),
-            expected_revision: company.row_revision,
+            expected_revision: company.record_revision,
         },
         &indexer_tx,
     )

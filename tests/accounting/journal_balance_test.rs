@@ -374,13 +374,13 @@ async fn renamed_accounting_columns_still_post_and_repost_by_physical_identity()
             table_name: "renamed_journal_rows".to_string(),
             id: inserted.inserted_id,
             data: value_writes([("charge".to_string(), money_value("15.75"))]),
-            expected_revision: inserted.row_revision,
+            expected_revision: inserted.record_revision,
         },
         &indexer_tx,
     )
     .await
     .expect("renamed debit currency must still resolve while reposting");
-    assert!(updated.row_revision > inserted.row_revision);
+    assert!(updated.record_revision > inserted.record_revision);
     assert_eq!(updated.module_records, inserted.module_records);
 
     let loaded = get_table_data(
@@ -616,7 +616,7 @@ async fn table_data_uses_account_strings_for_post_put_and_get() {
                     kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})),
                 },
             )]),
-            expected_revision: inserted.row_revision,
+            expected_revision: inserted.record_revision,
         },
         &indexer_tx,
     )
@@ -631,7 +631,7 @@ async fn table_data_uses_account_strings_for_post_put_and_get() {
             table_name: "account_boundary_rows".to_string(),
             id: inserted.inserted_id,
             data: value_writes([("account".to_string(), text_value("31120"))]),
-            expected_revision: inserted.row_revision,
+            expected_revision: inserted.record_revision,
         },
         &indexer_tx,
     )
@@ -652,7 +652,7 @@ async fn table_data_uses_account_strings_for_post_put_and_get() {
     assert!(!loaded.data.contains_key("account_id"));
     assert_eq!(
         loaded.data["row_revision"],
-        updated.row_revision.to_string()
+        updated.record_revision.to_string()
     );
 }
 
@@ -916,7 +916,7 @@ async fn source_update_cannot_implicitly_reopen_a_closed_journal() {
             table_name: "closed_source_rows".to_string(),
             id: debit.inserted_id,
             data: value_writes([("debit".to_string(), money_value("11"))]),
-            expected_revision: debit.row_revision,
+            expected_revision: debit.record_revision,
         },
         &indexer_tx,
     )
@@ -935,7 +935,7 @@ async fn source_update_cannot_implicitly_reopen_a_closed_journal() {
     .await
     .expect("rolled-back source row must remain readable");
     assert_eq!(stored.data["debit"], "10.00");
-    assert_eq!(stored.data["row_revision"], debit.row_revision.to_string());
+    assert_eq!(stored.data["row_revision"], debit.record_revision.to_string());
     let remains_closed = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
         r#"SELECT closed_at IS NOT NULL FROM (SELECT * FROM public.journal_books WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) WHERE id = $1"#
     )))

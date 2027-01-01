@@ -272,7 +272,7 @@ impl Mapping {
             None,
         )
         .await?;
-        Ok((row.inserted_id, row.row_revision))
+        Ok((row.inserted_id, row.record_revision))
     }
 
     pub async fn update(
@@ -295,7 +295,7 @@ impl Mapping {
         };
         Ok(put_exchange(db, request, actor, indexer, options)
             .await?
-            .row_revision)
+            .record_revision)
     }
 }
 

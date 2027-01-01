@@ -853,7 +853,7 @@ async fn populated_table_data_uses_only_the_current_alias_at_the_api_boundary() 
             table_name: "orders".to_string(),
             id: inserted.inserted_id,
             data: value_writes([(physical_name, value("rejected"))]),
-            expected_revision: inserted.row_revision,
+            expected_revision: inserted.record_revision,
         },
         &indexer_tx,
     )
@@ -868,7 +868,7 @@ async fn populated_table_data_uses_only_the_current_alias_at_the_api_boundary() 
             table_name: "orders".to_string(),
             id: inserted.inserted_id,
             data: value_writes([("total_amount".to_string(), value("updated"))]),
-            expected_revision: inserted.row_revision,
+            expected_revision: inserted.record_revision,
         },
         &indexer_tx,
     )

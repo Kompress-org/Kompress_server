@@ -41,7 +41,7 @@ async fn an_open_delivery_holds_the_invoice_until_it_was_only_a_try(pool: sqlx::
     assert!(preview(&db, PROFILE, id).await.unwrap().can_issue);
 
     let revision = values(&db, PROFILE, "einvoices", id, &["row_revision"]).await[0].parse().unwrap();
-    crate::tables_data::unlock_record_manually(&db, PROFILE, "einvoices", id, revision, Some(actor), "").await.unwrap();
+    crate::tables_data::remove_manual_lock(&db, PROFILE, "einvoices", id, revision, Some(actor), "").await.unwrap();
     type_over(&db, "einvoices", id, &[("Number", "KEY-2")]).await;
     assert_eq!(listed(&db).await, ["KEY-2"]);
     assert!(preview(&db, PROFILE, id).await.unwrap().xml.contains("<cbc:ID>KEY-2</cbc:ID>"));

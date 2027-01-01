@@ -475,7 +475,7 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
         };
         let unlock = async || {
             let rev = super::values(&db, PROFILE, "einvoices", id, &["row_revision"]).await[0].parse().unwrap();
-            crate::tables_data::unlock_record_manually(&db, PROFILE, "einvoices", id, rev, Some(actor), "").await
+            crate::tables_data::remove_manual_lock(&db, PROFILE, "einvoices", id, rev, Some(actor), "").await
         };
         let first = deliveries::seed(&db, PROFILE, CHANNEL, id, false).await;
         deliveries::answer(&db, first.id, Submitted, 202, "27", "QUEUED").await;
@@ -1169,7 +1169,7 @@ async fn interrupted_delivery_stays_locked_without_background_replay(pool: sqlx:
     assert_eq!(original.submission_key, key.to_string());
     assert!(original.can_reconcile && !original.retried);
     let rev = super::values(&db, PROFILE, "einvoices", doc.id, &["row_revision"]).await[0].parse().unwrap();
-    let error = crate::tables_data::unlock_record_manually(&db, PROFILE, "einvoices", doc.id, rev, Some(actor), "").await.unwrap_err();
+    let error = crate::tables_data::remove_manual_lock(&db, PROFILE, "einvoices", doc.id, rev, Some(actor), "").await.unwrap_err();
     assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-invoice-waiting");
 }
 

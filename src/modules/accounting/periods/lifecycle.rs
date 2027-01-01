@@ -1,7 +1,7 @@
 //! Accounting-period lifecycle and snapshots.
 
 use crate::modules::legal_archive;
-use crate::tables_data::audit_events::{RecordAuditEventKind, RecordAuditEventSpec, record_audit_event};
+use crate::tables_data::audit_events::{AuditEventKind, AuditEventSpec, record_audit_event};
 use crate::tables_data::write_transaction;
 use serde_json::json;
 use super::PeriodStatus;
@@ -472,7 +472,7 @@ pub(super) async fn close_period_in_transaction(
     record_accounting_event(
         tx,
         schema_id,
-        RecordAuditEventKind::PeriodClosed,
+        AuditEventKind::PeriodClosed,
         closed_by_user_id,
         json!({
             "period_id": request.period_id,
@@ -628,7 +628,7 @@ async fn reopen_accounting_period_attempt(
     record_accounting_event(
         &mut tx,
         schema_id,
-        RecordAuditEventKind::PeriodReopened,
+        AuditEventKind::PeriodReopened,
         reopened_by_user_id,
         json!({
             "period_id": previous.id,
@@ -810,7 +810,7 @@ async fn approve_profile_attempt(
     record_accounting_event(
         &mut tx,
         schema_id,
-        RecordAuditEventKind::ProfileApproved,
+        AuditEventKind::ProfileApproved,
         approved_by_user_id,
         details.clone(),
     )
@@ -842,19 +842,19 @@ async fn approve_profile_attempt(
 async fn record_accounting_event(
     conn: &mut sqlx::PgConnection,
     schema_id: i64,
-    event_kind: RecordAuditEventKind,
+    event_kind: AuditEventKind,
     actor_id: Uuid,
     details: serde_json::Value,
 ) -> Result<(), Status> {
     record_audit_event(
         conn,
-        RecordAuditEventSpec {
+        AuditEventSpec {
             schema_id,
             table_definition_id: None,
             row_id: None,
             event_kind,
             actor_id: Some(actor_id),
-            row_revision: None,
+            record_revision: None,
             version_number: None,
             reason: String::new(),
             details,

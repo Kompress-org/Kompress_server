@@ -263,7 +263,7 @@ impl Bank {
             &self.indexer,
         )
         .await
-        .map(|response| response.row_revision)
+        .map(|response| response.record_revision)
     }
 
     async fn delete(&self, invoice: i64) -> Result<(), tonic::Status> {

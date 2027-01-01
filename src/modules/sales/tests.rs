@@ -408,7 +408,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
                     profile_name: "sales_rules".into(),
                     table_name: "quotes".into(),
                     id: inserted.inserted_id,
-                    expected_revision: inserted.row_revision,
+                    expected_revision: inserted.record_revision,
                     data: common::cell_input::value_writes(data),
                 },
                 &sender
@@ -441,7 +441,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
     assert!(
         crate::tables_data::put_table_data_for_timezone(
             &pool,
-            change("accepted", inserted.row_revision),
+            change("accepted", inserted.record_revision),
             &sender,
             "UTC",
             None)
@@ -450,7 +450,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
     );
     let sent = crate::tables_data::put_table_data_for_timezone(
         &pool,
-        change("sent", inserted.row_revision),
+        change("sent", inserted.record_revision),
         &sender,
         "UTC",
         None,
@@ -461,7 +461,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
         profile_name: "sales_rules".into(),
         table_name: "items".into(),
         id: line.inserted_id,
-        expected_revision: line.row_revision,
+        expected_revision: line.record_revision,
         data: common::cell_input::value_writes([("Description".into(), text("Changed"))]),
     };
     assert!(
@@ -471,7 +471,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
     );
     let accepted = crate::tables_data::put_table_data_for_timezone(
         &pool,
-        change("accepted", sent.row_revision),
+        change("accepted", sent.record_revision),
         &sender,
         "UTC",
         None,
@@ -490,7 +490,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
             &pool,
             edit_binding(
                 HashMap::from([("Workflow".into(), text("order"))]),
-                binding.row_revision
+                binding.record_revision
             ),
             &sender,
             "UTC",
@@ -504,7 +504,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
         &pool,
         edit_binding(
             HashMap::from([("Name".into(), text("Customer offers"))]),
-            binding.row_revision,
+            binding.record_revision,
         ),
         &sender,
         "UTC",
@@ -604,7 +604,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
     assert!(
         crate::tables_data::put_table_data_for_timezone(
             &pool,
-            change("draft", accepted.row_revision),
+            change("draft", accepted.record_revision),
             &sender,
             "UTC",
             None)
@@ -615,7 +615,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
         profile_name: "sales_rules".into(),
         table_name: "quotes".into(),
         id: inserted.inserted_id,
-        expected_revision: accepted.row_revision,
+        expected_revision: accepted.record_revision,
         data: common::cell_input::value_writes([("Price agreed".into(), text("200"))]),
     };
     assert!(
@@ -639,7 +639,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
         delete(
             "sales_line_rules",
             line_binding.inserted_id,
-            line_binding.row_revision,
+            line_binding.record_revision,
         ),
         &sender,
         None,
@@ -648,7 +648,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
     .unwrap();
     crate::tables_data::delete_table_data(
         &pool,
-        delete("sales_rules", binding.inserted_id, renamed.row_revision),
+        delete("sales_rules", binding.inserted_id, renamed.record_revision),
         &sender,
         None,
     )

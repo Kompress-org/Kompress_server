@@ -416,7 +416,7 @@ async fn materialize(
         if traversal.version_time.is_some() {
             states.push(link_positions::intern(tx, &position).await?);
         }
-        member.row_revision = position.revision;
+        member.record_revision = position.revision;
         member.label = position.label.clone().unwrap_or_default();
         table.copied_fields(&mut member, &position.cells);
         table.save_heads(tx, &mut member, &position.ledger_entry_ids, &position.cells).await?;

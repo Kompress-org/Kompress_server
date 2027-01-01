@@ -1126,7 +1126,7 @@ async fn conversion_columns_follow_module_selection_without_changing_stored_rows
             table_name: "accounts".into(),
             id: inserted.inserted_id,
             data: common::cell_input::value_writes([("note".into(), text("after"))]),
-            expected_revision: inserted.row_revision,
+            expected_revision: inserted.record_revision,
         },
         &indexer,
     )

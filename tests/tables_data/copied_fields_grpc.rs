@@ -550,7 +550,7 @@ async fn cleared_copy_survives_refresh_and_clearing_an_empty_copy_overrides_noth
         profile_name: f.profile.clone(), table_name: "lines".into(), id,
         expected_revision: revision, data: [("batch".into(), manual_cell(empty.clone()))].into(),
     }, writer, &f.indexer, "UTC", None).await.unwrap();
-    assert!(cleared.row_revision > revision);
+    assert!(cleared.record_revision > revision);
     let entry = &cleared.value_overrides[0];
     assert_eq!(entry.overridden_by, Some(writer.to_string()));
     assert!(!entry.overridden_at.is_empty());

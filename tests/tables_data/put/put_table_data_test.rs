@@ -56,7 +56,7 @@ fn bool_to_proto_value(b: bool) -> Value {
 #[derive(Clone, Copy)]
 struct CreatedTestRow {
     id: i64,
-    row_revision: i64,
+    record_revision: i64,
 }
 
 async fn create_adresar_table(
@@ -187,7 +187,7 @@ async fn create_initial_test_row(
         .expect("Setup: Failed to create initial record");
     CreatedTestRow {
         id: response.inserted_id,
-        row_revision: response.row_revision,
+        record_revision: response.record_revision,
     }
 }
 
@@ -809,7 +809,7 @@ async fn renamed_phone_parent_and_companions_remain_connected_on_put() {
             table_name: table_name.clone(),
             id: inserted.inserted_id,
             data: value_writes([("pobocka".to_string(), string_to_proto_value("321"))]),
-            expected_revision: inserted.row_revision,
+            expected_revision: inserted.record_revision,
         },
         &indexer_tx,
     )

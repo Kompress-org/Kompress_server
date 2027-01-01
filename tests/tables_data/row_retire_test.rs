@@ -172,14 +172,14 @@ async fn retired_rows_leave_navigation_and_restore_without_releasing_other_locks
 
     let restored = restore(&fixture, &table, middle).await.unwrap();
     assert!(restored.retired_at.is_none());
-    assert!(restored.row_revision > retired.row_revision);
+    assert!(restored.record_revision > retired.record_revision);
     assert_eq!(restored.lock_state, LockState::Locked);
     assert_eq!(count(&fixture, &table).await, 3);
     assert_eq!(at_position(&fixture, &table, 2).await, middle.to_string());
     assert_refused(restore(&fixture, &table, middle).await);
     assert_eq!(
         fixture.unlock(&table, middle, "").await.unwrap(),
-        LockState::Unlocked
+        LockState::Open
     );
 }
 
@@ -340,13 +340,13 @@ async fn retiring_and_restoring_advance_the_row_revision_once() {
     for id in [open, locked] {
         let before = fixture.revision(&table, id).await;
         let retired = retire(&fixture, &table, id).await.unwrap();
-        assert_eq!(retired.row_revision, before + 1);
+        assert_eq!(retired.record_revision, before + 1);
         assert_eq!(fixture.revision(&table, id).await, before + 1);
         assert!(retired.retired_at.is_some());
         assert_eq!(retired.lock_state, LockState::Locked);
 
         let restored = restore(&fixture, &table, id).await.unwrap();
-        assert_eq!(restored.row_revision, before + 2);
+        assert_eq!(restored.record_revision, before + 2);
         assert_eq!(fixture.revision(&table, id).await, before + 2);
         assert!(restored.retired_at.is_none());
     }

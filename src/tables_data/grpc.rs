@@ -16,8 +16,8 @@ use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_profile_scope,
 };
 use crate::tables_data::audit_events::{
-    RecordAuditEventKind as AuditKind, RecordAuditEventRecord, list_record_audit_events_limited,
-    list_schema_audit_events_limited,
+    AuditEventKind as AuditKind, AuditEventRecord, list_record_audit_events_limited,
+    list_profile_audit_events_limited,
 };
 use crate::tables_data::operations::get_last_table_data::{
     get_adjacent_table_data_with_resolved, get_last_table_data_with_resolved,
@@ -30,7 +30,6 @@ use crate::tables_data::operations::{
     delete_table_data, post_table_data_idempotent_for_timezone,
     put_table_data_for_actor_timezone,
 };
-use crate::tables_data::{RecordLifecycleOutcome, lock_record_manually, retire_record};
 use common::proto::kompress::common::CountResponse;
 use common::proto::kompress::tables_data as wire;
 use common::proto::kompress::tables_data::tables_data_server::TablesData;
@@ -43,12 +42,11 @@ use common::proto::kompress::tables_data::{
     DeleteTableDataResponse, GetAdjacentTableDataRequest, GetAdjacentTableDataResponse,
     GetLastTableDataRequest, GetLastTableDataResponse, GetTableDataByPositionRequest,
     GetTableDataCountRequest, GetTableDataRequest, GetTableDataResponse,
-    ListAuditEventsResponse, ListRecordAuditEventsRequest, ListSchemaAuditEventsRequest,
+    ListAuditEventsResponse, ListRecordAuditEventsRequest, ListProfileAuditEventsRequest,
     RecordDuplicateRequest, RecordDuplicateResponse,
     LedgerSourcesRequest, LedgerSourcesResponse, LedgerCorrectionRequest, LedgerCorrectionResponse,
     CopiedFieldsRequest, CopiedFieldsResponse, OwnerMovePreview,
-    RecordAuditEvent, RecordAuditEventKind, RecordLockState, RecordLifecycleActionRequest,
-    RecordLifecycleActionResponse,
+    AuditEvent, AuditEventKind, RecordAction, RecordLockState, RecordLifecycleActionRequest, RecordStatus,
     GetRecordVersionRequest, PostTableDataRequest,
     PostTableDataResponse, PutTableDataConfirmedRequest,
     PutTableDataRequest, PutTableDataResponse, StageTableDataImportRequest,
@@ -192,63 +190,70 @@ impl TablesDataService {
         )
         .await
     }
-}
 
-impl From<RecordLifecycleOutcome> for RecordLifecycleActionResponse {
-    fn from(outcome: RecordLifecycleOutcome) -> Self {
-        Self {
-            row_revision: outcome.row_revision,
-            lock_state: RecordLockState::from(outcome.lock_state).into(),
-            retired_at: outcome.retired_at.map(|at| at.to_string()),
-        }
+    /// Every action answers with the protection that results from it.
+    async fn run_record_action(
+        &self,
+        request: Request<RecordLifecycleActionRequest>,
+        action: RecordAction,
+    ) -> Result<Response<RecordStatus>, Status> {
+        let actor = self.authorize_lifecycle_action(&request).await?;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        super::operations::row_lifecycle::act(
+            &self.db_pool, action, request.into_inner(), actor, &role, &self.indexer_tx,
+        ).await.map(Response::new)
     }
 }
 
 fn audit_kind_filter(value: i32) -> Result<Option<AuditKind>, Status> {
-    let kind = RecordAuditEventKind::try_from(value)
+    let kind = AuditEventKind::try_from(value)
         .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-c11f8b5b0c77"))?;
     Ok(Some(match kind {
-        RecordAuditEventKind::Unspecified => return Ok(None),
-        RecordAuditEventKind::VersionSaved => AuditKind::VersionSaved,
-        RecordAuditEventKind::RecordLocked => AuditKind::RecordLocked,
-        RecordAuditEventKind::RecordUnlocked => AuditKind::RecordUnlocked,
-        RecordAuditEventKind::RecordSealed => AuditKind::RecordSealed,
-        RecordAuditEventKind::RecordRetired => AuditKind::RecordRetired,
-        RecordAuditEventKind::RecordRestored => AuditKind::RecordRestored,
-        RecordAuditEventKind::RecordSoftDeleted => AuditKind::RecordSoftDeleted,
-        RecordAuditEventKind::PeriodClosed => AuditKind::PeriodClosed,
-        RecordAuditEventKind::PeriodReopened => AuditKind::PeriodReopened,
-        RecordAuditEventKind::ProfileApproved => AuditKind::ProfileApproved,
+        AuditEventKind::Unspecified => return Ok(None),
+        AuditEventKind::VersionSaved => AuditKind::VersionSaved,
+        AuditEventKind::ManualRecordLockAdded => AuditKind::ManualRecordLockAdded,
+        AuditEventKind::ManualRecordLockRemoved => AuditKind::ManualRecordLockRemoved,
+        AuditEventKind::RecordSealed => AuditKind::RecordSealed,
+        AuditEventKind::RecordRetired => AuditKind::RecordRetired,
+        AuditEventKind::RecordRestored => AuditKind::RecordRestored,
+        AuditEventKind::RecordSoftDeleted => AuditKind::RecordSoftDeleted,
+        AuditEventKind::PeriodClosed => AuditKind::PeriodClosed,
+        AuditEventKind::PeriodReopened => AuditKind::PeriodReopened,
+        AuditEventKind::ProfileApproved => AuditKind::ProfileApproved,
     }))
 }
 
-impl From<RecordAuditEventRecord> for RecordAuditEvent {
-    fn from(record: RecordAuditEventRecord) -> Self {
+impl TryFrom<AuditEventRecord> for AuditEvent {
+    type Error = Status;
+
+    fn try_from(record: AuditEventRecord) -> Result<Self, Status> {
         let event = record.event;
+        let resulting_lock_state = event.resulting_lock_state()?.map(|state| RecordLockState::from(state).into());
         let kind = match event.event_kind {
-            AuditKind::VersionSaved => RecordAuditEventKind::VersionSaved,
-            AuditKind::RecordLocked => RecordAuditEventKind::RecordLocked,
-            AuditKind::RecordUnlocked => RecordAuditEventKind::RecordUnlocked,
-            AuditKind::RecordSealed => RecordAuditEventKind::RecordSealed,
-            AuditKind::RecordRetired => RecordAuditEventKind::RecordRetired,
-            AuditKind::RecordRestored => RecordAuditEventKind::RecordRestored,
-            AuditKind::RecordSoftDeleted => RecordAuditEventKind::RecordSoftDeleted,
-            AuditKind::PeriodClosed => RecordAuditEventKind::PeriodClosed,
-            AuditKind::PeriodReopened => RecordAuditEventKind::PeriodReopened,
-            AuditKind::ProfileApproved => RecordAuditEventKind::ProfileApproved,
+            AuditKind::VersionSaved => AuditEventKind::VersionSaved,
+            AuditKind::ManualRecordLockAdded => AuditEventKind::ManualRecordLockAdded,
+            AuditKind::ManualRecordLockRemoved => AuditEventKind::ManualRecordLockRemoved,
+            AuditKind::RecordSealed => AuditEventKind::RecordSealed,
+            AuditKind::RecordRetired => AuditEventKind::RecordRetired,
+            AuditKind::RecordRestored => AuditEventKind::RecordRestored,
+            AuditKind::RecordSoftDeleted => AuditEventKind::RecordSoftDeleted,
+            AuditKind::PeriodClosed => AuditEventKind::PeriodClosed,
+            AuditKind::PeriodReopened => AuditEventKind::PeriodReopened,
+            AuditKind::ProfileApproved => AuditEventKind::ProfileApproved,
         };
-        Self {
+        Ok(Self {
             id: record.id,
             table_definition_id: event.table_definition_id,
             row_id: event.row_id,
             event_kind: kind.into(),
             actor_id: event.actor_id.map(|actor| actor.to_string()),
             occurred_at: record.occurred_at.to_string(),
-            row_revision: event.row_revision,
+            record_revision: event.record_revision,
             version_number: event.version_number,
             reason: event.reason,
             details_json: event.details.to_string(),
-        }
+            resulting_lock_state,
+        })
     }
 }
 
@@ -679,7 +684,7 @@ impl TablesData for TablesDataService {
     async fn get_record_status(
         &self,
         request: Request<common::proto::kompress::tables_data::GetTableDataRequest>,
-    ) -> Result<Response<common::proto::kompress::tables_data::RecordStatus>, Status> {
+    ) -> Result<Response<RecordStatus>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let args = request.into_inner();
         require_positive_row_id(args.id)?;
@@ -695,26 +700,14 @@ impl TablesData for TablesDataService {
         super::record_status::list_retired_records(&self.db_pool, &role, args).await.map(Response::new)
     }
 
-    async fn lock_record_manually(
+    async fn add_manual_lock(
         &self,
         request: Request<RecordLifecycleActionRequest>,
-    ) -> Result<Response<RecordLifecycleActionResponse>, Status> {
-        let actor_id = self.authorize_lifecycle_action(&request).await?;
-        let args = request.into_inner();
-        let outcome = lock_record_manually(
-            &self.db_pool,
-            &args.profile_name,
-            &args.table_name,
-            args.id,
-            args.expected_revision,
-            Some(actor_id),
-            &args.reason,
-        )
-        .await?;
-        Ok(Response::new(outcome.into()))
+    ) -> Result<Response<RecordStatus>, Status> {
+        self.run_record_action(request, RecordAction::AddManualLock).await
     }
 
-    async fn preview_unlock_record_manually(
+    async fn preview_remove_manual_lock(
         &self,
         request: Request<RecordLifecycleActionRequest>,
     ) -> Result<Response<OwnerMovePreview>, Status> {
@@ -727,37 +720,18 @@ impl TablesData for TablesDataService {
         Ok(Response::new(preview))
     }
 
-    async fn unlock_record_manually(
+    async fn remove_manual_lock(
         &self,
         request: Request<RecordLifecycleActionRequest>,
-    ) -> Result<Response<RecordLifecycleActionResponse>, Status> {
-        let actor_id = self.authorize_lifecycle_action(&request).await?;
-        let args = request.into_inner();
-        let (outcome, _) = super::operations::row_lifecycle::unlock(
-            &self.db_pool, &args.profile_name, &args.table_name, args.id, args.expected_revision,
-            Some(actor_id), &args.reason, None, &args.preview_token, true,
-        ).await?;
-        Ok(Response::new(outcome.into()))
+    ) -> Result<Response<RecordStatus>, Status> {
+        self.run_record_action(request, RecordAction::RemoveManualLock).await
     }
 
     async fn retire_record(
         &self,
         request: Request<RecordLifecycleActionRequest>,
-    ) -> Result<Response<RecordLifecycleActionResponse>, Status> {
-        let actor_id = self.authorize_lifecycle_action(&request).await?;
-        let args = request.into_inner();
-        let outcome = retire_record(
-            &self.db_pool,
-            &args.profile_name,
-            &args.table_name,
-            args.id,
-            args.expected_revision,
-            Some(actor_id),
-            &args.reason,
-            &self.indexer_tx,
-        )
-        .await?;
-        Ok(Response::new(outcome.into()))
+    ) -> Result<Response<RecordStatus>, Status> {
+        self.run_record_action(request, RecordAction::Retire).await
     }
 
     async fn preview_restore_record(
@@ -776,14 +750,8 @@ impl TablesData for TablesDataService {
     async fn restore_record(
         &self,
         request: Request<RecordLifecycleActionRequest>,
-    ) -> Result<Response<RecordLifecycleActionResponse>, Status> {
-        let actor_id = self.authorize_lifecycle_action(&request).await?;
-        let args = request.into_inner();
-        let (outcome, _) = super::operations::row_lifecycle::unlock(
-            &self.db_pool, &args.profile_name, &args.table_name, args.id, args.expected_revision,
-            Some(actor_id), &args.reason, Some(&self.indexer_tx), &args.preview_token, true,
-        ).await?;
-        Ok(Response::new(outcome.into()))
+    ) -> Result<Response<RecordStatus>, Status> {
+        self.run_record_action(request, RecordAction::Restore).await
     }
 
     async fn list_ledger_sources(
@@ -863,13 +831,13 @@ impl TablesData for TablesDataService {
         )
         .await?;
         Ok(Response::new(ListAuditEventsResponse {
-            events: events.into_iter().map(RecordAuditEvent::from).collect(),
+            events: events.into_iter().map(AuditEvent::try_from).collect::<Result<_, _>>()?,
         }))
     }
 
-    async fn list_schema_audit_events(
+    async fn list_profile_audit_events(
         &self,
-        request: Request<ListSchemaAuditEventsRequest>,
+        request: Request<ListProfileAuditEventsRequest>,
     ) -> Result<Response<ListAuditEventsResponse>, Status> {
         let args = request.get_ref();
         let profile = validate_profile_scope(&args.profile_name)?;
@@ -901,7 +869,7 @@ impl TablesData for TablesDataService {
         }
         let mut conn = self.db_pool.acquire().await.map_err(crate::error::internal)?;
         let schema_id = require_data_scope(&mut *conn, &profile).await?;
-        let events = list_schema_audit_events_limited(
+        let events = list_profile_audit_events_limited(
             &mut conn,
             schema_id,
             kind,
@@ -911,7 +879,7 @@ impl TablesData for TablesDataService {
         )
         .await?;
         Ok(Response::new(ListAuditEventsResponse {
-            events: events.into_iter().map(RecordAuditEvent::from).collect(),
+            events: events.into_iter().map(AuditEvent::try_from).collect::<Result<_, _>>()?,
         }))
     }
 

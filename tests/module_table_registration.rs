@@ -1636,7 +1636,7 @@ async fn migrated_lifecycle_keeps_named_versions_and_copies_independent_of_edits
         .unwrap()
         .into_inner();
     let root = &saved.members[0];
-    assert_eq!((root.table_id, root.row_id, root.row_revision), (table_id, 1, 1));
+    assert_eq!((root.table_id, root.row_id, root.record_revision), (table_id, 1, 1));
     let field = |name: &str| root.fields.iter().find(|f| f.name == name).unwrap().value.as_ref().unwrap();
     assert_eq!(field("number"), &text("Original"));
     assert_eq!(field("Report number").kind, Some(common::proto::kompress::common::cell_value::Kind::Integer(7)));
@@ -4118,7 +4118,7 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
                 profile_name: "first".into(),
                 table_name: "entries".into(),
                 id: inserted[1].inserted_id,
-                expected_revision: inserted[1].row_revision,
+                expected_revision: inserted[1].record_revision,
                 data: value_writes([("computed".into(), text("foreign"))]),
             },
             &indexer
@@ -4134,7 +4134,7 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
             profile_name: "first".into(),
             table_name: "entries".into(),
             id: inserted[0].inserted_id,
-            expected_revision: inserted[0].row_revision,
+            expected_revision: inserted[0].record_revision,
             data: value_writes([
                 ("computed".into(), text("Changed")),
                 ("Payload".into(), text(r#"{"updated":true}"#)),
@@ -4166,7 +4166,7 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
             None
         )
     );
-    assert!(updated.row_revision > inserted[0].row_revision);
+    assert!(updated.record_revision > inserted[0].record_revision);
     assert_eq!(
         rows.get_table_data(request(
             admin,
@@ -4188,7 +4188,7 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
                 profile_name: "first".into(),
                 table_name: "entries".into(),
                 record_id: inserted[1].inserted_id,
-                expected_revision: inserted[1].row_revision,
+                expected_revision: inserted[1].record_revision,
             }
         ))
         .await
@@ -4197,12 +4197,12 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
         Code::NotFound
     );
     enable_versions(&rows, admin, "first", "entries").await;
-    let foreign = version_request("first", "entries", inserted[1].inserted_id, inserted[1].row_revision);
+    let foreign = version_request("first", "entries", inserted[1].inserted_id, inserted[1].record_revision);
     assert_eq!(
         rows.create_record_version(request(writer, foreign)).await.unwrap_err().code(),
         Code::NotFound
     );
-    let local = reviewed_version(&db, "first", "entries", inserted[0].inserted_id, updated.row_revision).await;
+    let local = reviewed_version(&db, "first", "entries", inserted[0].inserted_id, updated.record_revision).await;
     let saved = rows.create_record_version(request(writer, local)).await.unwrap().into_inner();
     let snapshot = rows.get_record_version(request(writer, data::GetRecordVersionRequest {
         profile_name: "first".into(),
@@ -4212,7 +4212,7 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
     })).await.unwrap().into_inner();
     let root = &snapshot.members[0];
     assert_eq!(root.table_id, first_table);
-    assert_eq!(root.row_revision, updated.row_revision);
+    assert_eq!(root.record_revision, updated.record_revision);
     assert!(root.fields.iter().all(|f| !matches!(f.name.as_str(), "profile_id" | "target_version")));
     assert!(snapshot.members.iter().any(|member| member.table_name == "targets" && member.row_id == targets[0]));
     rows.delete_table_data(request(
@@ -4221,7 +4221,7 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
             profile_name: "first".into(),
             table_name: "entries".into(),
             record_id: inserted[0].inserted_id,
-            expected_revision: updated.row_revision,
+            expected_revision: updated.record_revision,
         },
     ))
     .await
@@ -4429,7 +4429,7 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
             profile_name: "first".into(),
             table_name: "targets".into(),
             id: targets[0].inserted_id,
-            expected_revision: targets[0].row_revision,
+            expected_revision: targets[0].record_revision,
             data: value_writes([("Target label".into(), text("Changed"))]),
         },
         &indexer,
@@ -5090,7 +5090,7 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
             .await
             .unwrap();
             if profile == "first" {
-                first_entries.push((inserted.inserted_id, inserted.row_revision, side));
+                first_entries.push((inserted.inserted_id, inserted.record_revision, side));
             }
         }
         let journal: (i64, String, String) = sqlx::query_as(
@@ -5453,7 +5453,7 @@ async fn exchange_rate_catalogs_scope_conversions_and_expose_global_rates(pool: 
         let target = RecordReference {
             table_definition_id: table_id,
             record_id: input.inserted_id,
-            row_revision: input.row_revision,
+            row_revision: input.record_revision,
             column_physical_name: physical,
         };
         let mut tx = db.begin().await.unwrap();

@@ -159,7 +159,7 @@ impl Fixture {
                 profile_name: self.profile.clone(),
                 table_name: "account_ledger_rows".into(),
                 id: row.inserted_id,
-                expected_revision: row.row_revision,
+                expected_revision: row.record_revision,
                 data: value_writes(data),
             },
             self.actor,
@@ -279,7 +279,7 @@ async fn source_amount_corrections_keep_the_original_ledger_root() {
             HashMap::from([("debit".into(), money_cell("150", "EUR"))]),
         )
         .await;
-    row.row_revision = updated.row_revision;
+    row.record_revision = updated.record_revision;
     f.assert_effective_balances().await;
     f.update(
         &row,
@@ -446,7 +446,7 @@ async fn source_delete_appends_a_storno_correcting_the_root() {
             profile_name: f.profile.clone(),
             table_name: "account_ledger_rows".into(),
             record_id: row.inserted_id,
-            expected_revision: row.row_revision,
+            expected_revision: row.record_revision,
         },
         &f.indexer,
         Some(f.actor),
@@ -516,7 +516,7 @@ async fn chart_fields_depending_on_postings_are_locked() {
     };
     let (id, revision): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(load_sql.clone()))
         .bind(f.accounts[0]).fetch_one(&f.pool).await.unwrap();
-    let revision = update(id, revision, "APNV", "A").await.unwrap().row_revision;
+    let revision = update(id, revision, "APNV", "A").await.unwrap().record_revision;
     f.post("311", "debit", "100", None).await;
     for (column, value) in [("Account currency", "CZK"), ("APNV", "P")] {
         let error = update(id, revision, column, value).await.unwrap_err();
@@ -526,12 +526,12 @@ async fn chart_fields_depending_on_postings_are_locked() {
             "server-7f934dab6021"
         );
     }
-    let revision = update(id, revision, "APNV", "A").await.unwrap().row_revision;
+    let revision = update(id, revision, "APNV", "A").await.unwrap().record_revision;
     update(id, revision, "Account name", "Renamed posted account").await.unwrap();
 
     let (id, revision): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(load_sql))
         .bind(f.accounts[2]).fetch_one(&f.pool).await.unwrap();
-    let revision = update(id, revision, "APNV", "N").await.unwrap().row_revision;
+    let revision = update(id, revision, "APNV", "N").await.unwrap().record_revision;
     update(id, revision, "Account currency", "CZK").await.unwrap();
     let currency: String = sqlx::query_scalar(
         "SELECT denomination_currency FROM public.ledger_accounts WHERE id = $1",

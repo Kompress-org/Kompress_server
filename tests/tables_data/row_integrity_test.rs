@@ -93,7 +93,7 @@ async fn named_versions_reject_update_delete_and_truncate() {
     .await
     .unwrap();
     super::lifecycle_policy_test::save_named(
-        &pool, &profile, &companies, company.inserted_id, company.row_revision,
+        &pool, &profile, &companies, company.inserted_id, company.record_revision,
     ).await.unwrap();
 
     assert_immutable(
@@ -276,7 +276,7 @@ async fn scripts_read_accepted_link_values_without_a_saved_source_version() {
             table_name: companies.clone(),
             id: company.inserted_id,
             data: value_writes([("name".to_string(), text("New name"))]),
-            expected_revision: company.row_revision,
+            expected_revision: company.record_revision,
         },
         &indexer_tx,
     )

@@ -408,7 +408,7 @@ async fn create_initial_financial_update_row(context: &FinancialUpdateTestContex
         .expect("Setup: Failed to create initial financial record");
     CreatedTestRow {
         id: response.inserted_id,
-        row_revision: response.row_revision,
+        record_revision: response.record_revision,
     }
 }
 
@@ -444,7 +444,7 @@ async fn create_initial_integer_row(context: &IntegerRobustnessTestContext, tabl
         .expect("Setup: Failed to create initial integer record");
     CreatedTestRow {
         id: response.inserted_id,
-        row_revision: response.row_revision,
+        record_revision: response.record_revision,
     }
 }
 
@@ -695,7 +695,7 @@ async fn test_update_decimal_precision_comprehensive(
 ) {
     let context = financial_update_test_context.await;
     let created = create_initial_financial_update_row(&context).await;
-    let mut revision = created.row_revision;
+    let mut revision = created.record_revision;
 
     let decimal_test_cases = vec![
         ("price", "1599.9999", dec!(1599.9999)),
@@ -721,7 +721,7 @@ async fn test_update_decimal_precision_comprehensive(
         let response = put_table_data(&context.pool, request, &context.indexer_tx)
             .await
             .unwrap();
-        revision = response.row_revision;
+        revision = response.record_revision;
         assert!(response.success);
         let field_column =
             db_column_for(&context.pool, &context.profile_name, &context.table_name, field).await;
@@ -755,7 +755,7 @@ async fn test_update_integer_boundary_values_comprehensive(
 
     // Test i32 boundaries on INTEGER columns
     let created = create_initial_integer_row(&context, &context.integer_only_table).await;
-    let mut revision = created.row_revision;
+    let mut revision = created.record_revision;
 
     let i32_boundary_tests = vec![
         (2147483647, "i32::MAX"),
@@ -783,7 +783,7 @@ async fn test_update_integer_boundary_values_comprehensive(
 
         let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
         assert!(result.is_ok(), "Failed for i32 value {}: {}", value, description);
-        revision = result.unwrap().row_revision;
+        revision = result.unwrap().record_revision;
         let physical_columns = db_columns_for(
             &context.pool,
             &context.profile_name,
@@ -821,7 +821,7 @@ async fn test_update_bigint_boundary_values_comprehensive(
 ) {
     let context = integer_robustness_test_context.await;
     let created = create_initial_integer_row(&context, &context.bigint_only_table).await;
-    let mut revision = created.row_revision;
+    let mut revision = created.record_revision;
 
     let i64_boundary_tests = vec![
         (i64::MAX, "i64::MAX"),
@@ -850,7 +850,7 @@ async fn test_update_bigint_boundary_values_comprehensive(
 
         let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
         assert!(result.is_ok(), "Failed for i64 value {}: {}", value, description);
-        revision = result.unwrap().row_revision;
+        revision = result.unwrap().record_revision;
         let physical_columns = db_columns_for(
             &context.pool,
             &context.profile_name,
@@ -970,7 +970,7 @@ async fn test_update_mixed_integer_types_same_record(
 ) {
     let context = integer_robustness_test_context.await;
     let created = create_initial_integer_row(&context, &context.mixed_integer_table).await;
-    let mut revision = created.row_revision;
+    let mut revision = created.record_revision;
 
     // Test updating different values into different integer types in the same record
     let test_cases = vec![
@@ -999,7 +999,7 @@ async fn test_update_mixed_integer_types_same_record(
 
         let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
         assert!(result.is_ok(), "Failed for mixed integer update test: {}", description);
-        revision = result.unwrap().row_revision;
+        revision = result.unwrap().record_revision;
         let physical_columns = db_columns_for(
             &context.pool,
             &context.profile_name,

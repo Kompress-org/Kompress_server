@@ -153,7 +153,7 @@ async fn create_initial_data_type_row(context: &DataTypeTestContext) -> CreatedT
         .expect("Setup: Failed to create initial record");
     CreatedTestRow {
         id: response.inserted_id,
-        row_revision: response.row_revision,
+        record_revision: response.record_revision,
     }
 }
 
@@ -178,7 +178,7 @@ async fn create_initial_financial_row(context: &FinancialTestContext) -> Created
         .expect("Setup: Failed to create initial record");
     CreatedTestRow {
         id: response.inserted_id,
-        row_revision: response.row_revision,
+        record_revision: response.record_revision,
     }
 }
 
@@ -771,7 +771,7 @@ async fn test_update_nonexistent_profile_error(#[future] test_context: TestConte
         table_name: context.table_name.clone(),
         id: created.id,
         data: value_writes(update_data),
-        expected_revision: created.row_revision,
+        expected_revision: created.record_revision,
     };
 
     let result = put_table_data(&context.pool, invalid_request, &context.indexer_tx).await;
@@ -956,7 +956,7 @@ async fn test_update_indexer_command_generation(#[future] test_context: TestCont
         table_name: context.table_name.clone(),
         id: record_id,
         data: value_writes(update_data),
-        expected_revision: create_response.row_revision,
+        expected_revision: create_response.record_revision,
     };
 
     let update_response = put_table_data(&context.pool, update_request, &indexer_tx).await.unwrap();
@@ -1154,7 +1154,7 @@ async fn test_update_empty_string_to_null_then_to_value(#[future] test_context: 
         table_name: context.table_name.clone(),
         id: created.id,
         data: value_writes(update_to_empty),
-        expected_revision: created.row_revision,
+        expected_revision: created.record_revision,
     };
 
     let response1 = put_table_data(&context.pool, request1, &context.indexer_tx).await.unwrap();
@@ -1189,7 +1189,7 @@ async fn test_update_empty_string_to_null_then_to_value(#[future] test_context: 
         table_name: context.table_name.clone(),
         id: created.id,
         data: value_writes(update_to_values),
-        expected_revision: response1.row_revision,
+        expected_revision: response1.record_revision,
     };
 
     let response2 = put_table_data(&context.pool, request2, &context.indexer_tx).await.unwrap();
@@ -1260,7 +1260,7 @@ async fn test_update_mixed_null_transitions_comprehensive(#[future] test_context
         ),
     ];
 
-    let mut revision = created.row_revision;
+    let mut revision = created.record_revision;
     for (step_description, update_data) in update_sequences {
         let request = PutTableDataRequest {
             profile_name: context.profile_name.clone(),
@@ -1271,7 +1271,7 @@ async fn test_update_mixed_null_transitions_comprehensive(#[future] test_context
         };
 
         let response = put_table_data(&context.pool, request, &context.indexer_tx).await.unwrap();
-        revision = response.row_revision;
+        revision = response.record_revision;
         assert!(response.success, "Failed at: {}", step_description);
         let physical_columns = db_columns(&context, &["ulica", "telefon", "mesto", "kz"]).await;
 
@@ -1336,7 +1336,7 @@ async fn test_update_indexer_multiple_rapid_updates(#[future] test_context: Test
         .await
         .unwrap();
     let record_id = response.inserted_id;
-    let mut revision = response.row_revision;
+    let mut revision = response.record_revision;
 
     // Consume the initial create command
     let _create_command = tokio::time::timeout(
@@ -1372,7 +1372,7 @@ async fn test_update_indexer_multiple_rapid_updates(#[future] test_context: Test
             .await
             .unwrap();
         assert!(response.success, "Rapid update {} should succeed", i);
-        revision = response.row_revision;
+        revision = response.record_revision;
     }
 
     // Verify all update commands were sent to indexer

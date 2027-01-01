@@ -303,7 +303,7 @@ async fn retry_after_lost_response_returns_original_result_without_duplicate_eff
     .unwrap();
 
     assert_eq!(retry_response.inserted_id, committed_response.inserted_id);
-    assert_eq!(retry_response.row_revision, committed_response.row_revision);
+    assert_eq!(retry_response.record_revision, committed_response.record_revision);
     assert_single_effect(&pool, product_id, 5).await;
 }
 

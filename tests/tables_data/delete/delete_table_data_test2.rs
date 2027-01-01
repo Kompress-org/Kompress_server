@@ -40,7 +40,7 @@ async fn test_soft_delete_does_not_break_foreign_key_references(
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
         record_id: category_id,
-        expected_revision: category_res.row_revision,
+        expected_revision: category_res.record_revision,
     };
     let delete_res = delete_table_data(&context.pool, delete_req).await.unwrap();
     assert!(delete_res.success);
@@ -243,7 +243,7 @@ async fn test_update_fails_on_soft_deleted_record(
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
         record_id: category_id,
-        expected_revision: category_res.row_revision,
+        expected_revision: category_res.record_revision,
     };
     delete_table_data(&context.pool, delete_req).await.unwrap();
 

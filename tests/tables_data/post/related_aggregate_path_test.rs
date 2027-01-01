@@ -328,7 +328,7 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
         .await
         .unwrap();
     }
-    let mut revision = report.row_revision;
+    let mut revision = report.record_revision;
     let hydrated = server::table_script::hydrate_script_dependencies(
         &pool,
         common::proto::kompress::table_script::HydrateScriptDependenciesRequest {
@@ -439,7 +439,7 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
         if succeeds {
             revision = result
                 .expect("pending aggregate must validate")
-                .row_revision;
+                .record_revision;
         } else {
             assert!(result.unwrap_err().message().contains("Script calculated"));
         }

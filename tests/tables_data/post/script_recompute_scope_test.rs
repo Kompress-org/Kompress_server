@@ -217,7 +217,7 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: s
             table_name: "item".to_string(),
             id: item.inserted_id,
             data: value_writes([("price".to_string(), number_value(12))]),
-            expected_revision: item.row_revision,
+            expected_revision: item.record_revision,
         },
         &indexer_tx,
     )
@@ -235,7 +235,7 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: s
                 ("quantity".to_string(), number_value(3)),
                 ("total".to_string(), number_value(30)),
             ]),
-            expected_revision: line.row_revision,
+            expected_revision: line.record_revision,
         },
         &indexer_tx,
     )

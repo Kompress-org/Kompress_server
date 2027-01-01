@@ -36,7 +36,7 @@ const OBJECT_NOT_IN_PREREQUISITE_STATE: &str = "55000";
 #[derive(strum::EnumString, strum::IntoStaticStr)]
 pub enum LockState {
     #[strum(serialize = "open")]
-    Unlocked,
+    Open,
     #[strum(serialize = "frozen")]
     Locked,
     #[strum(serialize = "sealed")]
@@ -79,7 +79,7 @@ impl RowLockLevel {
     /// The row state this lock alone imposes.
     pub fn lock_state(self) -> LockState {
         match self {
-            Self::Columns => LockState::Unlocked,
+            Self::Columns => LockState::Open,
             Self::Locked => LockState::Locked,
             Self::Sealed => LockState::Sealed,
         }
@@ -774,7 +774,7 @@ async fn sync_lock_states(
     let changed = updated.iter().map(|(id, _)| *id).collect::<Vec<_>>();
     crate::search::enqueue_row_revisions(tx, source, &changed).await?;
     let reopened = updated.into_iter().filter_map(|(id, state)| {
-        (state == LockState::Unlocked.as_str()).then_some(id)
+        (state == LockState::Open.as_str()).then_some(id)
     }).collect::<Vec<_>>();
     if reopened.is_empty() {
         return Ok(TreeRows::new());
@@ -1218,7 +1218,7 @@ async fn lock_owners(
                 row.try_get("freeze_state").map_err(crate::error::internal)?,
             )?;
             let blocked = match access {
-                OwnerAccess::Change | OwnerAccess::CheckEditable => state != LockState::Unlocked,
+                OwnerAccess::Change | OwnerAccess::CheckEditable => state != LockState::Open,
                 OwnerAccess::EnumLedger => state == LockState::Sealed,
                 OwnerAccess::Reference => false,
             };
@@ -1434,7 +1434,7 @@ async fn sync_lock_state(
         .iter()
         .map(|lock| lock.lock_level.lock_state())
         .max()
-        .unwrap_or(LockState::Unlocked);
+        .unwrap_or(LockState::Open);
     if effective == current && retirement.is_none() {
         return Ok(TreeRows::new());
     }
@@ -1472,7 +1472,7 @@ async fn sync_lock_state(
         ));
     }
     crate::search::enqueue_row_revisions(tx, source, &[row_id]).await?;
-    if current != LockState::Unlocked && effective == LockState::Unlocked {
+    if current != LockState::Open && effective == LockState::Open {
         return apply_to_tree(tx, source, table_definition_id, &[row_id], TreeAction::Reopen).await;
     }
     Ok(TreeRows::new())
@@ -1593,10 +1593,10 @@ mod tests {
 
     #[test]
     fn lock_state_orders_by_strength() {
-        assert!(LockState::Unlocked < LockState::Locked);
+        assert!(LockState::Open < LockState::Locked);
         assert!(LockState::Locked < LockState::Sealed);
         for (state, stored) in [
-            (LockState::Unlocked, "open"), (LockState::Locked, "frozen"), (LockState::Sealed, "sealed"),
+            (LockState::Open, "open"), (LockState::Locked, "frozen"), (LockState::Sealed, "sealed"),
         ] {
             assert_eq!(state.as_str(), stored);
             assert_eq!(LockState::parse(stored).unwrap(), state);

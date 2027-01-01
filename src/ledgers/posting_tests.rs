@@ -209,7 +209,7 @@ async fn put_move(
     )
     .await
     .unwrap()
-    .row_revision
+    .record_revision
 }
 
 async fn delete_move(
@@ -282,7 +282,7 @@ async fn a_final_state_stays_and_the_push_that_set_it_cannot_be_taken_back(pool:
         ("no state", ("stage", text(""))),
         ("another row", ("goods", link(other))),
     ] {
-        let refused = put_table_data(&pool, put(sent.inserted_id, sent.row_revision, vec![change]), &indexer_tx)
+        let refused = put_table_data(&pool, put(sent.inserted_id, sent.record_revision, vec![change]), &indexer_tx)
             .await
             .expect_err(what);
         assert_eq!(refused.code(), Code::FailedPrecondition, "{what}: {refused}");
@@ -293,7 +293,7 @@ async fn a_final_state_stays_and_the_push_that_set_it_cannot_be_taken_back(pool:
         record_id: id,
         expected_revision: revision,
     };
-    let refused = delete_table_data(&pool, delete(sent.inserted_id, sent.row_revision), &indexer_tx, None)
+    let refused = delete_table_data(&pool, delete(sent.inserted_id, sent.record_revision), &indexer_tx, None)
         .await
         .unwrap_err();
     assert_eq!(refused.code(), Code::FailedPrecondition, "{refused}");
@@ -321,9 +321,9 @@ async fn a_final_state_stays_and_the_push_that_set_it_cannot_be_taken_back(pool:
     .unwrap_err();
     assert_eq!(refused.code(), Code::FailedPrecondition, "{refused}");
 
-    put_move(&pool, &indexer_tx, sent.inserted_id, sent.row_revision, vec![("moved_on", day("2026-12-06"))]).await;
-    delete_move(&pool, &indexer_tx, later.inserted_id, later.row_revision).await;
-    delete_move(&pool, &indexer_tx, draft.inserted_id, draft.row_revision).await;
+    put_move(&pool, &indexer_tx, sent.inserted_id, sent.record_revision, vec![("moved_on", day("2026-12-06"))]).await;
+    delete_move(&pool, &indexer_tx, later.inserted_id, later.record_revision).await;
+    delete_move(&pool, &indexer_tx, draft.inserted_id, draft.record_revision).await;
     assert_eq!(read(&pool, line, "state").await, "fs");
     assert_eq!(read(&pool, other, "state").await, "e");
 }
@@ -379,7 +379,7 @@ async fn setting_column_postings_reposts_only_active_rows(pool: sqlx::PgPool) {
     let deleted = post_move(&pool, &indexer_tx, vec![("goods", link(chair)), ("quantity", integer(100))])
         .await
         .unwrap();
-    delete_move(&pool, &indexer_tx, deleted.inserted_id, deleted.row_revision).await;
+    delete_move(&pool, &indexer_tx, deleted.inserted_id, deleted.record_revision).await;
 
     assert_eq!(read(&pool, chair, "stock").await, "0");
     let previous_version = request.expected_table_revision;
@@ -464,7 +464,7 @@ async fn quantity_posting_adds_subtracts_replaces_and_reverses(pool: sqlx::PgPoo
         &pool,
         &indexer_tx,
         received.inserted_id,
-        received.row_revision,
+        received.record_revision,
         vec![("quantity", integer(5))],
     )
     .await;
@@ -479,7 +479,7 @@ async fn quantity_posting_adds_subtracts_replaces_and_reverses(pool: sqlx::PgPoo
     .await;
     assert_eq!(read(&pool, chair, "stock").await, "5", "a changed amount replaces the old one");
 
-    delete_move(&pool, &indexer_tx, sold.inserted_id, sold.row_revision).await;
+    delete_move(&pool, &indexer_tx, sold.inserted_id, sold.record_revision).await;
     assert_eq!(read(&pool, chair, "stock").await, "7", "deleting a row reverses its posting");
 
     post_move(
@@ -556,11 +556,11 @@ async fn one_column_posts_into_several_ledgers(pool: sqlx::PgPool) {
     assert_eq!(read(&pool, chair, "stock").await, "7");
     assert_eq!(read(&pool, chair, "moved").await, "7", "every ledger gets the value");
 
-    put_move(&pool, &indexer_tx, first.inserted_id, first.row_revision, vec![("quantity", integer(3))]).await;
+    put_move(&pool, &indexer_tx, first.inserted_id, first.record_revision, vec![("quantity", integer(3))]).await;
     assert_eq!(read(&pool, chair, "stock").await, "5");
     assert_eq!(read(&pool, chair, "moved").await, "5", "a change replaces it in every ledger");
 
-    delete_move(&pool, &indexer_tx, second.inserted_id, second.row_revision).await;
+    delete_move(&pool, &indexer_tx, second.inserted_id, second.record_revision).await;
     assert_eq!(read(&pool, chair, "stock").await, "3");
     assert_eq!(read(&pool, chair, "moved").await, "3", "deleting reverses it in every ledger");
 }
@@ -606,13 +606,13 @@ async fn boolean_and_enum_postings_follow_the_row(pool: sqlx::PgPool) {
         &pool,
         &indexer_tx,
         first.inserted_id,
-        first.row_revision,
+        first.record_revision,
         vec![("flag", boolean(false))],
     )
     .await;
     assert_eq!(read(&pool, chair, "flagged").await, "false");
 
-    delete_move(&pool, &indexer_tx, second.inserted_id, second.row_revision).await;
+    delete_move(&pool, &indexer_tx, second.inserted_id, second.record_revision).await;
     assert_eq!(
         read(&pool, chair, "state").await,
         "received",
@@ -756,7 +756,7 @@ async fn general_profile_ledgers_follow_postings_across_years(pool: sqlx::PgPool
         ("flag", boolean(false)), ("moved_on", day("2026-11-05")), ("stage", text("received")),
     ]).await.unwrap();
     balances(["12.34", "2", "false", "received"]).await;
-    let revision = put_move(&db, &indexer, first.inserted_id, first.row_revision, vec![
+    let revision = put_move(&db, &indexer, first.inserted_id, first.record_revision, vec![
         ("amount", amount("10.50")), ("quantity", integer(3)), ("flag", boolean(true)), ("stage", text("shipped")),
     ]).await;
     balances(["10.50", "3", "true", "shipped"]).await;
@@ -961,7 +961,7 @@ async fn subtract_posting_flips_sign_and_recomputes_target_derived_columns(pool:
             profile_name: PROFILE.to_string(),
             table_name: "vydaj".to_string(),
             record_id: negative_issue.inserted_id,
-            expected_revision: negative_issue.row_revision,
+            expected_revision: negative_issue.record_revision,
         },
         &indexer_tx,
         None,
@@ -981,7 +981,7 @@ async fn subtract_posting_flips_sign_and_recomputes_target_derived_columns(pool:
                 profile_name: PROFILE.to_string(),
                 table_name: "vydaj".to_string(),
                 record_id: row.inserted_id,
-                expected_revision: row.row_revision,
+                expected_revision: row.record_revision,
             },
             &indexer_tx,
             None,
@@ -1138,7 +1138,7 @@ async fn ledger_postings_and_repost_work_through_projected_link_column(pool: sql
             table_name: "receipts".to_string(),
             id: first.inserted_id,
             data: common::cell_input::value_writes([("quantity".to_string(), integer(9))]),
-            expected_revision: first.row_revision,
+            expected_revision: first.record_revision,
         },
         &indexer_tx,
     )
@@ -1153,7 +1153,7 @@ async fn ledger_postings_and_repost_work_through_projected_link_column(pool: sql
         table_name: "receipts".to_string(),
         id: first.inserted_id,
         data: common::cell_input::value_writes([("card".to_string(), link(table_card))]),
-        expected_revision: updated.row_revision,
+        expected_revision: updated.record_revision,
     };
     let receipt = GetTableDataRequest {
         profile_name: PROFILE.into(), table_name: "receipts".into(), id: first.inserted_id,
@@ -1207,7 +1207,7 @@ async fn ledger_postings_and_repost_work_through_projected_link_column(pool: sql
             profile_name: PROFILE.to_string(),
             table_name: "receipts".to_string(),
             record_id: second.inserted_id,
-            expected_revision: second.row_revision,
+            expected_revision: second.record_revision,
         },
         &indexer_tx,
         None,

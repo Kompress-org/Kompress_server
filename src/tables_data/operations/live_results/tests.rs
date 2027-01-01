@@ -872,14 +872,14 @@ async fn manual_unlock_reviews_price_line_vat_and_invoice_before_saving(pool: sq
     let vat = f.vat_row(invoice, 20).await;
     let line = f.line(vat, product, 2).await;
     let actor = history::editor(&f).await;
-    let locked = row_lifecycle::lock_record_manually(
+    let locked = row_lifecycle::add_manual_lock(
         &f.pool, PROFILE, "invoice", invoice, f.revision("invoice", invoice).await, Some(actor), "",
     ).await.unwrap();
     let product_history = f.history("product", product).await;
     f.update("component", component, vec![("cost", eur("120"))]).await;
     assert_eq!(f.history("product", product).await, product_history);
     let unlock = |apply, token| row_lifecycle::unlock(
-        &f.pool, PROFILE, "invoice", invoice, locked.row_revision, Some(actor), "", None, token, apply,
+        &f.pool, PROFILE, "invoice", invoice, locked.record_revision, Some(actor), "", None, token, apply,
     );
     let error = unlock(true, "").await.unwrap_err();
     assert_review(&error);

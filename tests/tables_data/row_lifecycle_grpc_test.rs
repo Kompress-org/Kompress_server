@@ -3,8 +3,8 @@ use common::proto::kompress::table_definition::{
     TableLifecyclePolicy, TableProfileApprovalPolicy, table_definition_server::TableDefinition,
 };
 use common::proto::kompress::tables_data::{
-    ListRecordAuditEventsRequest, ListSchemaAuditEventsRequest, OwnerMove, PostTableDataRequest,
-    RecordAuditEventKind, RecordLockState, RecordLifecycleActionRequest, RecordLifecycleActionResponse,
+    ListRecordAuditEventsRequest, ListProfileAuditEventsRequest, OwnerMove, PostTableDataRequest,
+    AuditEventKind, RecordAction, RecordLockState, RecordLifecycleActionRequest, RecordStatus,
     tables_data_server::TablesData,
 };
 use server::auth::{jwt::Claims, rbac};
@@ -353,23 +353,122 @@ async fn table_policy_round_trips_public_aliases_and_enforces_rbac() {
 }
 
 fn assert_transition(
-    response: &RecordLifecycleActionResponse,
+    response: &RecordStatus,
     prev_revision: i64,
     state: RecordLockState,
     retired: bool,
 ) {
-    assert!(response.row_revision > prev_revision, "{response:?}");
+    assert!(response.supported);
+    assert!(response.record_revision > prev_revision, "{response:?}");
     assert_eq!(response.lock_state(), state);
-    if retired {
-        response
-            .retired_at
-            .as_deref()
-            .expect("retirement timestamp")
-            .parse::<jiff::Timestamp>()
-            .expect("valid RFC 3339 timestamp");
-    } else {
-        assert!(response.retired_at.is_none());
-    }
+    assert_eq!(response.retired_at.is_some(), retired);
+}
+
+fn actions(status: &RecordStatus) -> Vec<RecordAction> {
+    status.available_actions().collect()
+}
+
+/// A lock that is not held by a person.
+async fn hold(f: &Fixture, table: &str, row: i64, lock_level: server::tables_data::row_locks::RowLockLevel) {
+    use server::tables_data::row_locks::{RowLockSpec, acquire_row_locks_batch_in_tx};
+    let mut tx = f.pool.begin().await.unwrap();
+    let target = server::catalog::shared::table_resolution::resolve_visible_table(&mut *tx, &f.profile, table).await.unwrap();
+    acquire_row_locks_batch_in_tx(&mut tx, target.schema_id, target.table_definition_id, &[row], &RowLockSpec {
+        owner_module: "tests".into(), owner_ref: "hold".into(), lock_level,
+        locked_columns: Vec::new(), locked_by: None, reason: String::new(),
+    }).await.unwrap();
+    tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn a_manual_lock_is_one_of_several_holders_and_the_server_offers_the_actions() {
+    use common::proto::kompress::tables_data::GetTableDataRequest;
+    use server::tables_data::row_locks::RowLockLevel;
+
+    let f = Fixture::new().await;
+    f.define("orders", vec![column("title", "text")]).await;
+    let id = f.post("orders", vec![("title", text("A"))]).await.unwrap();
+    let writer = crate::common::data_writer(&f.pool, &f.profile).await;
+    let reader = actor(&f, "status_reader", rbac::GUEST).await;
+    grant(&f, rbac::GUEST, &rbac::table_object(&f.profile, "orders"), rbac::action::READ).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let status = |user| service.get_record_status(authenticated(user, GetTableDataRequest {
+        profile_name: f.profile.clone(), table_name: "orders".into(), id,
+    }));
+    let action = |expected_revision| authenticated(writer, RecordLifecycleActionRequest {
+        profile_name: f.profile.clone(), table_name: "orders".into(), id, expected_revision, ..Default::default()
+    });
+
+    let open = status(writer).await.unwrap().into_inner();
+    assert_eq!(actions(&open), [RecordAction::AddManualLock, RecordAction::Retire]);
+    let locked = service.add_manual_lock(action(open.record_revision)).await.unwrap().into_inner();
+    assert_transition(&locked, open.record_revision, RecordLockState::Locked, false);
+    assert!(locked.manually_locked);
+    assert_eq!(actions(&locked), [RecordAction::RemoveManualLock, RecordAction::Retire]);
+    assert_eq!(status(writer).await.unwrap().into_inner(), locked, "an action answers with the current status");
+
+    // Another holder joins, and stays when the person lets go.
+    hold(&f, "orders", id, RowLockLevel::Locked).await;
+    let both = status(writer).await.unwrap().into_inner();
+    assert!(both.manually_locked);
+    let released = service.remove_manual_lock(action(both.record_revision)).await.unwrap().into_inner();
+    assert_eq!(released.lock_state(), RecordLockState::Locked);
+    assert!(!released.manually_locked);
+    assert_eq!(actions(&released), [RecordAction::Retire]);
+    assert_eq!(status(writer).await.unwrap().into_inner(), released);
+    let events = service.list_record_audit_events(authenticated(writer, ListRecordAuditEventsRequest {
+        profile_name: f.profile.clone(), table_name: "orders".into(), id, limit: 1,
+    })).await.unwrap().into_inner().events;
+    assert_eq!(events[0].event_kind(), AuditEventKind::ManualRecordLockRemoved);
+    assert_eq!(events[0].resulting_lock_state, Some(RecordLockState::Locked.into()));
+
+    let retired = service.retire_record(action(released.record_revision)).await.unwrap().into_inner();
+    assert_transition(&retired, released.record_revision, RecordLockState::Locked, true);
+    assert_eq!(actions(&retired), [RecordAction::Restore]);
+    // Reading it is not enough for any of them.
+    let seen = status(reader).await.unwrap().into_inner();
+    assert!(seen.available_actions.is_empty());
+    assert_eq!(RecordStatus { available_actions: retired.available_actions.clone(), ..seen }, retired);
+    let restored = service.restore_record(action(retired.record_revision)).await.unwrap().into_inner();
+    assert_eq!(restored.lock_state(), RecordLockState::Locked);
+    assert_eq!(actions(&restored), [RecordAction::Retire]);
+
+    // A seal hides neither the manual lock below it nor who can change what.
+    let sealed = f.post("orders", vec![("title", text("B"))]).await.unwrap();
+    f.lock("orders", sealed).await.unwrap();
+    hold(&f, "orders", sealed, RowLockLevel::Sealed).await;
+    let sealed = service.get_record_status(authenticated(writer, GetTableDataRequest {
+        profile_name: f.profile.clone(), table_name: "orders".into(), id: sealed,
+    })).await.unwrap().into_inner();
+    assert_eq!(sealed.lock_state(), RecordLockState::Sealed);
+    assert!(sealed.manually_locked && sealed.available_actions.is_empty());
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn an_action_tells_a_writer_without_read_permission_only_the_protection() {
+    let f = Fixture::new().await;
+    f.define("orders", vec![column("title", "text")]).await;
+    f.define("lines", vec![column("order", "link(orders)")]).await;
+    f.set_policy("lines", owned_by("order")).await.unwrap();
+    let id = f.post("orders", vec![("title", text("A"))]).await.unwrap();
+    let line = f.post("lines", vec![("order", crate::common::link_cell(id))]).await.unwrap();
+    let writer = actor(&f, "blind_writer", "accountant").await;
+    grant(&f, "accountant", &rbac::table_object(&f.profile, "lines"), rbac::action::UPDATE).await;
+    reload_permissions(&f).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let revision = f.revision("lines", line).await;
+    let status = service.add_manual_lock(authenticated(writer, RecordLifecycleActionRequest {
+        profile_name: f.profile.clone(), table_name: "lines".into(), id: line, expected_revision: revision,
+        ..Default::default()
+    })).await.unwrap().into_inner();
+    assert_transition(&status, revision, RecordLockState::Locked, false);
+    assert!(status.manually_locked);
+    assert_eq!(actions(&status), [RecordAction::RemoveManualLock, RecordAction::Retire]);
+    assert_eq!(status.owner_link_column, None);
+    assert!(status.locked_columns.is_empty() && status.delivery_reason.is_empty());
 }
 
 #[tokio::test]
@@ -392,11 +491,12 @@ async fn retirement_can_be_browsed_and_owned_rows_explain_their_restriction() {
     })).await.unwrap().into_inner();
     let info = service.get_record_status(authenticated(writer, get)).await.unwrap().into_inner();
     assert!(info.inherited && info.owner_retired && !info.manually_locked);
+    assert!(info.available_actions.is_empty());
     assert_eq!(info.owner_id, Some(id));
     assert_eq!(info.owner_link_column.as_deref(), Some("order"));
     let mut list = RetiredRecordsRequest { profile_name: f.profile.clone(), table_name: "orders".into(), after_id: 0 };
     let page = service.list_retired_records(authenticated(writer, list.clone())).await.unwrap().into_inner();
-    assert_eq!(page.rows[0].row_revision, retired.row_revision);
+    assert_eq!(page.rows[0].record_revision, retired.record_revision);
     assert!(!page.rows[0].owner_retired);
     let lines = RetiredRecordsRequest { table_name: "lines".into(), ..list.clone() };
     let inherited = service.list_retired_records(authenticated(writer, lines)).await.unwrap().into_inner();
@@ -480,7 +580,7 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
     };
     assert_code(
         service
-            .lock_record_manually(authenticated(
+            .add_manual_lock(authenticated(
                 writer,
                 RecordLifecycleActionRequest {
                     id: 0,
@@ -492,7 +592,7 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
     );
     assert_code(
         service
-            .lock_record_manually(authenticated(reader, action(revision, "lock")))
+            .add_manual_lock(authenticated(reader, action(revision, "lock")))
             .await,
         Code::PermissionDenied,
     );
@@ -504,61 +604,61 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
     );
     assert_code(
         service
-            .lock_record_manually(authenticated(admin, action(revision, "lock")))
+            .add_manual_lock(authenticated(admin, action(revision, "lock")))
             .await,
         Code::PermissionDenied,
     );
 
     let locked = service
-        .lock_record_manually(authenticated(writer, action(revision, "lock")))
+        .add_manual_lock(authenticated(writer, action(revision, "lock")))
         .await
         .unwrap()
         .into_inner();
     assert_transition(&locked, revision, RecordLockState::Locked, false);
     assert_code(
         service
-            .unlock_record_manually(authenticated(writer, action(revision, "stale revision")))
+            .remove_manual_lock(authenticated(writer, action(revision, "stale revision")))
             .await,
         Code::FailedPrecondition,
     );
     let unlocked = service
-        .unlock_record_manually(authenticated(
+        .remove_manual_lock(authenticated(
             writer,
-            action(locked.row_revision, "  amend  "),
+            action(locked.record_revision, "  amend  "),
         ))
         .await
         .unwrap()
         .into_inner();
-    assert_transition(&unlocked, locked.row_revision, RecordLockState::Unlocked, false);
+    assert_transition(&unlocked, locked.record_revision, RecordLockState::Open, false);
     let retired = service
         .retire_record(authenticated(
             writer,
-            action(unlocked.row_revision, "retire"),
+            action(unlocked.record_revision, "retire"),
         ))
         .await
         .unwrap()
         .into_inner();
     assert_transition(
         &retired,
-        unlocked.row_revision,
+        unlocked.record_revision,
         RecordLockState::Locked,
         true,
     );
     let restored = service
         .restore_record(authenticated(
             writer,
-            action(retired.row_revision, "restore"),
+            action(retired.record_revision, "restore"),
         ))
         .await
         .unwrap()
         .into_inner();
-    assert_transition(&restored, retired.row_revision, RecordLockState::Unlocked, false);
+    assert_transition(&restored, retired.record_revision, RecordLockState::Open, false);
     service
-        .lock_record_manually(authenticated(
+        .add_manual_lock(authenticated(
             writer,
             RecordLifecycleActionRequest {
                 profile_name: other_profile.clone(),
-                ..action(other_row.row_revision, "other profile")
+                ..action(other_row.record_revision, "other profile")
             },
         ))
         .await
@@ -601,10 +701,10 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
         .into_inner()
         .events;
     let expected = [
-        (RecordAuditEventKind::RecordRestored, restored, "restore"),
-        (RecordAuditEventKind::RecordRetired, retired, "retire"),
-        (RecordAuditEventKind::RecordUnlocked, unlocked, "amend"),
-        (RecordAuditEventKind::RecordLocked, locked, "lock"),
+        (AuditEventKind::RecordRestored, restored, "restore"),
+        (AuditEventKind::RecordRetired, retired, "retire"),
+        (AuditEventKind::ManualRecordLockRemoved, unlocked, "amend"),
+        (AuditEventKind::ManualRecordLockAdded, locked, "lock"),
     ];
     assert_eq!(all.len(), expected.len());
     let writer_id = writer.to_string();
@@ -613,11 +713,12 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
         assert_eq!(event.row_id, Some(id));
         assert!(event.table_definition_id.is_some());
         assert_eq!(event.actor_id.as_deref(), Some(writer_id.as_str()));
-        assert_eq!(event.row_revision, Some(outcome.row_revision));
+        assert_eq!(event.record_revision, Some(outcome.record_revision));
         assert_eq!(event.reason, reason);
         assert!(event.occurred_at.parse::<jiff::Timestamp>().is_ok());
         let details: serde_json::Value = serde_json::from_str(&event.details_json).unwrap();
         assert!(details["resulting_freeze_state"].is_string());
+        assert_eq!(event.resulting_lock_state, Some(outcome.lock_state));
     }
     let latest = service
         .list_record_audit_events(authenticated(
@@ -633,22 +734,22 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
         .events;
     assert_eq!(latest, all[..2]);
 
-    let schema_query = ListSchemaAuditEventsRequest {
+    let schema_query = ListProfileAuditEventsRequest {
         profile_name: fixture.profile.clone(),
-        event_kind: RecordAuditEventKind::Unspecified.into(),
+        event_kind: AuditEventKind::Unspecified.into(),
         limit: 2,
     };
     assert_code(
         service
-            .list_schema_audit_events(authenticated(reader, schema_query.clone()))
+            .list_profile_audit_events(authenticated(reader, schema_query.clone()))
             .await,
         Code::PermissionDenied,
     );
     assert_code(
         service
-            .list_schema_audit_events(authenticated(
+            .list_profile_audit_events(authenticated(
                 writer,
-                ListSchemaAuditEventsRequest {
+                ListProfileAuditEventsRequest {
                     profile_name: other_profile.clone(),
                     ..schema_query.clone()
                 },
@@ -658,9 +759,9 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
     );
     assert_code(
         service
-            .list_schema_audit_events(authenticated(
+            .list_profile_audit_events(authenticated(
                 admin,
-                ListSchemaAuditEventsRequest {
+                ListProfileAuditEventsRequest {
                     event_kind: i32::MAX,
                     ..schema_query.clone()
                 },
@@ -676,9 +777,9 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
         };
         assert_code(
             service
-                .list_schema_audit_events(authenticated(
+                .list_profile_audit_events(authenticated(
                     admin,
-                    ListSchemaAuditEventsRequest {
+                    ListProfileAuditEventsRequest {
                         profile_name: profile_name.into(),
                         ..schema_query.clone()
                     },
@@ -688,18 +789,18 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
         );
     }
     let schema_latest = service
-        .list_schema_audit_events(authenticated(writer, schema_query.clone()))
+        .list_profile_audit_events(authenticated(writer, schema_query.clone()))
         .await
         .unwrap()
         .into_inner()
         .events;
     assert_eq!(schema_latest, latest);
-    let locked_only = ListSchemaAuditEventsRequest {
-        event_kind: RecordAuditEventKind::RecordLocked.into(),
+    let locked_only = ListProfileAuditEventsRequest {
+        event_kind: AuditEventKind::ManualRecordLockAdded.into(),
         ..schema_query
     };
     let filtered = service
-        .list_schema_audit_events(authenticated(writer, locked_only.clone()))
+        .list_profile_audit_events(authenticated(writer, locked_only.clone()))
         .await
         .unwrap()
         .into_inner()
@@ -717,13 +818,13 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
         let mut conn = fixture.pool.acquire().await.unwrap();
         server::tables_data::audit_events::record_audit_event(
             &mut conn,
-            server::tables_data::audit_events::RecordAuditEventSpec {
+            server::tables_data::audit_events::AuditEventSpec {
                 schema_id,
                 table_definition_id: None,
                 row_id: None,
-                event_kind: server::tables_data::audit_events::RecordAuditEventKind::PeriodClosed,
+                event_kind: server::tables_data::audit_events::AuditEventKind::PeriodClosed,
                 actor_id: Some(admin),
-                row_revision: None,
+                record_revision: None,
                 version_number: None,
                 reason: String::new(),
                 details: serde_json::json!({ "period_id": 1 }),
@@ -733,11 +834,11 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
         .unwrap();
     }
     let writer_visible = service
-        .list_schema_audit_events(authenticated(
+        .list_profile_audit_events(authenticated(
             writer,
-            ListSchemaAuditEventsRequest {
+            ListProfileAuditEventsRequest {
                 profile_name: fixture.profile.clone(),
-                event_kind: RecordAuditEventKind::Unspecified.into(),
+                event_kind: AuditEventKind::Unspecified.into(),
                 limit: 50,
             },
         ))
@@ -748,15 +849,15 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
     assert!(
         writer_visible
             .iter()
-            .all(|event| event.event_kind() != RecordAuditEventKind::PeriodClosed)
+            .all(|event| event.event_kind() != AuditEventKind::PeriodClosed)
     );
     assert_code(
         service
-            .list_schema_audit_events(authenticated(
+            .list_profile_audit_events(authenticated(
                 writer,
-                ListSchemaAuditEventsRequest {
+                ListProfileAuditEventsRequest {
                     profile_name: fixture.profile.clone(),
-                    event_kind: RecordAuditEventKind::PeriodClosed.into(),
+                    event_kind: AuditEventKind::PeriodClosed.into(),
                     limit: 50,
                 },
             ))
@@ -764,11 +865,11 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
         Code::PermissionDenied,
     );
     let admin_accounting = service
-        .list_schema_audit_events(authenticated(
+        .list_profile_audit_events(authenticated(
             admin,
-            ListSchemaAuditEventsRequest {
+            ListProfileAuditEventsRequest {
                 profile_name: fixture.profile.clone(),
-                event_kind: RecordAuditEventKind::PeriodClosed.into(),
+                event_kind: AuditEventKind::PeriodClosed.into(),
                 limit: 50,
             },
         ))
@@ -779,13 +880,13 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
     assert_eq!(admin_accounting.len(), 1);
     assert_eq!(
         admin_accounting[0].event_kind(),
-        RecordAuditEventKind::PeriodClosed
+        AuditEventKind::PeriodClosed
     );
 
     let other = service
-        .list_schema_audit_events(authenticated(
+        .list_profile_audit_events(authenticated(
             admin,
-            ListSchemaAuditEventsRequest {
+            ListProfileAuditEventsRequest {
                 profile_name: other_profile,
                 ..locked_only
             },
@@ -795,7 +896,7 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
         .into_inner()
         .events;
     assert_eq!(other.len(), 1);
-    assert_eq!(other[0].event_kind(), RecordAuditEventKind::RecordLocked);
+    assert_eq!(other[0].event_kind(), AuditEventKind::ManualRecordLockAdded);
     assert_eq!(other[0].row_id, Some(id));
     assert_ne!(other[0].table_definition_id, all[3].table_definition_id);
     assert_eq!(other[0].reason, "other profile");
@@ -827,21 +928,21 @@ async fn manual_unlock_refuses_outdated_reviews() {
         profile_name: f.profile.clone(), table_name: "orders".into(), id,
         expected_revision: revision, ..Default::default()
     };
-    assert_code(service.preview_unlock_record_manually(authenticated(reader, request.clone())).await, Code::PermissionDenied);
-    let preview = service.preview_unlock_record_manually(authenticated(writer, request.clone())).await.unwrap().into_inner();
+    assert_code(service.preview_remove_manual_lock(authenticated(reader, request.clone())).await, Code::PermissionDenied);
+    let preview = service.preview_remove_manual_lock(authenticated(writer, request.clone())).await.unwrap().into_inner();
     let change = preview.records[0].changes.iter().find(|field| field.column == "Delivery city").unwrap();
     assert_eq!(change.before, Some(text("Bratislava")));
     assert_eq!(change.after, Some(text("Prague")));
     request.preview_token = preview.preview_token;
-    assert_code(service.unlock_record_manually(authenticated(reader, request.clone())).await, Code::PermissionDenied);
+    assert_code(service.remove_manual_lock(authenticated(reader, request.clone())).await, Code::PermissionDenied);
     f.put("customers", customer, vec![("city", text("Vienna"))]).await.unwrap();
-    assert_code(service.unlock_record_manually(authenticated(writer, request.clone())).await, Code::Aborted);
+    assert_code(service.remove_manual_lock(authenticated(writer, request.clone())).await, Code::Aborted);
     assert_eq!(f.revision("orders", id).await, revision);
     assert_eq!(f.read("orders", id, "Delivery city").await, "Bratislava");
     request.preview_token.clear();
-    let preview = service.preview_unlock_record_manually(authenticated(writer, request.clone())).await.unwrap().into_inner();
+    let preview = service.preview_remove_manual_lock(authenticated(writer, request.clone())).await.unwrap().into_inner();
     request.preview_token = preview.preview_token;
-    service.unlock_record_manually(authenticated(writer, request)).await.unwrap();
+    service.remove_manual_lock(authenticated(writer, request)).await.unwrap();
     assert_eq!(f.read("orders", id, "Delivery city").await, "Vienna");
 }
 
@@ -873,14 +974,14 @@ async fn unlocking_an_owner_requires_permission_on_each_changed_child() {
         profile_name: f.profile.clone(), table_name: "orders".into(), id,
         expected_revision: f.revision("orders", id).await, ..Default::default()
     };
-    assert_code(service.preview_unlock_record_manually(authenticated(editor, request.clone())).await, Code::PermissionDenied);
-    let review = service.preview_unlock_record_manually(authenticated(writer, request.clone())).await.unwrap().into_inner();
+    assert_code(service.preview_remove_manual_lock(authenticated(editor, request.clone())).await, Code::PermissionDenied);
+    let review = service.preview_remove_manual_lock(authenticated(writer, request.clone())).await.unwrap().into_inner();
     assert_eq!(review.records.len(), 1);
     assert_eq!(review.records[0].id, line);
     assert_eq!(review.records[0].table_name, "lines");
     let confirmed = RecordLifecycleActionRequest { preview_token: review.preview_token, ..request };
-    assert_code(service.unlock_record_manually(authenticated(editor, confirmed.clone())).await, Code::PermissionDenied);
-    service.unlock_record_manually(authenticated(writer, confirmed)).await.unwrap();
+    assert_code(service.remove_manual_lock(authenticated(editor, confirmed.clone())).await, Code::PermissionDenied);
+    service.remove_manual_lock(authenticated(writer, confirmed)).await.unwrap();
 }
 
 fn duplicate_confirmation(

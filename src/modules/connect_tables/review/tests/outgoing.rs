@@ -505,7 +505,7 @@ async fn exercise(pool: PgPool) {
         let current = get(&f, fields["line"], response.inserted_id).await;
         assert_eq!(
             current.data["row_revision"],
-            response.row_revision.to_string()
+            response.record_revision.to_string()
         );
         assert_eq!(current.data[fields["state"]], "k");
         response.inserted_id
@@ -571,7 +571,7 @@ async fn exercise(pool: PgPool) {
         .unwrap();
         assert_eq!(
             get(&f, fields["line"], id).await.data["row_revision"],
-            response.row_revision.to_string()
+            response.record_revision.to_string()
         );
     };
     tokio::join!(change(first), change(second));
@@ -744,7 +744,7 @@ async fn exercise(pool: PgPool) {
         let revision = get(&f, table, id).await.data["row_revision"].parse().unwrap();
         tables_data::operations::retire_record(
             &f.api.db, profile, table, id, revision, Some(actor), "", &f.api.indexer,
-        ).await.unwrap().row_revision
+        ).await.unwrap().record_revision
     };
     let restore = async |profile: &str, table: &str, id, revision| {
         tables_data::operations::restore_record(
@@ -783,7 +783,7 @@ async fn exercise(pool: PgPool) {
     let revision = get(&f, "einvoices", recreated).await.data["row_revision"]
         .parse()
         .unwrap();
-    tables_data::operations::lock_record_manually(
+    tables_data::operations::add_manual_lock(
         &f.api.db,
         "global",
         "einvoices",
@@ -802,7 +802,7 @@ async fn exercise(pool: PgPool) {
                  WHERE target_id = $1")
         .bind(recreated).bind(issued).execute(&f.api.db).await.unwrap();
     let revision = get(&f, fields["posting"], posting).await.data["row_revision"].parse().unwrap();
-    let locked = tables_data::operations::lock_record_manually(
+    let locked = tables_data::operations::add_manual_lock(
         &f.api.db, YEAR, fields["posting"], posting, revision, Some(actor), "",
     ).await.unwrap();
     finish(delivery.id, DeliveryStatus::Accepted).await;
@@ -812,8 +812,8 @@ async fn exercise(pool: PgPool) {
     };
     assert!(pending().await);
     assert!(!tracked(source).await.sealed);
-    tables_data::operations::unlock_record_manually(
-        &f.api.db, YEAR, fields["posting"], posting, locked.row_revision, Some(actor), "",
+    tables_data::operations::remove_manual_lock(
+        &f.api.db, YEAR, fields["posting"], posting, locked.record_revision, Some(actor), "",
     ).await.unwrap();
     sqlx::query("UPDATE table_connection_reviews SET taken = jsonb_set(taken, '{actor}', to_jsonb($2::uuid))
                  WHERE target_id = $1")
@@ -1768,13 +1768,13 @@ async fn dispatch(pool: PgPool) {
     let locked = edit(&f, "dispatches", header, &[("Number", text("24").to_proto().into())]).await.unwrap_err();
     assert_eq!(locked.message(), refusal.message());
     let revision = get(&f, "dispatches", header).await.data["row_revision"].parse().unwrap();
-    let locked = tables_data::operations::lock_record_manually(
+    let locked = tables_data::operations::add_manual_lock(
         &f.api.db, YEAR, "dispatches", header, revision, Some(actor), "",
     ).await.unwrap();
     let error = edit(&f, "letters", letter, &[("State", text("s").to_proto().into())]).await.unwrap_err();
     assert!(error.message().contains("dispatches"), "{error}");
-    tables_data::operations::unlock_record_manually(
-        &f.api.db, YEAR, "dispatches", header, locked.row_revision, Some(actor), "",
+    tables_data::operations::remove_manual_lock(
+        &f.api.db, YEAR, "dispatches", header, locked.record_revision, Some(actor), "",
     ).await.unwrap();
     let manual = async |header| {
         let fields = [("Dispatch", link(header)), ("Card", link(card)), ("Quantity", Cell::Decimal(dec!(1)))];
@@ -1834,14 +1834,14 @@ async fn dispatch(pool: PgPool) {
     weigh(dec!(2)).await.unwrap();
     assert_eq!(get(&f, "dispatches", header).await.data["Weight"], "2");
     let revision = get(&f, "dispatches", header).await.data["row_revision"].parse().unwrap();
-    let locked = tables_data::operations::lock_record_manually(
+    let locked = tables_data::operations::add_manual_lock(
         &f.api.db, YEAR, "dispatches", header, revision, Some(actor), "",
     ).await.unwrap();
     let error = weigh(dec!(4)).await.unwrap_err();
     assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-connect-locked");
     assert_eq!(get(&f, "orders", order).await.data["Weight"], "2");
-    tables_data::operations::unlock_record_manually(
-        &f.api.db, YEAR, "dispatches", header, locked.row_revision, Some(actor), "",
+    tables_data::operations::remove_manual_lock(
+        &f.api.db, YEAR, "dispatches", header, locked.record_revision, Some(actor), "",
     ).await.unwrap();
     delete(&f, "letters", letter).await.unwrap();
     assert_eq!(balance().await, "10");

@@ -257,7 +257,7 @@ async fn version_keeps_accepted_and_effective_links_after_the_product_changes(po
     assert_eq!(price("accepted", false), Kind::Integer(10));
     assert_eq!(price("current", false), Kind::Integer(15));
     let now = capture(&db, &invoice, row).await;
-    assert_eq!(now.members[0].row_revision, saved.members[0].row_revision);
+    assert_eq!(now.members[0].record_revision, saved.members[0].record_revision);
     assert_eq!(
         value(
             now.members
@@ -518,7 +518,7 @@ async fn a_deleted_copied_posting_target_keeps_its_accepted_balance_and_assignme
     write(&db, "receipts", None, &[("card", link(card)), ("units", Kind::Integer(7))]).await;
     let earlier = capture(&db, &cards, card).await.members[0].movements[0].entry_id.unwrap();
     let receipt = write(&db, "receipts", None, &[("card", link(card)), ("units", Kind::Integer(5))]).await;
-    let expected_revision = capture(&db, &cards, card).await.members[0].row_revision;
+    let expected_revision = capture(&db, &cards, card).await.members[0].record_revision;
     let (indexer, _rx) = tokio::sync::mpsc::channel(16);
     crate::tables_data::delete_table_data(db.pool(), wire::DeleteTableDataRequest {
         profile_name: PROFILE.into(), table_name: "cards".into(), record_id: card, expected_revision,
@@ -1052,7 +1052,7 @@ async fn a_reference_also_owned_by_the_order_expands_once_through_a_cycle(pool: 
     let note = point(&db, "notes", "part", part).await;
     // The part points directly at the order and is also two ownership hops
     // away. The weaker first path must not suppress its own direct note.
-    let revision = capture(&db, &orders, order).await.members[0].row_revision;
+    let revision = capture(&db, &orders, order).await.members[0].record_revision;
     write(
         &db,
         "orders",
@@ -1292,7 +1292,7 @@ async fn an_invoice_made_from_an_order_includes_both_trees_but_not_another_firm_
             profile_name: PROFILE.into(),
             table_name: "orders".into(),
             id: order,
-            expected_revision: capture(&db, &orders, order).await.members[0].row_revision,
+            expected_revision: capture(&db, &orders, order).await.members[0].record_revision,
             version_review_token: review_token(db.pool(), PROFILE, orders.table_definition_id, order, None).await.unwrap().token,
             name: "Issued".into(),
             operation_id: Uuid::new_v4().to_string(),

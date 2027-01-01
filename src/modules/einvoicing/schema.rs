@@ -9,7 +9,7 @@ pub(super) const COLUMN_TYPES: &[ColumnTypeSpec] =
         .projection_atomic()];
 
 pub(crate) fn badge(lock: RecordLockState, state: RecordDelivery) -> RecordDelivery {
-    if lock == RecordLockState::Unlocked || state == RecordDelivery::Tested {
+    if lock == RecordLockState::Open || state == RecordDelivery::Tested {
         RecordDelivery::None
     } else {
         state
@@ -19,7 +19,7 @@ pub(crate) fn badge(lock: RecordLockState, state: RecordDelivery) -> RecordDeliv
 fn label(lock: RecordLockState, state: RecordDelivery) -> &'static str {
     match badge(lock, state) {
         RecordDelivery::None | RecordDelivery::Tested => match lock {
-            RecordLockState::Unlocked => "draft",
+            RecordLockState::Open => "draft",
             RecordLockState::Locked => "locked",
             RecordLockState::Sealed | RecordLockState::Unspecified => "unknown",
         },
@@ -60,7 +60,7 @@ pub(crate) fn live_source(
         .collect::<Vec<_>>()
         .join(" ");
     let (draft, locked, unknown) = (
-        label(L::Unlocked, D::None),
+        label(L::Open, D::None),
         label(L::Locked, D::None),
         label(L::Sealed, D::None),
     );

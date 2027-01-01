@@ -977,7 +977,7 @@ async fn test_put_partial_update_with_validation(pool: sqlx::PgPool) {
         table_name: "invoice".to_string(),
         id: record_id,
         data: value_writes(failing_update_data),
-        expected_revision: updated.row_revision,
+        expected_revision: updated.record_revision,
     };
 
     let result = put_table_data(&pool, failing_put_request, &indexer_tx).await;

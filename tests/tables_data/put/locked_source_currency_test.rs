@@ -110,7 +110,7 @@ async fn a_source_currency_is_final_once_a_locked_row_took_it() {
             table_name: "customers".to_string(),
             id: customer.inserted_id,
             data: row(&[("currency", text("EUR"))]),
-            expected_revision: customer.row_revision,
+            expected_revision: customer.record_revision,
         },
         &indexer_tx,
     )
@@ -150,14 +150,14 @@ async fn a_source_currency_is_final_once_a_locked_row_took_it() {
         .await
     };
 
-    let refused = edit_customer(&[("currency", text("USD"))], fixed.row_revision)
+    let refused = edit_customer(&[("currency", text("USD"))], fixed.record_revision)
         .await
         .expect_err("a used source must keep its currency");
     assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
     assert!(refused.message().contains("invoices"), "{}", refused.message());
 
     // Other fields of the same row stay editable.
-    let renamed = edit_customer(&[("name", text("Acme s.r.o."))], fixed.row_revision)
+    let renamed = edit_customer(&[("name", text("Acme s.r.o."))], fixed.record_revision)
         .await
         .expect("a used source keeps its other fields editable");
 
@@ -168,14 +168,14 @@ async fn a_source_currency_is_final_once_a_locked_row_took_it() {
             profile_name: profile_name.clone(),
             table_name: "invoices".to_string(),
             record_id: invoice.inserted_id,
-            expected_revision: invoice.row_revision,
+            expected_revision: invoice.record_revision,
         },
         &indexer_tx,
         None,
     )
     .await
     .expect("invoice must be deleted");
-    let refused = edit_customer(&[("currency", text("USD"))], renamed.row_revision)
+    let refused = edit_customer(&[("currency", text("USD"))], renamed.record_revision)
         .await
         .expect_err("a source stays final after its rows are deleted");
     assert!(refused.message().contains("invoices"), "{}", refused.message());
@@ -290,7 +290,7 @@ async fn a_source_currency_is_read_only_and_has_no_column() {
     }, &indexer_tx).await.unwrap();
     let refused = put_table_data(&pool, PutTableDataRequest {
         profile_name: profile_name.clone(), table_name: "invoices".to_string(),
-        id: invoice.inserted_id, expected_revision: invoice.row_revision,
+        id: invoice.inserted_id, expected_revision: invoice.record_revision,
         data: row(&[("mena", Kind::Empty(Default::default()))]),
     }, &indexer_tx).await.expect_err("a derived field is not a writable column");
     assert_eq!(refused.code(), tonic::Code::InvalidArgument);
@@ -444,7 +444,7 @@ async fn removing_the_last_live_amount_releases_its_currency_source() {
     }, &indexer_tx).await.unwrap();
     put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "invoices".into(), id: invoice.inserted_id,
-        expected_revision: invoice.row_revision,
+        expected_revision: invoice.record_revision,
         data: row(&[
             ("customer", Kind::Empty(Default::default())),
             ("price", Kind::Empty(Default::default())),
@@ -452,7 +452,7 @@ async fn removing_the_last_live_amount_releases_its_currency_source() {
     }, &indexer_tx).await.unwrap();
     put_table_data(&pool, PutTableDataRequest {
         profile_name: profile, table_name: "customers".into(), id: customer.inserted_id,
-        expected_revision: customer.row_revision, data: row(&[("currency", text("USD"))]),
+        expected_revision: customer.record_revision, data: row(&[("currency", text("USD"))]),
     }, &indexer_tx).await.unwrap();
 }
 
@@ -693,7 +693,7 @@ async fn a_currency_column_holds_only_iso_codes() {
             table_name: "customers".to_string(),
             id: saved.inserted_id,
             data: row(&[("currency", text("Euro"))]),
-            expected_revision: saved.row_revision,
+            expected_revision: saved.record_revision,
         },
         &indexer_tx,
     )

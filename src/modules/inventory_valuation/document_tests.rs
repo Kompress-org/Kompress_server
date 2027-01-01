@@ -511,7 +511,7 @@ async fn erp_saves_do_not_read_inventory_storage(pool: PgPool) {
                 profile_name: actor.profile_name.into(),
                 table_name: "items".into(),
                 record_id: saved.inserted_id,
-                expected_revision: updated.row_revision,
+                expected_revision: updated.record_revision,
             },
             &sender,
             Some(actor.actor_id)
@@ -747,7 +747,7 @@ async fn setup_binding_with_ledgers(
             .fetch_one(pool)
             .await
             .unwrap();
-    assert_eq!(saved.row_revision, revision);
+    assert_eq!(saved.record_revision, revision);
     saved.inserted_id
 }
 

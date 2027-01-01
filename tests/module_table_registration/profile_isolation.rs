@@ -338,7 +338,7 @@ async fn foreign_ids_cannot_be_updated_versioned_or_deleted(
                 profile_name: profile.into(),
                 table_name: "entries".into(),
                 id: foreign.inserted_id,
-                expected_revision: foreign.row_revision,
+                expected_revision: foreign.record_revision,
                 data: value_writes(values),
             };
             assert_eq!(
@@ -356,7 +356,7 @@ async fn foreign_ids_cannot_be_updated_versioned_or_deleted(
                 .rows
                 .create_record_version(request(
                     fixture.writer,
-                    version_request(profile, "entries", foreign.inserted_id, foreign.row_revision),
+                    version_request(profile, "entries", foreign.inserted_id, foreign.record_revision),
                 ))
                 .await
                 .unwrap_err()
@@ -372,7 +372,7 @@ async fn foreign_ids_cannot_be_updated_versioned_or_deleted(
                         profile_name: profile.into(),
                         table_name: "entries".into(),
                         record_id: foreign.inserted_id,
-                        expected_revision: foreign.row_revision,
+                        expected_revision: foreign.record_revision,
                     }
                 ))
                 .await
@@ -430,7 +430,7 @@ async fn ownership_and_internal_link_fields_cannot_be_forged_in_any_write_path(p
                         profile_name: "first".into(),
                         table_name: "entries".into(),
                         id: row.inserted_id,
-                        expected_revision: row.row_revision,
+                        expected_revision: row.record_revision,
                         data: value_writes(values.clone()),
                     }
                 ))
@@ -486,7 +486,7 @@ async fn historical_versions_and_soft_deletion_preserve_the_other_profiles_rows_
             .entry(profile, target.inserted_id, &format!("{profile} original"))
             .await;
         enable_versions(&fixture.rows, fixture.admin, profile, "entries").await;
-        let create = reviewed_version(&fixture.db, profile, "entries", entry.inserted_id, entry.row_revision).await;
+        let create = reviewed_version(&fixture.db, profile, "entries", entry.inserted_id, entry.record_revision).await;
         let saved = fixture.rows.create_record_version(request(fixture.writer, create)).await.unwrap().into_inner();
         assert_eq!(saved.number, 1);
         snapshots.push(saved.version_id);
@@ -512,14 +512,14 @@ async fn historical_versions_and_soft_deletion_preserve_the_other_profiles_rows_
                 profile_name: "first".into(),
                 table_name: "entries".into(),
                 id: entries[0].inserted_id,
-                expected_revision: entries[0].row_revision,
+                expected_revision: entries[0].record_revision,
                 data: value_writes([("Memo🙂".into(), text("first changed"))]),
             },
         ))
         .await
         .unwrap()
         .into_inner();
-    let create = reviewed_version(&fixture.db, "first", "entries", entries[0].inserted_id, updated.row_revision).await;
+    let create = reviewed_version(&fixture.db, "first", "entries", entries[0].inserted_id, updated.record_revision).await;
     let saved = fixture.rows.create_record_version(request(fixture.writer, create)).await.unwrap().into_inner();
     assert_eq!(saved.number, 2);
     fixture
@@ -530,7 +530,7 @@ async fn historical_versions_and_soft_deletion_preserve_the_other_profiles_rows_
                 profile_name: "first".into(),
                 table_name: "entries".into(),
                 record_id: entries[0].inserted_id,
-                expected_revision: updated.row_revision,
+                expected_revision: updated.record_revision,
             },
         ))
         .await
@@ -1001,7 +1001,7 @@ async fn a_profile_grant_cannot_be_used_to_address_another_profiles_catalog_or_r
                     profile_name: "second".into(),
                     table_name: "entries".into(),
                     id: foreign.inserted_id,
-                    expected_revision: foreign.row_revision,
+                    expected_revision: foreign.record_revision,
                     data: value_writes([("computed".into(), text("Injected"))]),
                 }
             ))
@@ -1019,7 +1019,7 @@ async fn a_profile_grant_cannot_be_used_to_address_another_profiles_catalog_or_r
                     profile_name: "second".into(),
                     table_name: "entries".into(),
                     record_id: foreign.inserted_id,
-                    expected_revision: foreign.row_revision,
+                    expected_revision: foreign.record_revision,
                 }
             ))
             .await
@@ -1032,7 +1032,7 @@ async fn a_profile_grant_cannot_be_used_to_address_another_profiles_catalog_or_r
             .rows
             .create_record_version(request(
                 writer,
-                version_request("second", "entries", foreign.inserted_id, foreign.row_revision),
+                version_request("second", "entries", foreign.inserted_id, foreign.record_revision),
             ))
             .await
             .unwrap_err()
@@ -1113,7 +1113,7 @@ async fn foreign_storage_links_cannot_expand_private_rows_or_block_their_owner(p
                 profile_name: "first".into(),
                 table_name: "targets".into(),
                 id: first.inserted_id,
-                expected_revision: first.row_revision,
+                expected_revision: first.record_revision,
                 data: value_writes([("Target label".into(), text("First changed"))]),
             },
         ))
@@ -1128,7 +1128,7 @@ async fn foreign_storage_links_cannot_expand_private_rows_or_block_their_owner(p
                 profile_name: "first".into(),
                 table_name: "targets".into(),
                 record_id: first.inserted_id,
-                expected_revision: updated.row_revision,
+                expected_revision: updated.record_revision,
             },
         ))
         .await
@@ -1237,7 +1237,7 @@ async fn concurrent_profile_writes_have_independent_revisions_and_validation_rul
         profile_name: profile.into(),
         table_name: "entries".into(),
         id: entries[index].inserted_id,
-        expected_revision: entries[index].row_revision,
+        expected_revision: entries[index].record_revision,
         data: value_writes([("computed".into(), text(value))]),
     };
     let (first, second) = tokio::join!(
@@ -1251,8 +1251,8 @@ async fn concurrent_profile_writes_have_independent_revisions_and_validation_rul
     );
     let first = first.unwrap().into_inner();
     let second = second.unwrap().into_inner();
-    assert_eq!(first.row_revision, entries[0].row_revision + 1);
-    assert_eq!(second.row_revision, entries[1].row_revision + 1);
+    assert_eq!(first.record_revision, entries[0].record_revision + 1);
+    assert_eq!(second.record_revision, entries[1].record_revision + 1);
     let before = [
         fixture.snapshot("first").await,
         fixture.snapshot("second").await,
@@ -1263,7 +1263,7 @@ async fn concurrent_profile_writes_have_independent_revisions_and_validation_rul
             .put_table_data(request(
                 fixture.writer,
                 data::PutTableDataRequest {
-                    expected_revision: first.row_revision,
+                    expected_revision: first.record_revision,
                     ..update(0, "first", "second unrestricted")
                 }
             ))
@@ -1692,7 +1692,7 @@ async fn fulltext_hits_counts_and_filtered_rows_stay_scoped_after_saving_a_versi
         indexer_tx: indexer,
     };
     enable_versions(&rows, admin, &profiles[0], "records").await;
-    let create = reviewed_version(&db, &profiles[0], "records", entries[0].inserted_id, entries[0].row_revision).await;
+    let create = reviewed_version(&db, &profiles[0], "records", entries[0].inserted_id, entries[0].record_revision).await;
     rows.create_record_version(request(writer, create)).await.unwrap();
     rows.delete_table_data(request(
         writer,
@@ -1700,7 +1700,7 @@ async fn fulltext_hits_counts_and_filtered_rows_stay_scoped_after_saving_a_versi
             profile_name: profiles[0].clone(),
             table_name: "records".into(),
             record_id: entries[0].inserted_id,
-            expected_revision: entries[0].row_revision,
+            expected_revision: entries[0].record_revision,
         },
     ))
     .await

@@ -293,7 +293,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
             profile_name: profile_name.clone(),
             table_name: "fx_rules".into(),
             record_id: rule.inserted_id,
-            expected_revision: rule.row_revision,
+            expected_revision: rule.record_revision,
         },
         &indexer,
         None,
@@ -847,7 +847,7 @@ async fn disabled_module_keeps_custom_rates_readable_but_rejects_writes() {
             table_name: "custom_rates".into(),
             id: rate.inserted_id,
             data: value_writes([("note".into(), string_value("changed"))]),
-            expected_revision: rate.row_revision,
+            expected_revision: rate.record_revision,
         },
         &indexer,
     )
@@ -861,7 +861,7 @@ async fn disabled_module_keeps_custom_rates_readable_but_rejects_writes() {
             profile_name: profile_name.clone(),
             table_name: "custom_rates".into(),
             record_id: rate.inserted_id,
-            expected_revision: rate.row_revision,
+            expected_revision: rate.record_revision,
         },
         &indexer,
         None,
@@ -969,7 +969,7 @@ async fn update_custom_rate(
     )
     .await
     .unwrap()
-    .row_revision
+    .record_revision
 }
 
 async fn delete_custom_rate(
@@ -1183,7 +1183,7 @@ async fn asking_for_a_rate_that_was_never_entered_is_refused() {
 async fn a_soft_deleted_rate_is_no_longer_available_to_ask_for() {
     let (pool, profile_name) = setup_profile_with_custom_rates().await;
     let rate = enter_custom_rate(&pool, &profile_name, date(FRIDAY), "USD", dec!(4), "").await;
-    delete_custom_rate(&pool, &profile_name, rate.inserted_id, rate.row_revision).await;
+    delete_custom_rate(&pool, &profile_name, rate.inserted_id, rate.record_revision).await;
 
     let error = convert_to_eur_with_custom_rate(
         &pool,
@@ -1420,7 +1420,7 @@ async fn composite_unique_rate_key_allows_deleted_duplicates_and_guards_restorat
         "duplicate copy",
     )
     .await;
-    delete_custom_rate(&pool, &profile_name, first.inserted_id, first.row_revision).await;
+    delete_custom_rate(&pool, &profile_name, first.inserted_id, first.record_revision).await;
     let second = enter_custom_rate(
         &pool,
         &profile_name,
@@ -1485,7 +1485,7 @@ async fn updating_a_rate_into_an_active_duplicate_is_refused() {
                 "rate_date".to_string(),
                 temporal_value(date(FRIDAY).to_string()),
             )]),
-            expected_revision: monday.row_revision,
+            expected_revision: monday.record_revision,
         },
         &indexer_tx,
     )
@@ -1639,12 +1639,12 @@ async fn evidence_keeps_the_applied_rate_after_the_row_is_edited() {
         &pool,
         &profile_name,
         rate.inserted_id,
-        rate.row_revision,
+        rate.record_revision,
         dec!(999),
         "rewritten",
     )
     .await;
-    assert_eq!(updated_revision, rate.row_revision + 1);
+    assert_eq!(updated_revision, rate.record_revision + 1);
 
     let response = list_conversion_evidence(
         &pool,
@@ -2072,14 +2072,14 @@ async fn revaluation_rules_use_shared_storage_with_profile_scoped_links_and_sear
                 profile_name: profile.clone(),
                 table_name: "fx_rules".into(),
                 id: rule.inserted_id,
-                expected_revision: rule.row_revision,
+                expected_revision: rule.record_revision,
                 data: value_writes([("reason".into(), string_value("Reviewed manually"))]),
             },
             &indexer,
         )
         .await
         .unwrap();
-        assert!(updated.row_revision > rule.row_revision);
+        assert!(updated.record_revision > rule.record_revision);
 
         let table_id: i64 = sqlx::query_scalar(
             "SELECT definition.id FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id

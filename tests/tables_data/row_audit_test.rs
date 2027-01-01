@@ -8,7 +8,7 @@ use server::modules::accounting::{
 };
 use server::modules::legal_archive::storage::verify_chain_on;
 use server::tables_data::audit_events::{
-    RecordAuditEventKind, list_record_audit_events, list_schema_audit_events,
+    AuditEventKind, list_record_audit_events, list_profile_audit_events,
 };
 use server::tables_data::{retire_record, restore_record};
 use uuid::Uuid;
@@ -72,12 +72,12 @@ async fn row_lifecycle_and_explicit_version_are_audited() {
         .await
         .unwrap();
     for kind in [
-        RecordAuditEventKind::RecordLocked,
-        RecordAuditEventKind::RecordUnlocked,
-        RecordAuditEventKind::RecordRetired,
-        RecordAuditEventKind::RecordRestored,
-        RecordAuditEventKind::VersionSaved,
-        RecordAuditEventKind::RecordSoftDeleted,
+        AuditEventKind::ManualRecordLockAdded,
+        AuditEventKind::ManualRecordLockRemoved,
+        AuditEventKind::RecordRetired,
+        AuditEventKind::RecordRestored,
+        AuditEventKind::VersionSaved,
+        AuditEventKind::RecordSoftDeleted,
     ] {
         assert_eq!(
             events
@@ -89,21 +89,21 @@ async fn row_lifecycle_and_explicit_version_are_audited() {
     }
     let unlocked = events
         .iter()
-        .find(|record| record.event.event_kind == RecordAuditEventKind::RecordUnlocked)
+        .find(|record| record.event.event_kind == AuditEventKind::ManualRecordLockRemoved)
         .unwrap();
     assert_eq!(unlocked.event.reason, "correct the name");
     assert_eq!(unlocked.event.details["resulting_freeze_state"], "open");
     let snapshot = events
         .iter()
-        .find(|record| record.event.event_kind == RecordAuditEventKind::VersionSaved)
+        .find(|record| record.event.event_kind == AuditEventKind::VersionSaved)
         .unwrap();
-    assert!(snapshot.event.row_revision.is_some());
+    assert!(snapshot.event.record_revision.is_some());
     let version = snapshot.event.version_number.unwrap();
     assert!(unlocked.event.details.get("saved_version").is_none());
     for (kind, state) in [
-        (RecordAuditEventKind::RecordLocked, "frozen"),
-        (RecordAuditEventKind::RecordRetired, "frozen"),
-        (RecordAuditEventKind::RecordRestored, "open"),
+        (AuditEventKind::ManualRecordLockAdded, "frozen"),
+        (AuditEventKind::RecordRetired, "frozen"),
+        (AuditEventKind::RecordRestored, "open"),
     ] {
         let event = events
             .iter()
@@ -205,7 +205,7 @@ async fn period_reopen_preserves_closure_and_approval_seals_a_certificate() {
         .fetch_one(&mut *conn)
         .await
         .unwrap();
-    let events = list_schema_audit_events(&mut conn, schema_id, None)
+    let events = list_profile_audit_events(&mut conn, schema_id, None)
         .await
         .unwrap();
     let kinds: Vec<_> = events
@@ -215,10 +215,10 @@ async fn period_reopen_preserves_closure_and_approval_seals_a_certificate() {
     assert_eq!(
         kinds,
         [
-            RecordAuditEventKind::ProfileApproved,
-            RecordAuditEventKind::PeriodClosed,
-            RecordAuditEventKind::PeriodReopened,
-            RecordAuditEventKind::PeriodClosed,
+            AuditEventKind::ProfileApproved,
+            AuditEventKind::PeriodClosed,
+            AuditEventKind::PeriodReopened,
+            AuditEventKind::PeriodClosed,
         ]
     );
     let prior = &events[2].event.details;

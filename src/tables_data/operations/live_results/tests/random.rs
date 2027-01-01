@@ -119,7 +119,7 @@ async fn snapshot(f: &Fixture, query: &str) -> Rows {
     rows.into_iter()
         .map(|(index, id, data, state, manual, held, stored)| {
             let locked =
-                row_locks::LockState::parse(&state).unwrap() != row_locks::LockState::Unlocked;
+                row_locks::LockState::parse(&state).unwrap() != row_locks::LockState::Open;
             (
                 (TABLES[index as usize], id),
                 Row {

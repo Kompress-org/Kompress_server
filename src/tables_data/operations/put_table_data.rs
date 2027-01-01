@@ -515,7 +515,7 @@ async fn prepare_put(
             success: true,
             message: crate::i18n::text("server-final-e5b951565823").into(),
             updated_id: record_id,
-            row_revision: current_revision,
+            record_revision: current_revision,
             module_records: Vec::new(),
             value_overrides: super::value_overrides::warnings(
                 &mut **tx,
@@ -699,7 +699,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         success: true,
         message: crate::i18n::text("server-final-70fe20558a8f").into(),
         updated_id: committed.id,
-        row_revision: committed.revision,
+        record_revision: committed.revision,
         module_records: Vec::new(),
         value_overrides: committed.value_overrides,
     };

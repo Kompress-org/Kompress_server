@@ -335,7 +335,7 @@ async fn linked_values_keep_accepted_data_and_refresh_only_the_selected_fk() {
             profile_name: profile.clone(),
             table_name: "warehouses".into(),
             id: source.inserted_id,
-            expected_revision: source.row_revision,
+            expected_revision: source.record_revision,
             data: value_writes([("address.v2".into(), text("New address"))]),
         },
         &indexer,
@@ -458,7 +458,7 @@ async fn linked_values_keep_accepted_data_and_refresh_only_the_selected_fk() {
             profile_name: profile.clone(),
             table_name: "orders".into(),
             id: required_insert.inserted_id,
-            expected_revision: required_insert.row_revision,
+            expected_revision: required_insert.record_revision,
             data: value_writes([(
                 "secondary.link".into(),
                 Value {
@@ -485,7 +485,7 @@ async fn linked_values_keep_accepted_data_and_refresh_only_the_selected_fk() {
     )
     .await
     .unwrap();
-    revision = unchanged.row_revision;
+    revision = unchanged.record_revision;
     assert_eq!(
         get_table_data(&pool, load.clone()).await.unwrap().data["primary_address"],
         "Old address"
@@ -497,7 +497,7 @@ async fn linked_values_keep_accepted_data_and_refresh_only_the_selected_fk() {
             profile_name: profile.clone(),
             table_name: "warehouses".into(),
             id: source.inserted_id,
-            expected_revision: updated_source.row_revision,
+            expected_revision: updated_source.record_revision,
             data: value_writes([
                 ("address.v2".into(), text("Newest address")),
                 ("name".into(), text("Renamed warehouse")),
@@ -566,7 +566,7 @@ async fn linked_values_keep_accepted_data_and_refresh_only_the_selected_fk() {
     let spoofed = put_table_data(
         &pool,
         PutTableDataRequest {
-            expected_revision: accepted.row_revision,
+            expected_revision: accepted.record_revision,
             data: value_writes([("primary_address".into(), text("spoofed"))]),
             ..request.clone()
         },
@@ -578,7 +578,7 @@ async fn linked_values_keep_accepted_data_and_refresh_only_the_selected_fk() {
     reviewed_update(
         &pool,
         PutTableDataRequest {
-            expected_revision: accepted.row_revision,
+            expected_revision: accepted.record_revision,
             data: value_writes([(
                 "primary.link".into(),
                 Value {
@@ -874,7 +874,7 @@ async fn linked_sources_support_scripts_companions_and_saved_references(
             profile_name: profile.clone(),
             table_name: "partners".into(),
             id: partner.inserted_id,
-            expected_revision: partner.row_revision,
+            expected_revision: partner.record_revision,
             data: value_writes([("name".into(), text("New partner"))]),
         },
         &indexer,
@@ -1033,7 +1033,7 @@ async fn linked_sources_support_scripts_companions_and_saved_references(
                 profile_name: profile.clone(),
                 table_name: "copies".into(),
                 id: copy.inserted_id,
-                expected_revision: copy.row_revision,
+                expected_revision: copy.record_revision,
                 data: value_writes([(name.into(), text("spoofed"))]),
             },
             &indexer,
@@ -1048,7 +1048,7 @@ async fn linked_sources_support_scripts_companions_and_saved_references(
             profile_name: profile.clone(),
             table_name: "copies".into(),
             id: copy.inserted_id,
-            expected_revision: copy.row_revision,
+            expected_revision: copy.record_revision,
             data: value_writes([("calculated".into(), crate::common::decimal_cell("13"))]),
         },
         &indexer,
@@ -1350,7 +1350,7 @@ async fn cross_table_lookups_keep_each_hops_accepted_reference(#[future] pool: D
 
     put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "directory".into(), id: directory.inserted_id,
-        expected_revision: directory.row_revision,
+        expected_revision: directory.record_revision,
         data: value_writes([("street".into(), text("New street"))]),
     }, &indexer).await.unwrap();
     assert_eq!(get_table_data(&pool, load("adresar", adresar.inserted_id)).await.unwrap().data["ulica"], "Old street");
@@ -1358,7 +1358,7 @@ async fn cross_table_lookups_keep_each_hops_accepted_reference(#[future] pool: D
 
     reviewed_update(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "adresar".into(), id: adresar.inserted_id,
-        expected_revision: adresar.row_revision,
+        expected_revision: adresar.record_revision,
         data: [("firma".into(), selection(directory.inserted_id, 2))].into(),
     }).await.unwrap();
     assert_eq!(get_table_data(&pool, load("adresar", adresar.inserted_id)).await.unwrap().data["ulica"], "New street");
@@ -1368,7 +1368,7 @@ async fn cross_table_lookups_keep_each_hops_accepted_reference(#[future] pool: D
 
     reviewed_update(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "tovar".into(), id: tovar.inserted_id,
-        expected_revision: tovar.row_revision,
+        expected_revision: tovar.record_revision,
         data: [("odberatel".into(), selection(adresar.inserted_id, 2))].into(),
     }).await.unwrap();
     assert_eq!(get_table_data(&pool, load("tovar", tovar.inserted_id)).await.unwrap().data["ulica"], "New street");
@@ -1450,7 +1450,7 @@ async fn link_mode_controls_values_resolution_and_labels(
     }, &indexer).await.unwrap();
     put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "targets".into(), id: target.inserted_id,
-        expected_revision: target.row_revision,
+        expected_revision: target.record_revision,
         data: value_writes([("name".into(), text("New name"))]),
     }, &indexer).await.unwrap();
     let owner = get_table_data(&pool, GetTableDataRequest {
@@ -1509,7 +1509,7 @@ async fn copied_link_freezes_lookup_values_and_nested_labels(#[future] pool: Dat
     ])), &indexer).await.unwrap();
     put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "krajiny".into(), id: country.inserted_id,
-        expected_revision: country.row_revision,
+        expected_revision: country.record_revision,
         data: value_writes([("nazov".into(), text("New country"))]),
     }, &indexer).await.unwrap();
     let load = |name: &str, id: i64| GetTableDataRequest {
@@ -1526,7 +1526,7 @@ async fn copied_link_freezes_lookup_values_and_nested_labels(#[future] pool: Dat
 
     put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "adresar".into(), id: address.inserted_id,
-        expected_revision: address.row_revision,
+        expected_revision: address.record_revision,
         data: value_writes([("poznamka".into(), text("Changed"))]),
     }, &indexer).await.unwrap();
     let saved = get_table_data(&pool, load("faktura", invoice.inserted_id)).await.unwrap();
@@ -1624,7 +1624,7 @@ async fn deletion_checks_live_lookup_references_only(
         record_id: target.inserted_id, expected_revision: revision,
     };
     let deleted = server::tables_data::delete_table_data(
-        &pool, delete(target.row_revision), &indexer, None,
+        &pool, delete(target.record_revision), &indexer, None,
     ).await;
     match mode {
         LinkMode::Lookup => {
@@ -1867,7 +1867,7 @@ async fn linked_row_money_keeps_its_currency_at_acceptance(
         if changed {
             put_table_data(&pool, PutTableDataRequest {
                 profile_name: profile.clone(), table_name: "products".into(), id: product.inserted_id,
-                expected_revision: product.row_revision,
+                expected_revision: product.record_revision,
                 data: value_writes([
                     ("price".into(), crate::common::money_cell("20.5", "EUR")),
                     if source_currency { ("account".into(), row_id(accounts[1])) }
@@ -1897,7 +1897,7 @@ async fn linked_row_money_keeps_its_currency_at_acceptance(
     }
     put_table_data(&pool, PutTableDataRequest {
         profile_name: profile, table_name: "prices".into(), id: owner.inserted_id,
-        expected_revision: owner.row_revision,
+        expected_revision: owner.record_revision,
         data: value_writes([("note".into(), text("Updated owner"))]),
     }, &indexer).await.unwrap();
 }
@@ -2109,12 +2109,12 @@ async fn copied_links_preserve_labels_and_values_across_lookup_chains(
         data: value_writes([(column.into(), text(value))]),
     };
 
-    let updated = put_table_data(&pool, put("countries", country.inserted_id, country.row_revision, "name", "Midland"), &indexer)
+    let updated = put_table_data(&pool, put("countries", country.inserted_id, country.record_revision, "name", "Midland"), &indexer)
         .await.unwrap();
     let invoice = post_table_data(&pool, insert("invoices", HashMap::from([("address".into(), row_id(address.inserted_id))])), &indexer).await.unwrap();
-    put_table_data(&pool, put("addresses", address.inserted_id, address.row_revision, "note", "Back door"), &indexer)
+    put_table_data(&pool, put("addresses", address.inserted_id, address.record_revision, "note", "Back door"), &indexer)
         .await.unwrap();
-    put_table_data(&pool, put("countries", country.inserted_id, updated.row_revision, "name", "Newland"), &indexer)
+    put_table_data(&pool, put("countries", country.inserted_id, updated.record_revision, "name", "Newland"), &indexer)
         .await.unwrap();
     let saved = get_table_data(&pool, GetTableDataRequest {
         profile_name: profile.clone(), table_name: "invoices".into(), id: invoice.inserted_id,
@@ -2155,13 +2155,13 @@ async fn switching_product_replaces_the_order_price_and_accepted_source(
     let order = post_table_data(&pool, insert("orders", "product", row_id(chair.inserted_id)), &indexer).await.unwrap();
     reviewed_update(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "orders".into(),
-        id: order.inserted_id, expected_revision: order.row_revision,
+        id: order.inserted_id, expected_revision: order.record_revision,
         data: value_writes([("product".into(), row_id(desk.inserted_id))]),
     }).await.unwrap();
 
     put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "products".into(),
-        id: chair.inserted_id, expected_revision: chair.row_revision,
+        id: chair.inserted_id, expected_revision: chair.record_revision,
         data: value_writes([("price".into(), text("300"))]),
     }, &indexer).await.unwrap();
     let current = get_table_data(&pool, GetTableDataRequest {
@@ -2233,9 +2233,9 @@ async fn copied_linked_value_reads_the_saved_baseline_through_a_lookup_link(#[fu
         expected_revision: revision, data: value_writes([(column.into(), text(value))]),
     };
 
-    let renamed = put_table_data(&pool, put(card.row_revision, "name", "New name"), &indexer).await.unwrap();
-    let repriced = put_table_data(&pool, put(renamed.row_revision, "price", "20"), &indexer).await.unwrap();
-    put_table_data(&pool, put(repriced.row_revision, "name", "Newest name"), &indexer).await.unwrap();
+    let renamed = put_table_data(&pool, put(card.record_revision, "name", "New name"), &indexer).await.unwrap();
+    let repriced = put_table_data(&pool, put(renamed.record_revision, "price", "20"), &indexer).await.unwrap();
+    put_table_data(&pool, put(repriced.record_revision, "name", "Newest name"), &indexer).await.unwrap();
     let item = get_table_data(&pool, GetTableDataRequest {
         profile_name: profile.clone(), table_name: "items".into(), id: item.inserted_id,
     }).await.unwrap();
@@ -2376,7 +2376,7 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
     // Editing the source leaves both the copies and the override alone.
     put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "cards".into(), id: card.inserted_id,
-        expected_revision: card.row_revision,
+        expected_revision: card.record_revision,
         data: value_writes([("price".into(), crate::common::decimal_cell("12"))]),
     }, &indexer).await.unwrap();
     assert_eq!(get_table_data(&pool, load(copied.inserted_id)).await.unwrap().data["price"], "10");
@@ -2388,7 +2388,7 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
     // updates what it departs from; an unoverridden value takes the new copy.
     let accepted = reviewed_update(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "lines".into(), id: overridden.inserted_id,
-        expected_revision: overridden.row_revision,
+        expected_revision: overridden.record_revision,
         data: [("card".into(), selection(card.inserted_id, 2))].into(),
     }).await.unwrap();
     assert_override(&accepted.value_overrides, "12");
@@ -2397,7 +2397,7 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
     assert_eq!(loaded.data["total"], "46");
     reviewed_update(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "lines".into(), id: copied.inserted_id,
-        expected_revision: copied.row_revision,
+        expected_revision: copied.record_revision,
         data: [
             ("card".into(), selection(card.inserted_id, 2)),
             ("total".into(), crate::common::decimal_cell("24").into()),
@@ -2411,7 +2411,7 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
     assert_eq!(stored_override(&pool, &profile, &price_physical, copied.inserted_id).await, None);
 
     // The accepted price survives ordinary edits of the override.
-    let mut revision = accepted.row_revision;
+    let mut revision = accepted.record_revision;
     for (price, total) in [("5", "10"), ("0", "0")] {
         let updated = put_table_data(&pool, PutTableDataRequest {
             profile_name: profile.clone(), table_name: "lines".into(), id: overridden.inserted_id,
@@ -2421,7 +2421,7 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
                 ("total".into(), crate::common::decimal_cell(total).into()),
             ]),
         }, &indexer).await.unwrap();
-        revision = updated.row_revision;
+        revision = updated.record_revision;
         let current = get_table_data(&pool, load(overridden.inserted_id)).await.unwrap();
         assert_eq!(current.data["price"], price);
         assert_eq!(current.data["total"], total);
@@ -2443,7 +2443,7 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
     // An explicit reset returns to the saved copy.
     let reset = put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "lines".into(), id: overridden.inserted_id,
-        expected_revision: updated.row_revision,
+        expected_revision: updated.record_revision,
         data: HashMap::from([
             ("price".into(), automatic_cell()),
             ("total".into(), crate::common::decimal_cell("24").into()),
@@ -2458,7 +2458,7 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
     // A change of linked row refreshes the underlying copy and keeps the negotiated price.
     let overridden_again = put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "lines".into(), id: overridden.inserted_id,
-        expected_revision: reset.row_revision,
+        expected_revision: reset.record_revision,
         data: HashMap::from([
             ("price".into(), manual_cell(crate::common::decimal_cell("30"))),
             ("total".into(), crate::common::decimal_cell("60").into()),
@@ -2467,7 +2467,7 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
     assert_eq!(stored_override(&pool, &profile, &price_physical, overridden.inserted_id).await.as_deref(), Some("30"));
     let moved = reviewed_update(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "lines".into(), id: overridden.inserted_id,
-        expected_revision: overridden_again.row_revision,
+        expected_revision: overridden_again.record_revision,
         data: value_writes([("card".into(), row_id(other_card.inserted_id))]),
     }).await.unwrap();
     assert_eq!(moved.value_overrides.len(), 1);

@@ -162,7 +162,7 @@ async fn same_currency_posts_without_conversion_evidence() {
     .expect("EUR amount must post");
 
     assert_eq!(fixture.posted_conversion(inserted.inserted_id).await, None);
-    assert_eq!(inserted.row_revision, 1);
+    assert_eq!(inserted.record_revision, 1);
 }
 
 #[tokio::test]

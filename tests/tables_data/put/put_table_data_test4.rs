@@ -270,7 +270,7 @@ async fn create_initial_comprehensive_integer_row(
         .expect("Setup: Failed to create initial integer record");
     CreatedTestRow {
         id: response.inserted_id,
-        row_revision: response.row_revision,
+        record_revision: response.record_revision,
     }
 }
 
@@ -300,7 +300,7 @@ async fn create_initial_advanced_decimal_row(context: &AdvancedDecimalTestContex
         .expect("Setup: Failed to create initial decimal record");
     CreatedTestRow {
         id: response.inserted_id,
-        row_revision: response.row_revision,
+        record_revision: response.record_revision,
     }
 }
 
@@ -342,7 +342,7 @@ async fn test_update_bigint_successful_roundtrip_values(
 ) {
     let context = comprehensive_integer_test_context.await;
     let created = create_initial_comprehensive_integer_row(&context, &context.bigint_only_table).await;
-    let mut revision = created.row_revision;
+    let mut revision = created.record_revision;
 
     // Values that SHOULD successfully round-trip and be accepted for updates
     let successful_values = vec![
@@ -377,7 +377,7 @@ async fn test_update_bigint_successful_roundtrip_values(
 
         let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
         assert!(result.is_ok(), "Should have succeeded for legitimate i64 update value {}: {}", value, description);
-        revision = result.as_ref().unwrap().row_revision;
+        revision = result.as_ref().unwrap().record_revision;
         let physical_columns = db_columns_for(
             &context.pool,
             &context.profile_name,
@@ -613,7 +613,7 @@ async fn test_update_ultra_high_precision_decimals(
 ) {
     let context = advanced_decimal_test_context.await;
     let created = create_initial_advanced_decimal_row(&context).await;
-    let mut revision = created.row_revision;
+    let mut revision = created.record_revision;
 
     let ultra_precision_tests = vec![
         ("ultra_precise", "123456789.1234567890", dec!(123456789.1234567890)),
@@ -639,7 +639,7 @@ async fn test_update_ultra_high_precision_decimals(
         let response = put_table_data(&context.pool, request, &context.indexer_tx)
             .await
             .unwrap();
-        revision = response.row_revision;
+        revision = response.record_revision;
         assert!(response.success);
         let field_column =
             db_column_for(&context.pool, &context.profile_name, &context.table_name, field).await;
@@ -828,7 +828,7 @@ async fn test_update_complex_mixed_data_type_combinations(
 ) {
     let context = comprehensive_integer_test_context.await;
     let created = create_initial_comprehensive_integer_row(&context, &context.mixed_integer_table).await;
-    let mut revision = created.row_revision;
+    let mut revision = created.record_revision;
 
     // Test complex combinations of data type updates that stress multiple validation paths
     let complex_combinations = vec![
@@ -880,7 +880,7 @@ async fn test_update_complex_mixed_data_type_combinations(
 
         let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
         assert!(result.is_ok(), "Complex combination should succeed: {}", description);
-        revision = result.unwrap().row_revision;
+        revision = result.unwrap().record_revision;
         let physical_columns = db_columns_for(
             &context.pool,
             &context.profile_name,
