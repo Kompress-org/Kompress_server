@@ -677,6 +677,10 @@ mod tests {
         assert_eq!(exact_quantity_add(large, -large), Some(Decimal::ZERO));
         assert_eq!(exact_quantity_add(dec!(0.125), dec!(-0.025)), Some(dec!(0.100)));
         assert_eq!(exact_quantity_add(Decimal::MAX, Decimal::ONE), None);
+        // At 28 places the coefficient of the largest decimal is beyond 128 bits.
+        let smallest = Decimal::from_i128_with_scale(1, 28);
+        assert_eq!(exact_quantity_add(Decimal::MAX, smallest), None);
+        assert_eq!(exact_quantity_add(Decimal::MIN, -smallest), None);
     }
 
     #[sqlx::test(migrations = false)]

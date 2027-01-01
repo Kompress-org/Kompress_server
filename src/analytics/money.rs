@@ -25,8 +25,9 @@ use datafusion::logical_expr::function::{
 };
 use datafusion::logical_expr::utils::AggregateOrderSensitivity;
 use datafusion::logical_expr::{
-    Accumulator, AggregateUDF, AggregateUDFImpl, Documentation, Expr, GroupsAccumulator,
-    LogicalPlan, Operator, ReversedUDAF, SetMonotonicity, Signature, StatisticsArgs,
+    Accumulator, AggregateUDF, AggregateUDFImpl, DistinctHandling, Documentation, Expr,
+    GroupsAccumulator, LogicalPlan, Operator, ReversedUDAF, SetMonotonicity, Signature,
+    StatisticsArgs,
 };
 use datafusion::prelude::SessionContext;
 use rusty_money::iso;
@@ -189,6 +190,15 @@ impl AggregateUDFImpl for KeepsCurrency {
         self.builtin().groups_accumulator_supported(args)
     }
 
+    fn groups_accumulator_supported_for_types(
+        &self,
+        arg_types: &[DataType],
+        is_distinct: bool,
+    ) -> Option<bool> {
+        self.builtin()
+            .groups_accumulator_supported_for_types(arg_types, is_distinct)
+    }
+
     fn create_groups_accumulator(
         &self,
         args: AccumulatorArgs,
@@ -241,6 +251,7 @@ impl AggregateUDFImpl for KeepsCurrency {
         self.builtin().coerce_types(arg_types)
     }
 
+    #[expect(deprecated)]
     fn is_nullable(&self) -> bool {
         self.builtin().is_nullable()
     }
@@ -263,6 +274,10 @@ impl AggregateUDFImpl for KeepsCurrency {
 
     fn supports_within_group_clause(&self) -> bool {
         self.builtin().supports_within_group_clause()
+    }
+
+    fn distinct_handling(&self) -> DistinctHandling {
+        self.builtin().distinct_handling()
     }
 
     fn set_monotonicity(&self, data_type: &DataType) -> SetMonotonicity {
@@ -522,6 +537,14 @@ mod tests {
         assert_eq!(
             rows(&context, "SELECT SUM(amount), SUM(plain) FROM eur WHERE id > 99").await,
             [["", ""]]
+        );
+        assert_eq!(
+            rows(
+                &context,
+                "SELECT SUM(DISTINCT amount), MIN(DISTINCT amount), MAX(DISTINCT amount) FROM eur"
+            )
+            .await,
+            [["31.75", "0.50", "20.75"]]
         );
     }
 
