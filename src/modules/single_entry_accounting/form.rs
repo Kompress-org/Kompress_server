@@ -57,7 +57,7 @@ pub(super) async fn assigned_line(
 ) -> Result<i64, Status> {
     let id = model::id(value, label)?;
     let line = storage::form_line(connection, schema, id).await?;
-    if line.archived
+    if line.retired
         || !sections
             .iter()
             .any(|section| line.section == *section as i32)
@@ -132,7 +132,7 @@ fn reject_cycle(lines: &BTreeMap<String, Vec<String>>, start: &str) -> Result<()
 }
 
 /// Saves a line of the statement form. A line keeps its statement, section
-/// and whether it is a total while anything refers to it, and is archived
+/// and whether it is a total while anything refers to it, and is retired
 /// only when nothing does. A changed label, position or total applies to open
 /// periods; closed statements keep the form they were closed with.
 pub(super) async fn save_form_line(
@@ -190,7 +190,7 @@ pub(super) async fn save_form_line(
             ));
         }
         let valid = lines.iter().any(|line| {
-            line.id == part.line_id && !line.archived && line.statement == statement as i32
+            line.id == part.line_id && !line.retired && line.statement == statement as i32
         });
         if !valid {
             return Err(crate::i18n::status(
@@ -206,7 +206,7 @@ pub(super) async fn save_form_line(
             .find(|line| line.id == id.to_string())
             .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-68a233a87580"))?;
         let reshaped = previous.statement != input.statement || previous.section != input.section;
-        if (reshaped || input.archived) && referenced(connection, schema, id).await? {
+        if (reshaped || input.retired) && referenced(connection, schema, id).await? {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
                 "server-621c5f43811b",
@@ -231,9 +231,9 @@ pub(super) async fn save_form_line(
         );
         reject_cycle(&graph, &id.to_string())?;
     }
-    let row_taken = !input.archived
+    let row_taken = !input.retired
         && lines.iter().any(|line| {
-            !line.archived
+            !line.retired
                 && line.statement == statement as i32
                 && line.form_row == input.form_row
                 && line.id != input.id
@@ -250,7 +250,7 @@ pub(super) async fn save_form_line(
         let updated = sqlx::query!(
             "UPDATE se_form_lines SET statement = $3, form_row = $4, label = $5, section = $6, archived = $7
              WHERE schema_id = $1 AND id = $2 AND row_revision = $8",
-            schema, id, statement.storage(), input.form_row, &label, section, input.archived,
+            schema, id, statement.storage(), input.form_row, &label, section, input.retired,
             model::id(&input.revision, "revision")?,
         )
         .execute(&mut *connection).await.map_err(crate::error::internal)?;
@@ -272,7 +272,7 @@ pub(super) async fn save_form_line(
     } else {
         sqlx::query_scalar!(
             "INSERT INTO se_form_lines (schema_id, statement, form_row, label, section, archived) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
-            schema, statement.storage(), input.form_row, &label, section, input.archived,
+            schema, statement.storage(), input.form_row, &label, section, input.retired,
         )
         .fetch_one(&mut *connection).await.map_err(crate::error::internal)?
     };
@@ -283,7 +283,7 @@ pub(super) async fn save_form_line(
     let line = storage::form_line(connection, schema, id).await?;
     sqlx::query!(
         "INSERT INTO se_form_history (schema_id, line_id, snapshot, changed_by) VALUES ($1, $2, $3, $4)",
-        schema, id, serde_json::to_value(&line).map_err(crate::error::internal)?, actor,
+        schema, id, serde_json::to_value(super::stored::StoredFormLine::from(&line)).map_err(crate::error::internal)?, actor,
     )
         .execute(connection).await.map_err(crate::error::internal)?;
     Ok(line)
@@ -341,7 +341,7 @@ pub(super) fn evaluate(
 ) -> Result<Vec<api::StatementLine>, Status> {
     let mut current: Vec<&api::FormLine> = lines
         .iter()
-        .filter(|line| !line.archived && line.statement == statement as i32)
+        .filter(|line| !line.retired && line.statement == statement as i32)
         .collect();
     current.sort_by_key(|line| line.form_row);
     let collected = |id: &String| {
@@ -493,7 +493,7 @@ pub(super) fn standard_form() -> Vec<api::FormLine> {
                         subtract: *subtract,
                     })
                     .collect(),
-                archived: false,
+                retired: false,
             })
             .collect::<Vec<_>>()
     };
@@ -558,7 +558,7 @@ mod tests {
             detail("8", 2, S::Expense),
             total("10", 3, St::IncomeAndExpenses, &[("7", false)]),
             api::FormLine {
-                archived: true,
+                retired: true,
                 ..detail("11", 2, S::Income)
             },
             detail("12", 1, S::Asset),

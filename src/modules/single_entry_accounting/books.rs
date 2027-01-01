@@ -6,6 +6,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::model::{self, StoredChoice};
+use super::stored::{StoredBookClass, StoredCategory};
 use super::{form, storage};
 
 fn period_dates(starts: &str, ends: &str, previous: Option<Date>) -> Result<(Date, Date), Status> {
@@ -245,7 +246,7 @@ pub(super) async fn save_category(
         // The revision is compared in the update itself so concurrent saves cannot both pass.
         let updated = sqlx::query!(
             "UPDATE se_categories SET name = $3, kind = $4, line_id = $5, archived = $6 WHERE schema_id = $1 AND id = $2 AND row_revision = $7",
-            schema, id, name, kind.storage(), line, input.archived,
+            schema, id, name, kind.storage(), line, input.retired,
             model::id(&input.revision, "revision")?,
         )
             .execute(&mut *connection).await.map_err(crate::error::internal)?;
@@ -257,13 +258,13 @@ pub(super) async fn save_category(
         }
         id
     } else {
-        sqlx::query_scalar!("INSERT INTO se_categories (schema_id, name, kind, line_id, archived) VALUES ($1, $2, $3, $4, $5) RETURNING id", schema, name, kind.storage(), line, input.archived)
+        sqlx::query_scalar!("INSERT INTO se_categories (schema_id, name, kind, line_id, archived) VALUES ($1, $2, $3, $4, $5) RETURNING id", schema, name, kind.storage(), line, input.retired)
             .fetch_one(&mut *connection).await.map_err(crate::error::internal)?
     };
     let category = storage::category(connection, schema, id).await?;
     sqlx::query!(
         "INSERT INTO se_category_history (schema_id, category_id, snapshot, changed_by) VALUES ($1, $2, $3, $4)",
-        schema, id, serde_json::to_value(&category).map_err(crate::error::internal)?, actor,
+        schema, id, serde_json::to_value(StoredCategory::from(&category)).map_err(crate::error::internal)?, actor,
     )
         .execute(connection).await.map_err(crate::error::internal)?;
     Ok(category)
@@ -320,7 +321,7 @@ pub(super) async fn save_book_class(
         // The revision is compared in the update itself so concurrent saves cannot both pass.
         let updated = sqlx::query!(
             "UPDATE se_book_classes SET name = $3, book = $4, line_id = $5, archived = $6 WHERE schema_id = $1 AND id = $2 AND row_revision = $7",
-            schema, id, name, book.storage(), line, input.archived,
+            schema, id, name, book.storage(), line, input.retired,
             model::id(&input.revision, "revision")?,
         )
             .execute(&mut *connection).await.map_err(crate::error::internal)?;
@@ -332,19 +333,19 @@ pub(super) async fn save_book_class(
         }
         id
     } else {
-        sqlx::query_scalar!("INSERT INTO se_book_classes (schema_id, name, book, line_id, archived) VALUES ($1, $2, $3, $4, $5) RETURNING id", schema, name, book.storage(), line, input.archived)
+        sqlx::query_scalar!("INSERT INTO se_book_classes (schema_id, name, book, line_id, archived) VALUES ($1, $2, $3, $4, $5) RETURNING id", schema, name, book.storage(), line, input.retired)
             .fetch_one(&mut *connection).await.map_err(crate::error::internal)?
     };
     let class = storage::book_class(connection, schema, id).await?;
     sqlx::query!(
         "INSERT INTO se_class_history (schema_id, class_id, snapshot, changed_by) VALUES ($1, $2, $3, $4)",
-        schema, id, serde_json::to_value(&class).map_err(crate::error::internal)?, actor,
+        schema, id, serde_json::to_value(StoredBookClass::from(&class)).map_err(crate::error::internal)?, actor,
     )
         .execute(connection).await.map_err(crate::error::internal)?;
     Ok(class)
 }
 
-/// The class an item is assigned. An archived class stays on the items that
+/// The class an item is assigned. A retired class stays on the items that
 /// already have it and is not offered for others.
 pub(super) async fn assigned_class(
     connection: &mut PgConnection,
@@ -361,7 +362,7 @@ pub(super) async fn assigned_class(
             "server-d4e125cefc18",
         ));
     }
-    if class.archived && previous != Some(value) {
+    if class.retired && previous != Some(value) {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-9386e69f5748",
@@ -464,7 +465,7 @@ pub(super) async fn save_revaluation_rule(
         ] {
             let id = id.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-97c950250b27"))?;
             let category = storage::category(&mut **tx, schema, id).await?;
-            if category.archived || category.kind != kind as i32 {
+            if category.retired || category.kind != kind as i32 {
                 return Err(crate::i18n::status(
                     tonic::Code::InvalidArgument,
                     "server-66cd0d8942e3",

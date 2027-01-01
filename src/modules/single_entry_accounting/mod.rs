@@ -11,6 +11,7 @@ mod obligations;
 mod posting;
 mod statements;
 mod storage;
+mod stored;
 mod summary;
 
 pub(crate) const ID: &str = "single_entry_accounting";

@@ -268,7 +268,7 @@ async fn line_from_api(
         LineTarget::Category => {
             let id = model::id(&input.category_id, "category")?;
             let category = storage::category(connection, schema, id).await?;
-            if category.archived {
+            if category.retired {
                 return Err(crate::i18n::status(
                     tonic::Code::FailedPrecondition,
                     "server-d94edf089054",

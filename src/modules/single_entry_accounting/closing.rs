@@ -240,7 +240,7 @@ pub(super) async fn revalue(
         };
         let id = model::id(value, "exchange difference category")?;
         let category = storage::category(&mut **tx, schema, id).await?;
-        if category.archived
+        if category.retired
             || Flow::from_api(model::choice(category.kind, "category kind")?)? != flow
         {
             return Err(crate::i18n::status(

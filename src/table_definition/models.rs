@@ -868,6 +868,35 @@ mod tests {
         assert!(serde_json::from_value::<ColumnDeclaration>(extra).is_err());
     }
 
+    /// `table_definitions.columns` is written from a declaration and read in
+    /// many places as the contract's definition, which takes a missing key for
+    /// an unset one. Every key is set here, so a renamed field fails instead of
+    /// reading as empty. Give the stored columns their own reader before that.
+    #[test]
+    fn stored_columns_have_the_keys_the_contract_reads() {
+        use common::proto::kompress::table_definition::{ColumnDefinition, UniqueGroup};
+        for stored in [
+            serde_json::json!({
+                "name": "Price", "field_type": "link(items)", "link_mode": 1, "rounding": 1, "quantity_ledger": true,
+                "currency": "EUR", "required": true, "unique": true, "boolean_ledger": 1,
+                "linked_value": {"link_column": "Item", "source_column": "Price", "mode": 1, "overridable": true},
+                "row_currency": {"column": "Currency", "fill": 1, "source_link_column": "Item", "source_column": "Currency"}
+            }),
+            serde_json::json!({
+                "name": "Rate", "field_type": "numeric", "link_mode": 0, "rounding": 1, "quantity_ledger": true,
+                "currency": "EUR", "required": true, "boolean_ledger": 1, "linked_value": null, "row_currency": null,
+                "exchange_rate": {"currency_column": "Currency", "basis_date_column": "Day"}
+            }),
+        ] {
+            let column: ColumnDeclaration = serde_json::from_value(stored.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&column).unwrap(), stored);
+            assert_eq!(serde_json::from_value::<ColumnDefinition>(stored).unwrap(), column.to_request());
+        }
+        let group = serde_json::json!({"columns": ["Number", "Year"]});
+        let read: UniqueGroup = serde_json::from_value(group.clone()).unwrap();
+        assert_eq!(serde_json::to_value(read).unwrap(), group);
+    }
+
     fn alias(generated_name: &str, alias: &str) -> GeneratedColumnAlias {
         GeneratedColumnAlias {
             generated_name: generated_name.to_string(),

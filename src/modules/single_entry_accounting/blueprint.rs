@@ -322,7 +322,7 @@ async fn export_contract(connection: &mut PgConnection, schema: i64) -> Result<C
     let lines: Vec<api::FormLine> = storage::form_lines(&mut *connection, schema)
         .await?
         .into_iter()
-        .filter(|line| !line.archived)
+        .filter(|line| !line.retired)
         .collect();
     let row = |id: &str| {
         lines
@@ -371,7 +371,7 @@ async fn export_contract(connection: &mut PgConnection, schema: i64) -> Result<C
     for category in storage::categories(&mut *connection, schema)
         .await?
         .into_iter()
-        .filter(|value| !value.archived)
+        .filter(|value| !value.retired)
     {
         categories.push(CategoryContract {
             kind: stored(category.kind)?,
@@ -382,7 +382,7 @@ async fn export_contract(connection: &mut PgConnection, schema: i64) -> Result<C
     let current_classes: Vec<api::BookClass> = storage::book_classes(&mut *connection, schema)
         .await?
         .into_iter()
-        .filter(|class| !class.archived)
+        .filter(|class| !class.retired)
         .collect();
     let mut classes = Vec::with_capacity(current_classes.len());
     for class in &current_classes {

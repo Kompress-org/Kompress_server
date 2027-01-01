@@ -782,10 +782,10 @@ mod single_entry_scenarios {
             let other_actor: Uuid = sqlx::query_scalar("INSERT INTO users (username, role, phone_country) VALUES ($1, 'accountant', 'SK') RETURNING id")
                 .bind(format!("category_editor_{}", Uuid::new_v4().simple())).fetch_one(&fixture.db).await.unwrap();
             let archived = fixture.service.save_category(fixture.request(book::SaveCategoryRequest {
-                profile_name: fixture.profile.clone(), category: Some(book::Category { archived: true, ..created.clone() }),
+                profile_name: fixture.profile.clone(), category: Some(book::Category { retired: true, ..created.clone() }),
             })).await.unwrap().into_inner();
             assert_eq!(archived.revision, "2");
-            assert!(archived.archived);
+            assert!(archived.retired);
 
             let mut stale = fixture.request(book::SaveCategoryRequest {
                 profile_name: fixture.profile.clone(), category: Some(book::Category { name: "Consulting renamed".into(), ..created }),
@@ -811,7 +811,7 @@ mod single_entry_scenarios {
             let renamed = fixture.service.save_category(current).await.unwrap().into_inner();
             assert_eq!(renamed.revision, "3");
             assert_eq!(renamed.name, "Consulting renamed");
-            assert!(renamed.archived);
+            assert!(renamed.retired);
         }).await;
     }
 

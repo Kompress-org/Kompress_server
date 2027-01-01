@@ -7,6 +7,8 @@ mod parameters;
 mod preferences;
 mod service;
 mod store;
+#[cfg(test)]
+mod stored_shape;
 
 use crate::analytics::AnalyticsServiceImpl;
 use sqlx::PgPool;

@@ -248,7 +248,7 @@ fn category_from_row(row: CategoryRow) -> Result<api::Category, Status> {
         name: row.name,
         kind: api::CategoryKind::from_storage(&row.kind)? as i32,
         line_id: row.line_id.map(|value| value.to_string()).unwrap_or_default(),
-        archived: row.archived,
+        retired: row.archived,
         revision: row.row_revision.to_string(),
     })
 }
@@ -286,7 +286,7 @@ fn book_class_from_row(row: BookClassRow) -> Result<api::BookClass, Status> {
         name: row.name,
         book: api::ClassBook::from_storage(&row.book)? as i32,
         line_id: row.line_id.to_string(),
-        archived: row.archived,
+        retired: row.archived,
         revision: row.row_revision.to_string(),
     })
 }
@@ -334,7 +334,7 @@ pub(super) async fn form_lines(
                 .transpose()?
                 .map_or(0, |value| value as i32),
             parts: Vec::new(),
-            archived: row.archived,
+            retired: row.archived,
         })
     })
     .collect::<Result<_, Status>>()?;

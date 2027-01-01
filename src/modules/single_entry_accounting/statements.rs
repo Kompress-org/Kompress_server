@@ -178,7 +178,7 @@ fn normalize_comparatives(
         }
         let line = lines
             .iter()
-            .find(|line| line.id == value.line_id && !line.archived && line.statement == api::Statement::AssetsAndLiabilities as i32)
+            .find(|line| line.id == value.line_id && !line.retired && line.statement == api::Statement::AssetsAndLiabilities as i32)
             .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-14c60146b16e"))?;
         if line.section == 0 {
             continue;
@@ -509,7 +509,7 @@ mod tests {
             name: format!("Category {id}"),
             kind: kind as i32,
             line_id: line.into(),
-            archived: false,
+            retired: false,
             revision: "1".into(),
         };
         let workspace = api::Workspace {
