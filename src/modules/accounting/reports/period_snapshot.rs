@@ -59,19 +59,19 @@ pub(crate) async fn load_period_snapshot(
     }
 
     let mut tx = db_pool.begin().await.map_err(|error| {
-        crate::error::internal(format!("Failed to start accounting report read: {error}"))
+        crate::error::internal_with("Failed to start accounting report read", error)
     })?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to isolate accounting report read: {error}"))
+            crate::error::internal_with("Failed to isolate accounting report read", error)
         })?;
 
     let snapshot =
         load_period_snapshot_on(&mut tx, requester, period_id, JournalScope::Posted).await?;
     tx.commit().await.map_err(|error| {
-        crate::error::internal(format!("Failed to finish accounting report read: {error}"))
+        crate::error::internal_with("Failed to finish accounting report read", error)
     })?;
     Ok(snapshot)
 }
@@ -111,9 +111,7 @@ pub(crate) async fn load_period_snapshot_on(
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to load accounting report currency: {error}"
-        ))
+        crate::error::internal_with("Failed to load accounting report currency", error)
     })?
     .ok_or_else(|| {
         crate::i18n::status_args(
@@ -176,7 +174,7 @@ async fn load_frozen_balances(
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to load frozen account balances: {error}"))
+        crate::error::internal_with("Failed to load frozen account balances", error)
     })?;
     rows.into_iter()
         .map(|row| {

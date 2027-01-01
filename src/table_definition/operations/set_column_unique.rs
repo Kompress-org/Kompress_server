@@ -57,7 +57,7 @@ pub async fn set_column_unique(
     let mut tx = db_pool
         .begin()
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
+        .map_err(|error| crate::error::internal_with("Failed to start transaction", error))?;
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         &mut *tx,
         &profile_name,
@@ -74,7 +74,7 @@ pub async fn set_column_unique(
     )
     .fetch_optional(&mut *tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?
+    .map_err(|error| crate::error::internal_with("Table lookup failed", error))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
 
     let source = crate::catalog::shared::table_source::load(&mut *tx, table.id).await?;
@@ -105,7 +105,7 @@ pub async fn set_column_unique(
     )
     .fetch_optional(&mut *tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Column lookup failed: {error}")))?
+    .map_err(|error| crate::error::internal_with("Column lookup failed", error))?
     .ok_or_else(|| {
         crate::i18n::status_args(
             tonic::Code::InvalidArgument,
@@ -138,7 +138,7 @@ pub async fn set_column_unique(
     }
     if declaration.unique == request.unique {
         schema_change.commit(tx).await.map_err(|error| {
-            crate::error::internal(format!("Failed to commit transaction: {error}"))
+            crate::error::internal_with("Failed to commit transaction", error)
         })?;
         return Ok(SetColumnUniqueResponse {
             success: true,
@@ -184,10 +184,10 @@ pub async fn set_column_unique(
                         &[("v0", column.display_name.clone())],
                     )
                 } else {
-                    crate::error::internal(format!(
-                        "Failed to create unique index for '{}': {error}",
-                        column.display_name
-                    ))
+                    crate::error::internal_with(
+                        format!("Failed to create unique index for '{}'", column.display_name),
+                        error,
+                    )
                 }
             })?;
     } else {
@@ -201,10 +201,10 @@ pub async fn set_column_unique(
             .execute(&mut *tx)
             .await
             .map_err(|error| {
-                crate::error::internal(format!(
-                    "Failed to drop unique index for '{}': {error}",
-                    column.display_name
-                ))
+                crate::error::internal_with(
+                    format!("Failed to drop unique index for '{}'", column.display_name),
+                    error,
+                )
             })?;
     }
 
@@ -229,10 +229,10 @@ pub async fn set_column_unique(
     )
     .fetch_one(&mut *tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to update table columns: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Failed to update table columns", error))?;
 
     schema_change.commit(tx).await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit transaction: {error}"))
+        crate::error::internal_with("Failed to commit transaction", error)
     })?;
 
     Ok(SetColumnUniqueResponse {

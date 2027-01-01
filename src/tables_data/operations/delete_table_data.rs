@@ -128,7 +128,7 @@ async fn delete_table_data_attempt_with_transaction(
                     request.table_name, qualified_table
                 ));
             }
-            crate::error::internal(format!("Failed to load deleted row context: {}", error))
+            crate::error::internal_with("Failed to load deleted row context", error)
         })?;
 
     let Some(previous_row) = previous_row else {
@@ -290,10 +290,7 @@ async fn delete_table_data_attempt_with_transaction(
                     )));
                 }
             }
-            return Err(crate::error::internal(format!(
-                "Delete operation failed: {}",
-                e
-            )));
+            return Err(crate::error::internal_with("Delete operation failed", e));
         }
     };
 
@@ -390,9 +387,7 @@ async fn delete_table_data_attempt_with_transaction(
         )
         .await
         .map_err(|error| {
-            crate::error::internal(format!(
-                "Failed to persist search-index delete job: {error}"
-            ))
+            crate::error::internal_with("Failed to persist search-index delete job", error)
         })?;
     }
     if let TransactionScope::Owned(mut tx) = transaction {

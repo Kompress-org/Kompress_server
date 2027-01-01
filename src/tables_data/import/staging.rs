@@ -14,9 +14,7 @@ pub(crate) async fn begin(
     crate::catalog::shared::table_resolution::require_data_scope(pool, profile_name).await?;
     let import_id = Uuid::new_v4();
     let mut transaction = pool.begin().await.map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to start import session transaction: {error}"
-        ))
+        crate::error::internal_with("Failed to start import session transaction", error)
     })?;
     // Staging has no profile side effects, so explicitly starting over replaces an abandoned
     // session owned by the same actor for the same profile.
@@ -24,7 +22,7 @@ pub(crate) async fn begin(
         .execute(&mut *transaction)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to replace stale import: {error}"))
+            crate::error::internal_with("Failed to replace stale import", error)
         })?;
     sqlx::query!(
         r#"INSERT INTO table_data_imports (id, actor_id, profile_name)
@@ -36,10 +34,10 @@ pub(crate) async fn begin(
     .execute(&mut *transaction)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to start import staging session: {error}"))
+        crate::error::internal_with("Failed to start import staging session", error)
     })?;
     transaction.commit().await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit import session: {error}"))
+        crate::error::internal_with("Failed to commit import session", error)
     })?;
     Ok(import_id)
 }
@@ -56,7 +54,7 @@ pub(crate) async fn profile_for_actor(
     )
     .fetch_optional(pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load import session: {error}")))?
+    .map_err(|error| crate::error::internal_with("Failed to load import session", error))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-8336a818d8a7"))
 }
 
@@ -91,7 +89,7 @@ pub(crate) async fn stage(
     let staged_rows = i64::try_from(rows.len())
         .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-408b7410ec67"))?;
     let mut transaction = pool.begin().await.map_err(|error| {
-        crate::error::internal(format!("Failed to start staging transaction: {error}"))
+        crate::error::internal_with("Failed to start staging transaction", error)
     })?;
     let session = sqlx::query!(
         r#"SELECT status AS "status: ImportStatus", profile_name FROM table_data_imports
@@ -101,7 +99,7 @@ pub(crate) async fn stage(
     )
     .fetch_optional(&mut *transaction)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to lock import session: {error}")))?
+    .map_err(|error| crate::error::internal_with("Failed to lock import session", error))?
     .map(|session| (session.status, session.profile_name));
     let Some((status, profile_name)) = session else {
         return Err(crate::i18n::status(
@@ -129,7 +127,7 @@ pub(crate) async fn stage(
     .fetch_optional(&mut *transaction)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to lock import table definition: {error}"))
+        crate::error::internal_with("Failed to lock import table definition", error)
     })?
     .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-d9f084f222b7"))?;
     if expected_table_revision != current_revision {
@@ -150,7 +148,7 @@ pub(crate) async fn stage(
     .fetch_optional(&mut *transaction)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to load staged table definition: {error}"))
+        crate::error::internal_with("Failed to load staged table definition", error)
     })?;
     if let Some(staged_definition) = staged_definition {
         let (table_definition_id, table_revision) =
@@ -176,9 +174,7 @@ pub(crate) async fn stage(
         .execute(&mut *transaction)
         .await
         .map_err(|error| {
-            crate::error::internal(format!(
-                "Failed to snapshot import table definition: {error}"
-            ))
+            crate::error::internal_with("Failed to snapshot import table definition", error)
         })?;
     }
 
@@ -189,7 +185,7 @@ pub(crate) async fn stage(
     )
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to load import column names: {error}"))
+        crate::error::internal_with("Failed to load import column names", error)
     })?;
     let mut column_names = crate::catalog::shared::row_data::ColumnNames::from_mappings(&mappings)?;
     let bindings = crate::capabilities::registry()
@@ -279,12 +275,12 @@ pub(crate) async fn stage(
         .build()
         .execute(&mut *transaction)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to stage import rows: {error}")))?;
+        .map_err(|error| crate::error::internal_with("Failed to stage import rows", error))?;
     sqlx::query!("UPDATE table_data_imports SET updated_at = CURRENT_TIMESTAMP WHERE id = $1", import_id)
         .execute(&mut *transaction)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to update import session: {error}"))
+            crate::error::internal_with("Failed to update import session", error)
         })?;
     let total = sqlx::query_scalar!(
         r#"SELECT COUNT(*)::BIGINT AS "count!" FROM table_data_import_staged_rows WHERE import_id = $1"#,
@@ -292,9 +288,9 @@ pub(crate) async fn stage(
     )
     .fetch_one(&mut *transaction)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to count staged rows: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Failed to count staged rows", error))?;
     transaction.commit().await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit staged import chunk: {error}"))
+        crate::error::internal_with("Failed to commit staged import chunk", error)
     })?;
     Ok((staged_rows, total))
 }
@@ -312,7 +308,7 @@ pub(crate) async fn staged_tables_for_actor(
     )
     .fetch_optional(pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load import session: {error}")))?
+    .map_err(|error| crate::error::internal_with("Failed to load import session", error))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-8336a818d8a7"))?;
     let (profile_name, status, inserted_rows) =
         (session.profile_name, session.status, session.inserted_rows);
@@ -330,7 +326,7 @@ pub(crate) async fn staged_tables_for_actor(
     )
     .fetch_all(pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load staged tables: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Failed to load staged tables", error))?;
     Ok((profile_name, tables, None))
 }
 
@@ -358,7 +354,7 @@ pub(crate) async fn abort(pool: &PgPool, import_id: Uuid, actor_id: Uuid) -> Res
     )
     .execute(pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to abort import: {error}")))?
+    .map_err(|error| crate::error::internal_with("Failed to abort import", error))?
     .rows_affected();
     Ok(deleted == 1)
 }

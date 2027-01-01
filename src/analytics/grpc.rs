@@ -151,6 +151,7 @@ pub(crate) fn analytics_status(error: AnalyticsError) -> Status {
         AnalyticsError::Unavailable(_) => crate::error::unavailable(message),
         AnalyticsError::DeadlineExceeded(_) => crate::error::deadline_exceeded(message),
         AnalyticsError::Internal(_) => crate::error::internal(message),
+        AnalyticsError::Catalog(error) => crate::error::from_error(error.as_ref()),
     }
 }
 
@@ -568,6 +569,14 @@ mod tests {
             ),
             (
                 AnalyticsError::Internal("failure".to_string()),
+                Code::Internal,
+            ),
+            (
+                AnalyticsError::Catalog(anyhow::Error::new(sqlx::Error::PoolTimedOut).context("Profile lookup failed")),
+                Code::DeadlineExceeded,
+            ),
+            (
+                AnalyticsError::Catalog(anyhow::Error::new(sqlx::Error::PoolClosed).context("Profile lookup failed")),
                 Code::Internal,
             ),
         ];

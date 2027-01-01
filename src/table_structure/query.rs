@@ -168,7 +168,7 @@ pub async fn get_table_structure_seen_by(
     )
     .fetch_all(db_pool)
     .await
-    .map_err(|e| crate::error::internal(format!("Failed to query table_definitions: {}", e)))?;
+    .map_err(|e| crate::error::internal_with("Failed to query table_definitions", e))?;
     let found_table_names = mapping_rows
         .iter()
         .map(|row| {
@@ -217,7 +217,7 @@ pub async fn get_table_structure_seen_by(
         )
         .await
         .map_err(|e| {
-            crate::error::internal(format!("Failed to load generated column provenance: {e}"))
+            crate::error::internal_with("Failed to load generated column provenance", e)
         })?;
     let mut storage_by_table =
         crate::catalog::shared::table_source::load_storage_by_table(db_pool, &table_definition_ids)
@@ -237,7 +237,7 @@ pub async fn get_table_structure_seen_by(
     )
     .fetch_all(db_pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load projection behavior: {error}")))?
+    .map_err(|error| crate::error::internal_with("Failed to load projection behavior", error))?
     {
         projections_by_table.entry(projection.table_definition_id).or_default().push(projection);
     }
@@ -248,7 +248,7 @@ pub async fn get_table_structure_seen_by(
         load_table_column_mappings_by_table(db_pool, &table_definition_ids)
             .await
             .map_err(|e| {
-                crate::error::internal(format!("Failed to load column mappings: {}", e))
+                crate::error::internal_with("Failed to load column mappings", e)
             })?;
 
     let mut virtual_columns = Vec::new();
@@ -489,12 +489,14 @@ pub async fn get_table_structure_seen_by(
         .fetch_all(db_pool)
         .await
         .map_err(|e| {
-            crate::error::internal(format!(
-                "Failed to query column information for profile '{}' tables [{}]: {}",
-                profile_name,
-                table_names.join(", "),
-                e
-            ))
+            crate::error::internal_with(
+                format!(
+                    "Failed to query column information for profile '{}' tables [{}]",
+                    profile_name,
+                    table_names.join(", ")
+                ),
+                e,
+            )
         })?;
 
     db_columns.retain(|column| !declared_storage.contains_key(&column.table_name));

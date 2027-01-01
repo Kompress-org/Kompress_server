@@ -2482,7 +2482,6 @@ server-detail-e58d554d677e = A(z) „{ $v0 }” függőség nem lett hivatkozás
 server-detail-44e8f5a9d41d = Hiányzik a(z) { $v0 } függőségi csomópont táblaneve
 server-detail-0c687d9eec01 = Érvénytelen oszlopadatok: { $detail0 }
 server-detail-d20a639e534a = A(z) „{ $v0 }” céloszlop nincs definiálva a(z) „{ $v1 }” táblában
-server-detail-e8f7264dcd03 = Érvénytelen oszlopadatok a(z) „{ $v0 }” táblához: { $detail1 }
 server-detail-3edb93968428 = A(z) { $v0 } függvény { $v1 } argumentuma szövegliterál kell legyen
 server-detail-4926593a7acd = A(z) „{ $v0 }” ellenőrzési szabály törölve
 server-detail-970cf374e513 = A(z) „{ $v0 }” ellenőrzési szabály nem található

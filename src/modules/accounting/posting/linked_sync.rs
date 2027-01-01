@@ -97,7 +97,7 @@ async fn load_live_incoming_links(
     )
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load incoming links: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Failed to load incoming links", error))?;
     Ok(rows
         .into_iter()
         .map(|row| IncomingLink {
@@ -125,7 +125,7 @@ fn walk_live_dependents<'a, 'c: 'a>(
         )
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to load generated columns: {error}"))
+            crate::error::internal_with("Failed to load generated columns", error)
         })?;
         let key = changed.iter().cloned().collect::<Vec<_>>();
         let row_ids = row_ids
@@ -139,7 +139,7 @@ fn walk_live_dependents<'a, 'c: 'a>(
             let reads = crate::catalog::shared::link_reads::load(&mut **tx, link.column_id)
                 .await
                 .map_err(|error| {
-                    crate::error::internal(format!("Failed to load link reads: {error}"))
+                    crate::error::internal_with("Failed to load link reads", error)
                 })?;
             let copied_values = reads.changed_copied_values(&changed);
             let live_values = reads
@@ -165,7 +165,7 @@ fn walk_live_dependents<'a, 'c: 'a>(
             .fetch_all(&mut **tx)
             .await
             .map_err(|error| {
-                crate::error::internal(format!("Failed to load referencing accounting rows: {error}"))
+                crate::error::internal_with("Failed to load referencing accounting rows", error)
             })?;
             if referencing.is_empty() {
                 continue;
@@ -179,7 +179,7 @@ fn walk_live_dependents<'a, 'c: 'a>(
             .fetch_optional(&mut **tx)
             .await
             .map_err(|error| {
-                crate::error::internal(format!("Failed to check table accounting definition: {error}"))
+                crate::error::internal_with("Failed to check table accounting definition", error)
             })?;
             if let Some(accounting) = accounting {
                 let name_affected = (label_changed
@@ -266,7 +266,7 @@ async fn sync_headers(
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to load affected accounting lines: {error}"))
+        crate::error::internal_with("Failed to load affected accounting lines", error)
     })?;
     if active_rows.is_empty() {
         return Ok(());
@@ -291,7 +291,7 @@ async fn sync_headers(
         .fetch_one(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to lock affected journal: {error}"))
+            crate::error::internal_with("Failed to lock affected journal", error)
         })?;
         if journal.period_status != PeriodStatus::Open {
             continue;
@@ -335,7 +335,7 @@ async fn sync_headers(
         .fetch_one(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to inspect affected journal lines: {error}"))
+            crate::error::internal_with("Failed to inspect affected journal lines", error)
         })?;
         let exclusive = !has_other_active_lines;
 
@@ -373,9 +373,7 @@ async fn sync_headers(
                     .fetch_one(&mut **tx)
                     .await
                     .map_err(|error| {
-                        crate::error::internal(format!(
-                            "Failed to check journal name collision: {error}"
-                        ))
+                        crate::error::internal_with("Failed to check journal name collision", error)
                     })?;
                     if collision {
                         return Err(Status::already_exists(format!(
@@ -391,7 +389,7 @@ async fn sync_headers(
                     .execute(&mut **tx)
                     .await
                     .map_err(|error| {
-                        crate::error::internal(format!("Failed to rename accounting journal: {error}"))
+                        crate::error::internal_with("Failed to rename accounting journal", error)
                     })?;
                     enqueue_search_index_job(
                         tx,
@@ -402,7 +400,7 @@ async fn sync_headers(
                     )
                     .await
                     .map_err(|error| {
-                        crate::error::internal(format!("Failed to enqueue journal search sync: {error}"))
+                        crate::error::internal_with("Failed to enqueue journal search sync", error)
                     })?;
                 }
             } else {
@@ -434,9 +432,10 @@ async fn sync_headers(
                         .execute(&mut **tx)
                         .await
                         .map_err(|error| {
-                            crate::error::internal(format!(
-                                "Failed to update accounting journal period: {error}"
-                            ))
+                            crate::error::internal_with(
+                                "Failed to update accounting journal period",
+                                error,
+                            )
                         })?;
                     } else {
                         return Err(crate::i18n::status_args(

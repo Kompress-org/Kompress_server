@@ -381,19 +381,13 @@ fn storage_error(
                     &[("v0", table.clone())],
                 );
             }
-            Some(code @ ("40001" | "40P01")) if update => {
-                return internal(format!("Failed to update the row: SQLSTATE {code}"));
-            }
-            // The wait for somebody else's change was too long.
-            Some("55P03") if update => return internal(&error),
             _ => {}
         }
     }
     if update {
-        tracing::error!(error = %error, table = %table, "Row update failed");
-        internal("Failed to update the row")
+        internal_with("Failed to update the row", error)
     } else {
-        internal(format!("Row insert failed for table '{table}': {error}"))
+        internal_with(format!("Row insert failed for table '{table}'"), error)
     }
 }
 
@@ -430,7 +424,7 @@ impl PendingFinish {
             tx, profile, &self.table_name, self.id, SearchIndexOperation::Upsert,
         )
         .await
-        .map_err(|error| internal(format!("Failed to persist search indexing job: {error}")))?;
+        .map_err(|error| internal_with("Failed to persist search indexing job", error))?;
         Ok(CommittedRow {
             id: self.id,
             revision,
@@ -681,14 +675,14 @@ impl StoredRow<'_> {
                     .await
                 };
                 result.map_err(|error| {
-                    internal(format!("Failed to store raw temporal value: {error}"))
+                    internal_with("Failed to store raw temporal value", error)
                 })?;
             } else {
                 sqlx::query!(
                     "DELETE FROM table_temporal_raw_values WHERE table_definition_id = $1 AND row_id = $2 AND physical_column = $3",
                     self.row.schema.id, self.id, physical_column,
                 )
-                .execute(&mut **tx).await.map_err(|error| internal(format!("Failed to clear raw temporal value: {error}")))?;
+                .execute(&mut **tx).await.map_err(|error| internal_with("Failed to clear raw temporal value", error))?;
             }
         }
         Ok(())
@@ -716,7 +710,7 @@ impl StoredRow<'_> {
             tx, profile, &self.row.schema.table.table_name, self.id, SearchIndexOperation::Upsert,
         )
         .await
-        .map_err(|error| internal(format!("Failed to persist search indexing job: {error}")))?;
+        .map_err(|error| internal_with("Failed to persist search indexing job", error))?;
         Ok(())
     }
 

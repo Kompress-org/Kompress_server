@@ -73,7 +73,7 @@ pub(crate) async fn stage_column_presentation(
     .execute(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to stage column presentation: {error}"))
+        crate::error::internal_with("Failed to stage column presentation", error)
     })?;
     Ok(())
 }

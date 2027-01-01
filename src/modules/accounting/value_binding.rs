@@ -95,7 +95,7 @@ pub(crate) async fn load_account_binding(
     )
     .fetch_optional(executor)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load account binding: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Failed to load account binding", error))?;
     binding
         .map(|binding| {
             let field_type = FieldType::parse(&binding.field_type).map_err(crate::error::internal)?;
@@ -706,7 +706,7 @@ pub(crate) async fn load_value_bindings(
     .fetch_one(connection)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to load account table binding: {error}"))
+        crate::error::internal_with("Failed to load account table binding", error)
     })?;
     if managed_accounts {
         bindings.push(AccountValueBinding::Managed(ManagedAccountBinding));

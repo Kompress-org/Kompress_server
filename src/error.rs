@@ -1,5 +1,7 @@
+use std::error::Error;
 use std::fmt::Display;
 use rusty_money::MoneyError;
+use sqlx::error::{BoxDynError, DatabaseError};
 use tonic::{Code, Status};
 use uuid::Uuid;
 
@@ -7,53 +9,107 @@ pub(crate) fn money(error: MoneyError) -> Status {
     Status::out_of_range(error.to_string())
 }
 
+/// The recorded words of a failure. tonic never sends the source of a status, so
+/// they stay in the server.
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 struct InternalErrorDetail(String);
 
-/// Records the full internal failure and returns its detail and reference to the client.
-pub fn internal(detail: impl Display) -> Status {
-    let detail = detail.to_string();
-    if let Some(key) = gave_up_waiting(&detail) {
-        return waited_too_long(key, detail);
-    }
-    if is_retryable_transaction_detail(&detail) {
-        recorded_status(
-            Code::Aborted,
-            "Concurrent database transaction conflict",
-            detail,
-        )
-    } else {
-        recorded_status(Code::Internal, "Internal server error", detail)
-    }
+/// Records a failure of the server and returns its reference to the client.
+/// Takes text and errors. Pass an error as it is, because once it is text,
+/// nobody can tell a conflict or a long wait from a real failure.
+///
+/// An `anyhow::Error` goes through [`from_error`]. Its conversion into a boxed
+/// error hides the type of the outermost error.
+pub fn internal(error: impl Into<BoxDynError>) -> Status {
+    let error: BoxDynError = error.into();
+    failed(String::new(), &*error)
 }
 
-/// Deferred ledger constraints can fail on either SET CONSTRAINTS or COMMIT.
-/// Classify them while SQLx still exposes PostgreSQL's structured diagnostics.
-fn ledger_violation(error: &sqlx::Error) -> Option<Status> {
-    let db = error.as_database_error()?;
-    (db.is_check_violation() && db.constraint() == Some("quantity_ledger_nonnegative"))
-        .then(|| crate::i18n::status(Code::FailedPrecondition, "server-ledger-negative-balance"))
+/// Like [`internal`], with what the server was doing in front of the error.
+pub(crate) fn internal_with(context: impl Display, error: impl Into<BoxDynError>) -> Status {
+    let error: BoxDynError = error.into();
+    failed(context.to_string(), &*error)
 }
 
 pub(crate) fn database(error: sqlx::Error) -> Status {
-    ledger_violation(&error).unwrap_or_else(|| internal(error))
+    internal(error)
 }
 
-pub(crate) fn database_with(context: &'static str) -> impl FnOnce(sqlx::Error) -> Status {
-    move |error| ledger_violation(&error).unwrap_or_else(|| internal(format!("{context}: {error}")))
+/// Like [`internal`], but an answer that is meant for the client stays as it is.
+pub fn from_error(error: &(dyn Error + 'static)) -> Status {
+    anyhow::Chain::new(error)
+        .filter_map(|cause| cause.downcast_ref::<Status>())
+        .find(|status| !is_server_failure(status.code()))
+        .cloned()
+        .unwrap_or_else(|| failed(String::new(), error))
 }
 
-/// The server works, only the wait for a connection or for somebody else's
-/// change was too long. The person can simply try again.
-fn gave_up_waiting(detail: &str) -> Option<&'static str> {
-    if database_message_starts_with(detail, "pool timed out while waiting for an open connection") {
-        Some("server-error-connections-busy")
-    } else if database_message_starts_with(detail, "canceling statement due to lock timeout") {
-        Some("server-error-change-running")
-    } else {
-        None
+/// Decides by the types in the error chain. PostgreSQL words its messages in the
+/// language of the database, so the words decide nothing.
+fn failed(mut detail: String, error: &(dyn Error + 'static)) -> Status {
+    let mut code = Code::Internal;
+    let mut database = None;
+    let mut connections_busy = false;
+    for cause in anyhow::Chain::new(error) {
+        let words = match cause.downcast_ref::<Status>() {
+            // On its way through the layers a failure keeps its kind and its reference.
+            Some(status) if is_recorded(status) => return status.clone(),
+            Some(status) => {
+                if is_server_failure(status.code()) {
+                    code = status.code();
+                }
+                status.message().to_string()
+            }
+            None => cause.to_string(),
+        };
+        connections_busy |= matches!(cause.downcast_ref::<sqlx::Error>(), Some(sqlx::Error::PoolTimedOut));
+        // The source of `sqlx::Error::Database` is this box, whatever is around it.
+        database = database.or_else(|| cause.downcast_ref::<Box<dyn DatabaseError>>());
+        // Many errors already write their cause behind their own words.
+        if !detail.ends_with(&words) {
+            if !detail.is_empty() {
+                detail.push_str(": ");
+            }
+            detail.push_str(&words);
+        }
     }
+    if connections_busy {
+        return waited_too_long("server-error-connections-busy", detail);
+    }
+    let Some(database) = database else {
+        return server_failure(code, detail);
+    };
+    // Deferred ledger constraints can fail on either SET CONSTRAINTS or COMMIT.
+    if database.is_check_violation() && database.constraint() == Some("quantity_ledger_nonnegative") {
+        return crate::i18n::status(Code::FailedPrecondition, "server-ledger-negative-balance");
+    }
+    let state = database.code().unwrap_or_default();
+    // The words of PostgreSQL can name internal objects, its SQLSTATE cannot.
+    let shown = detail.replace(&database.to_string(), &format!("SQLSTATE {state}"));
+    // SQLx has an `ErrorKind` for violated constraints only.
+    match &*state {
+        // lock_not_available
+        "55P03" => waited_too_long("server-error-change-running", detail),
+        // serialization_failure, deadlock_detected
+        "40001" | "40P01" => recorded_status(Code::Aborted, shown, detail),
+        _ => recorded_status(code, shown, detail),
+    }
+}
+
+fn is_recorded(status: &Status) -> bool {
+    status.source().is_some_and(|source| source.is::<InternalErrorDetail>())
+}
+
+fn is_server_failure(code: Code) -> bool {
+    matches!(
+        code,
+        Code::Internal
+            | Code::Unknown
+            | Code::DataLoss
+            | Code::Unavailable
+            | Code::DeadlineExceeded
+    )
 }
 
 /// For a wait that ended here and not in the database.
@@ -61,6 +117,8 @@ pub(crate) fn change_running(detail: &str) -> Status {
     waited_too_long("server-error-change-running", detail.to_string())
 }
 
+/// The server works, only the wait for a connection or for somebody else's
+/// change was too long. The person can simply try again.
 fn waited_too_long(key: &'static str, detail: String) -> Status {
     tracing::warn!(error = %detail, "request gave up waiting");
     let mut status = crate::i18n::status(Code::DeadlineExceeded, key);
@@ -69,65 +127,19 @@ fn waited_too_long(key: &'static str, detail: String) -> Status {
 }
 
 pub fn data_loss(detail: impl Display) -> Status {
-    server_failure(Code::DataLoss, "Stored server data is inconsistent", detail)
+    server_failure(Code::DataLoss, detail.to_string())
 }
 
 pub fn unavailable(detail: impl Display) -> Status {
-    server_failure(Code::Unavailable, "Server temporarily unavailable", detail)
+    server_failure(Code::Unavailable, detail.to_string())
 }
 
 pub fn deadline_exceeded(detail: impl Display) -> Status {
-    server_failure(Code::DeadlineExceeded, "Server operation timed out", detail)
+    server_failure(Code::DeadlineExceeded, detail.to_string())
 }
 
-fn server_failure(code: Code, label: &str, detail: impl Display) -> Status {
-    recorded_status(code, label, detail.to_string())
-}
-
-pub fn from_error(error: &(dyn std::error::Error + 'static)) -> Status {
-    let mut detail = error.to_string();
-    let mut source = Some(error);
-    while let Some(cause) = source {
-        if let Some(status) = cause.downcast_ref::<sqlx::Error>().and_then(ledger_violation) {
-            return status;
-        }
-        if let Some(status) = cause.downcast_ref::<Status>() {
-            let recorded = std::error::Error::source(status)
-                .is_some_and(|source| source.is::<InternalErrorDetail>());
-            if recorded
-                || !matches!(
-                    status.code(),
-                    Code::Internal
-                        | Code::Unknown
-                        | Code::DataLoss
-                        | Code::Unavailable
-                        | Code::DeadlineExceeded
-                )
-            {
-                return status.clone();
-            }
-            let mut detail = status.message().to_string();
-            let mut source = std::error::Error::source(status);
-            while let Some(cause) = source {
-                detail.push_str(": ");
-                detail.push_str(&cause.to_string());
-                source = cause.source();
-            }
-            return match status.code() {
-                Code::DataLoss => data_loss(detail),
-                Code::Unavailable => unavailable(detail),
-                Code::DeadlineExceeded => deadline_exceeded(detail),
-                Code::Unknown => server_failure(Code::Unknown, "Unknown server error", detail),
-                _ => internal(detail),
-            };
-        }
-        source = cause.source();
-        if let Some(cause) = source {
-            detail.push_str(": ");
-            detail.push_str(&cause.to_string());
-        }
-    }
-    internal(detail)
+fn server_failure(code: Code, detail: String) -> Status {
+    recorded_status(code, detail.clone(), detail)
 }
 
 pub(crate) fn panic_detail(payload: &(dyn std::any::Any + Send)) -> &str {
@@ -140,9 +152,13 @@ pub(crate) fn panic_detail(payload: &(dyn std::any::Any + Send)) -> &str {
     }
 }
 
-fn recorded_status(code: Code, _label: &str, detail: String) -> Status {
+/// The client sees what is `shown`. The log and the diagnostics keep the detail.
+fn recorded_status(code: Code, shown: String, detail: String) -> Status {
     let error_id = Uuid::new_v4();
     tracing::error!(%error_id, error = %detail, "request failed internally");
+    // Clients can read the diagnostics by their reference. The SQLSTATE says all
+    // about a conflict, so the words of PostgreSQL stay in the log.
+    let detail = if code == Code::Aborted { shown.clone() } else { detail };
     crate::diagnostics::record_internal_error(error_id, detail.clone());
     let key = match code {
         Code::Aborted => "server-error-conflict-reference",
@@ -152,40 +168,160 @@ fn recorded_status(code: Code, _label: &str, detail: String) -> Status {
         Code::Unknown => "server-error-unknown-reference",
         _ => "server-error-internal-reference",
     };
-    let mut status = crate::i18n::status_args(code, key, &[("reference", error_id.to_string()), ("detail", detail.clone())]);
+    let mut status = crate::i18n::status_args(code, key, &[("reference", error_id.to_string()), ("detail", shown)]);
     status.set_source(std::sync::Arc::new(InternalErrorDetail(detail)));
     status
 }
 
-fn is_retryable_transaction_detail(detail: &str) -> bool {
-    database_message_starts_with(detail, "could not serialize access")
-        || detail.contains("SQLSTATE 40001")
-        || detail.contains("code: \"40001\"")
-        || database_message_starts_with(detail, "deadlock detected")
-        || detail.contains("SQLSTATE 40P01")
-        || detail.contains("code: \"40P01\"")
-}
+/// An error as PostgreSQL reports it, in whatever language the database speaks.
+#[cfg(test)]
+pub(crate) fn reported(code: &'static str, message: &'static str) -> sqlx::Error {
+    #[derive(Debug, thiserror::Error)]
+    #[error("{message}")]
+    struct Reported {
+        code: &'static str,
+        message: &'static str,
+    }
 
-fn database_message_starts_with(detail: &str, expected: &str) -> bool {
-    detail.rsplit_once(": ").map_or_else(
-        || detail.starts_with(expected),
-        |(_, database_message)| database_message.starts_with(expected),
-    )
+    impl sqlx::error::DatabaseError for Reported {
+        fn message(&self) -> &str {
+            self.message
+        }
+
+        fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+            Some(self.code.into())
+        }
+
+        fn as_error(&self) -> &(dyn Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn as_error_mut(&mut self) -> &mut (dyn Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn into_error(self: Box<Self>) -> Box<dyn Error + Send + Sync + 'static> {
+            self
+        }
+
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            sqlx::error::ErrorKind::Other
+        }
+    }
+
+    sqlx::Error::Database(Box::new(Reported { code, message }))
 }
 
 #[cfg(test)]
 mod tests {
+    use super::reported;
+
+    #[test]
+    fn the_sqlstate_decides_in_every_database_language_and_layer() {
+        for (code, message, expected) in [
+            ("40001", "nebolo možné serializovať prístup", tonic::Code::Aborted),
+            ("40P01", "zistené uviaznutie", tonic::Code::Aborted),
+            ("55P03", "ruším príkaz, zámok nebol voľný včas", tonic::Code::DeadlineExceeded),
+            // The same English words under another SQLSTATE mean nothing.
+            ("23514", "could not serialize access", tonic::Code::Internal),
+            ("P0001", "deadlock detected", tonic::Code::Internal),
+            ("57014", "canceling statement due to lock timeout", tonic::Code::Internal),
+        ] {
+            let error = || reported(code, message);
+            let wrapped = || anyhow::Error::new(error()).context("Loading document failed");
+            for status in [
+                super::internal(error()),
+                super::internal_with("Failed to save the row", error()),
+                super::database(error()),
+                super::from_error(&error()),
+                super::from_error(anyhow::Error::new(error()).as_ref()),
+                super::from_error(wrapped().as_ref()),
+                super::internal(sqlx::migrate::MigrateError::ExecuteMigration(error(), 1)),
+            ] {
+                assert_eq!(status.code(), expected, "{code}: {status:?}");
+                let recorded = std::error::Error::source(&status).unwrap().to_string();
+                assert_eq!(recorded.ends_with(message), expected != tonic::Code::Aborted, "{recorded}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_client_sees_the_sqlstate_and_never_the_words_of_the_database() {
+        let words = "nebolo možné zmeniť tabuľku \"firma\".\"c_17\"";
+        for (code, label) in [
+            ("40001", "Concurrent database transaction conflict"),
+            ("40P01", "Concurrent database transaction conflict"),
+            ("42P01", "Internal server error"),
+        ] {
+            let error = || reported(code, words);
+            let migration = sqlx::migrate::MigrateError::ExecuteMigration(error(), 1);
+            let import = anyhow::Error::new(error()).context("Import failed");
+            for (status, context) in [
+                (super::internal(error()), ""),
+                (super::internal_with("Failed to update the row", error()), "Failed to update the row: "),
+                (super::internal(migration), "while executing migration 1: "),
+                (super::from_error(import.as_ref()), "Import failed: "),
+            ] {
+                let (shown, reference) = status.message().split_once(" (reference: ").unwrap();
+                assert_eq!(shown, format!("{label}: {context}error returned from database: SQLSTATE {code}"));
+                uuid::Uuid::parse_str(reference.trim_end_matches(')')).unwrap();
+                // The client translates the message from these arguments.
+                let arguments = status.metadata().get_bin("kompress-message-args-bin").unwrap().to_bytes().unwrap();
+                assert!(!String::from_utf8(arguments.to_vec()).unwrap().contains("c_17"));
+                // Another layer does not bring the words back.
+                assert_eq!(super::internal_with("Import failed", status.clone()).message(), status.message());
+                let recorded = std::error::Error::source(&status).unwrap().to_string();
+                if code == "42P01" {
+                    assert!(recorded.ends_with(words));
+                } else {
+                    // The record of a conflict has no words, and neither has text made of the whole status.
+                    assert_eq!(recorded, format!("{context}error returned from database: SQLSTATE {code}"));
+                    assert!(!format!("{status} {status:?}").contains("c_17"));
+                }
+            }
+        }
+        let waited = super::internal_with("Failed to update the row", reported("55P03", words));
+        assert_eq!(
+            waited.message(),
+            "Another change of the tables or of the same data is still running. Try again in a moment."
+        );
+    }
+
+    #[test]
+    fn words_alone_never_make_a_failure_pass() {
+        for detail in [
+            "Failed to save the row: deadlock detected",
+            "could not serialize access due to concurrent update",
+            "database error SQLSTATE 40001",
+            "canceling statement due to lock timeout",
+            "pool timed out while waiting for an open connection",
+        ] {
+            assert_eq!(super::internal(detail).code(), tonic::Code::Internal, "{detail}");
+            let raw = tonic::Status::internal(detail);
+            assert_eq!(super::from_error(&raw).code(), tonic::Code::Internal, "{detail}");
+        }
+    }
+
     #[test]
     fn a_long_wait_is_explained_and_is_no_internal_error() {
-        for (detail, message) in [
-            ("pool timed out while waiting for an open connection", "The server is busy with other requests."),
-            ("Failed to fetch tables: pool timed out while waiting for an open connection", "The server is busy with other requests."),
+        let locked = || reported("55P03", "canceling statement due to lock timeout");
+        for (status, message, detail) in [
             (
-                "Failed to lock module selection: error returned from database: canceling statement due to lock timeout",
+                super::internal(sqlx::Error::PoolTimedOut),
+                "The server is busy with other requests.",
+                "pool timed out while waiting for an open connection",
+            ),
+            (
+                super::internal_with("Failed to fetch tables", sqlx::Error::PoolTimedOut),
+                "The server is busy with other requests.",
+                "Failed to fetch tables: pool timed out while waiting for an open connection",
+            ),
+            (
+                super::internal_with("Failed to lock module selection", locked()),
                 "Another change of the tables or of the same data is still running.",
+                "Failed to lock module selection: error returned from database: canceling statement due to lock timeout",
             ),
         ] {
-            let status = super::internal(detail);
             assert_eq!(status.code(), tonic::Code::DeadlineExceeded, "{detail}");
             assert!(status.message().starts_with(message), "{}", status.message());
             assert!(!status.message().contains("timed out") && !status.message().contains("reference"));
@@ -196,6 +332,37 @@ mod tests {
         }
         let structured = super::from_error(&sqlx::Error::PoolTimedOut);
         assert_eq!(structured.code(), tonic::Code::DeadlineExceeded);
+    }
+
+    #[test]
+    fn a_recorded_failure_keeps_its_kind_inside_other_errors() {
+        for error in [reported("40001", "zmena"), sqlx::Error::PoolTimedOut, sqlx::Error::PoolClosed] {
+            let original = super::internal(error);
+            for again in [
+                super::internal(original.clone()),
+                super::internal_with("Failed to load the table", original.clone()),
+                super::internal(sqlx::Error::Decode(original.clone().into())),
+                super::from_error(anyhow::Error::new(original.clone()).context("Search rebuild failed").as_ref()),
+            ] {
+                assert_eq!(again.code(), original.code());
+                assert_eq!(again.message(), original.message());
+            }
+        }
+    }
+
+    #[test]
+    fn a_cause_is_written_once() {
+        let error = || reported("42601", "syntaktická chyba");
+        let once = "error returned from database: syntaktická chyba";
+        let wrapped = anyhow::Error::new(error()).context("Loading document failed");
+        for (status, detail) in [
+            (super::internal(error()), once.to_string()),
+            (super::from_error(&error()), once.to_string()),
+            (super::internal_with("Import failed", error()), format!("Import failed: {once}")),
+            (super::from_error(wrapped.as_ref()), format!("Loading document failed: {once}")),
+        ] {
+            assert_eq!(std::error::Error::source(&status).unwrap().to_string(), detail);
+        }
     }
 
     #[test]
@@ -234,6 +401,10 @@ mod tests {
             super::from_error(error.as_ref()).code(),
             tonic::Code::NotFound
         );
+        // Here the server says that its own work failed.
+        let failed = super::internal_with("Loading the table failed", tonic::Status::not_found("Table not found"));
+        assert_eq!(failed.code(), tonic::Code::Internal);
+        assert!(failed.message().contains("Loading the table failed: Table not found"));
     }
 
     #[test]
@@ -282,17 +453,18 @@ mod tests {
 
     #[test]
     fn internal_causes_survive_in_process_and_grpc_responses() {
-        for (detail, code) in [
+        for (status, detail, code) in [
             (
+                super::internal("Profile cleanup failed: database relation is missing"),
                 "Profile cleanup failed: database relation is missing",
                 tonic::Code::Internal,
             ),
             (
-                "Profile cleanup failed: deadlock detected",
+                super::internal_with("Profile cleanup failed", reported("40P01", "deadlock detected")),
+                "Profile cleanup failed: error returned from database: SQLSTATE 40P01",
                 tonic::Code::Aborted,
             ),
         ] {
-            let status = super::internal(detail);
             assert_eq!(status.code(), code);
             assert_eq!(
                 std::error::Error::source(&status).unwrap().to_string(),

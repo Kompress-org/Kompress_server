@@ -61,7 +61,7 @@ pub async fn get_profile_details(
 
     let schema = crate::catalog::repo::profiles::id_by_name(db_pool, &profile_name)
         .await
-        .map_err(|e| crate::error::internal(format!("Failed to fetch profile: {}", e)))?;
+        .map_err(|e| crate::error::internal_with("Failed to fetch profile", e))?;
 
     let schema_id = schema.ok_or_else(|| {
         crate::i18n::status_args(
@@ -105,7 +105,7 @@ pub async fn get_profile_details(
     )
     .fetch_all(db_pool)
     .await
-    .map_err(|e| crate::error::internal(format!("Failed to fetch tables: {}", e)))?;
+    .map_err(|e| crate::error::internal_with("Failed to fetch tables", e))?;
 
     // Same rule as the profile tree: a data role sees what it may read or bulk
     // transfer, and nothing else.
@@ -206,14 +206,14 @@ pub async fn get_profile_details(
     )
     .fetch_all(db_pool)
     .await
-    .map_err(|e| crate::error::internal(format!("Failed to fetch scripts: {}", e)))?;
+    .map_err(|e| crate::error::internal_with("Failed to fetch scripts", e))?;
 
     // Scripts are kept in real column names, which mean nothing outside the
     // server, so each is put back into the aliases its columns carry now.
     let mut naming_tx = db_pool
         .begin()
         .await
-        .map_err(|e| crate::error::internal(format!("Failed to read column names: {}", e)))?;
+        .map_err(|e| crate::error::internal_with("Failed to read column names", e))?;
     let mut scripts_by_table: HashMap<i64, Vec<ScriptInfo>> = HashMap::new();
     let mut naming_by_table: HashMap<i64, ScriptNaming> = HashMap::new();
     for rec in script_records {
@@ -245,7 +245,7 @@ pub async fn get_profile_details(
     naming_tx
         .rollback()
         .await
-        .map_err(|e| crate::error::internal(format!("Failed to read column names: {}", e)))?;
+        .map_err(|e| crate::error::internal_with("Failed to read column names", e))?;
 
     let projection_rows = sqlx::query!(
         r#"SELECT output.table_definition_id, output.display_name,
@@ -260,7 +260,7 @@ pub async fn get_profile_details(
     )
     .fetch_all(db_pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load projection behavior: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Failed to load projection behavior", error))?;
     let mut projections_by_table = HashMap::<i64, Vec<(String, String, String, LinkMode, bool)>>::new();
     for projection in projection_rows {
         let mode = crate::table_definition::models::parse_link_mode(projection.mode)?;
@@ -283,9 +283,7 @@ pub async fn get_profile_details(
         )
         .await
         .map_err(|error| {
-            crate::error::internal(format!(
-                "Failed to load generated column provenance: {error}"
-            ))
+            crate::error::internal_with("Failed to load generated column provenance", error)
         })?;
     let column_id_rows = sqlx::query!(
         r#"SELECT table_definition_id, id, ordinal, physical_name, display_name, field_type,
@@ -296,7 +294,7 @@ pub async fn get_profile_details(
     )
     .fetch_all(db_pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load column identities: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Failed to load column identities", error))?;
     let mut column_behaviors_by_table = HashMap::<i64, HashMap<String, (i64, bool)>>::new();
     let mut column_ordinals = HashMap::<(i64, String), i32>::new();
     let mut column_public_names = HashMap::new();
@@ -350,7 +348,7 @@ pub async fn get_profile_details(
     .fetch_all(db_pool)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to load option vocabularies: {error}"))
+        crate::error::internal_with("Failed to load option vocabularies", error)
     })?;
     let mut option_values_by_column = HashMap::<i64, Vec<String>>::new();
     for row in option_vocabulary_rows {

@@ -329,9 +329,7 @@ pub(crate) async fn definition(
             .execute(&mut **tx)
             .await
             .map_err(|error| {
-                crate::error::internal(format!(
-                    "Failed to lock profile accounting definition: {error}"
-                ))
+                crate::error::internal_with("Failed to lock profile accounting definition", error)
             })?;
         if definition.accounting {
             crate::modules::accounting::require_account_catalog(tx, schema_id).await?;
@@ -349,7 +347,7 @@ pub(crate) async fn definition(
             .fetch_one(&mut **tx)
             .await
             .map_err(|error| {
-                crate::error::internal(format!("Accounting definition lookup failed: {error}"))
+                crate::error::internal_with("Accounting definition lookup failed", error)
             })?;
             if exists {
                 return Err(crate::i18n::status(
@@ -441,15 +439,13 @@ async fn before_delete(
     )
     .fetch_one(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Account catalogue lookup failed: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Account catalogue lookup failed", error))?;
     if is_account_catalog {
         sqlx::query!("SELECT pg_advisory_xact_lock($1, hashtext($2))", PROFILE_ACCOUNTING_LOCK_NAMESPACE, profile_name)
             .execute(&mut **tx)
             .await
             .map_err(|error| {
-                crate::error::internal(format!(
-                    "Failed to lock profile accounting definition: {error}"
-                ))
+                crate::error::internal_with("Failed to lock profile accounting definition", error)
             })?;
 
         let dependencies = sqlx::query_scalar!(
@@ -464,7 +460,7 @@ async fn before_delete(
         .fetch_all(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Accounting dependency lookup failed: {error}"))
+            crate::error::internal_with("Accounting dependency lookup failed", error)
         })?;
         if !dependencies.is_empty() {
             let dependencies = dependencies
@@ -486,7 +482,7 @@ async fn before_delete(
         .execute(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Account catalogue cleanup failed: {error}"))
+            crate::error::internal_with("Account catalogue cleanup failed", error)
         })?;
 
     Ok(())

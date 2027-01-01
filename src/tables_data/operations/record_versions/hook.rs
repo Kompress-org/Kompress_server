@@ -211,7 +211,7 @@ pub(crate) async fn rename_columns(
         if edits.is_empty() {
             continue;
         }
-        let source = apply_edits(&script, edits).map_err(internal)?;
+        let source = apply_edits(&script, edits).map_err(|error| internal(error.to_string()))?;
         if source.len() > 4096 {
             return Err(invalid());
         }
@@ -264,8 +264,8 @@ fn fired(script: &str, bindings: &Bindings, changes: &Changes) -> Result<BTreeSe
     if referenced.iter().ne(bindings.keys()) {
         return Err(invalid());
     }
-    let initial_script = apply_edits(script, before).map_err(internal)?;
-    let settled_script = apply_edits(script, after).map_err(internal)?;
+    let initial_script = apply_edits(script, before).map_err(|error| internal(error.to_string()))?;
+    let settled_script = apply_edits(script, after).map_err(|error| internal(error.to_string()))?;
     steel_decimal::FunctionRegistry::register_all(&mut engine);
     common::steel::money::register(&mut engine);
     let insert = values.values().all(|change| change.initial.is_none());

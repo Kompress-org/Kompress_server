@@ -21,4 +21,8 @@ pub enum AnalyticsError {
     DeadlineExceeded(String),
     #[error("{0}")]
     Internal(String),
+    /// The catalog could not be read. Keeps the database error itself, because
+    /// its text does not tell a long wait from a real failure.
+    #[error("{0:#}")]
+    Catalog(anyhow::Error),
 }

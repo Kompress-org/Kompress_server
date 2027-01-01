@@ -153,7 +153,7 @@ pub(super) async fn insert(
 }
 
 fn db(error: sqlx::Error) -> Status {
-    crate::error::internal(format!("Conversion storage: {error}"))
+    crate::error::internal_with("Conversion storage", error)
 }
 fn json_error(error: serde_json::Error) -> Status {
     crate::error::internal(format!("Conversion metadata: {error}"))

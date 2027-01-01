@@ -301,7 +301,7 @@ async fn related_allowed_ids(
         .bind(&revisions)
         .fetch_all(pool)
         .await
-        .map_err(|error| Status::internal(format!("Child search failed: {error}")))?;
+        .map_err(|error| crate::error::internal_with("Child search failed", error))?;
         intersect_allowed_ids(&mut allowed, ids.into_iter().collect());
     }
     Ok(allowed)
@@ -329,7 +329,7 @@ async fn count_validated_candidates(
         .fetch_one(pool)
         .await
         .map_err(|error| {
-            Status::internal(format!("Current search count validation failed: {error}"))
+            crate::error::internal_with("Current search count validation failed", error)
         })?
     };
     u64::try_from(current_count)
@@ -378,7 +378,7 @@ async fn fetch_ordered_rows(
         .bind(offset as i64)
         .fetch_all(pool)
         .await
-        .map_err(|e| Status::internal(format!("DB query for default results failed: {}", e)))?;
+        .map_err(|e| crate::error::internal_with("DB query for default results failed", e))?;
 
     rows.into_iter()
         .map(|row| -> Result<FoundRow, Status> {
@@ -460,9 +460,7 @@ async fn validate_search_candidates(
             .fetch_all(pool)
             .await
             .map_err(|error| {
-                Status::internal(format!(
-                    "Current search candidate validation failed: {error}"
-                ))
+                crate::error::internal_with("Current search candidate validation failed", error)
             })?;
         for (row_id, row_revision) in valid_rows {
             valid.insert(CandidateKey { table_name: table_name.to_string(), row_id, row_revision });
@@ -571,7 +569,7 @@ async fn fetch_ordered_candidate_rows(
         .bind(offset as i64)
         .fetch_all(pool)
         .await
-        .map_err(|e| Status::internal(format!("Ordered search query failed: {}", e)))?;
+        .map_err(|e| crate::error::internal_with("Ordered search query failed", e))?;
 
     rows.into_iter()
         .map(|row| -> Result<FoundRow, Status> {

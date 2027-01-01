@@ -314,7 +314,7 @@ pub async fn validate_source(
 }
 
 fn db(error: sqlx::Error) -> Status {
-    crate::error::internal(format!("Conversion record: {error}"))
+    crate::error::internal_with("Conversion record", error)
 }
 
 #[cfg(test)]

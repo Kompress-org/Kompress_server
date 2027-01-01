@@ -68,7 +68,7 @@ pub(crate) async fn execute_set_column_option_aliases(
     )
     .await
     .and_then(crate::catalog::repo::required)
-    .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Table lookup failed", error))?;
     crate::catalog::shared::features::require(
         &mut **tx,
         resolved.table_definition_id,
@@ -101,7 +101,7 @@ pub(crate) async fn execute_set_column_option_aliases(
     )
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Column lookup failed: {error}")))?
+    .map_err(|error| crate::error::internal_with("Column lookup failed", error))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-34d7f8032b81"))?;
     let field_type = crate::table_definition::models::decode_field_type(&column.field_type, "field_type")
         .map_err(|error| crate::error::internal(format!("Invalid column metadata: {error}")))?;
@@ -123,7 +123,7 @@ pub(crate) async fn execute_set_column_option_aliases(
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to load current option aliases: {error}"))
+        crate::error::internal_with("Failed to load current option aliases", error)
     })?;
     let old_overrides = old_override_rows
         .into_iter()
@@ -210,7 +210,7 @@ pub(crate) async fn execute_set_column_option_aliases(
     .execute(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to replace option aliases: {error}"))
+        crate::error::internal_with("Failed to replace option aliases", error)
     })?;
     for alias in &aliases {
         sqlx::query!(
@@ -225,7 +225,7 @@ pub(crate) async fn execute_set_column_option_aliases(
         .execute(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to store option alias: {error}"))
+            crate::error::internal_with("Failed to store option alias", error)
         })?;
     }
 
@@ -270,7 +270,7 @@ pub(crate) async fn execute_set_column_option_aliases(
     )
     .fetch_one(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to update table revision: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Failed to update table revision", error))?;
     Ok(SetColumnOptionAliasesResponse {
         success: true,
         message: crate::i18n::text_args(

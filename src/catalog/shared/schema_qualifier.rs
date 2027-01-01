@@ -20,7 +20,7 @@ where
 {
     let resolved = crate::catalog::repo::tables::find_visible(executor, profile_name, table_name)
         .await
-        .map_err(|e| crate::error::internal(format!("Schema lookup failed: {}", e)))?;
+        .map_err(|e| crate::error::internal_with("Schema lookup failed", e))?;
 
     Ok(match resolved {
         Some(table) => format!(

@@ -49,7 +49,7 @@ impl SearchAdminService {
     async fn wait_for_rebuild(
         &self,
         command: impl FnOnce(
-            oneshot::Sender<Result<crate::search::RebuildResult, String>>,
+            oneshot::Sender<anyhow::Result<crate::search::RebuildResult>>,
         ) -> crate::search::IndexCommand,
     ) -> Result<crate::search::RebuildResult, Status> {
         let (completion_tx, completion_rx) = oneshot::channel();
@@ -60,7 +60,7 @@ impl SearchAdminService {
         completion_rx
             .await
             .map_err(|_| crate::error::unavailable("Search indexer stopped during rebuild"))?
-            .map_err(|error| crate::error::internal(format!("Search rebuild failed: {error}")))
+            .map_err(|error| crate::error::from_error(error.context("Search rebuild failed").as_ref()))
     }
 }
 
@@ -103,7 +103,7 @@ impl SearchAdmin for SearchAdminService {
         )
         .await?;
         let mut tx = self.db_pool.begin().await.map_err(|error| {
-            crate::error::internal(format!("Failed to begin search reindex request: {error}"))
+            crate::error::internal_with("Failed to begin search reindex request", error)
         })?;
         let queued_rows = crate::search::enqueue_search_index_rows_for_profile(
             &mut tx,
@@ -113,10 +113,10 @@ impl SearchAdmin for SearchAdminService {
         )
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to queue search reindex chunk: {error}"))
+            crate::error::internal_with("Failed to queue search reindex chunk", error)
         })?;
         tx.commit().await.map_err(|error| {
-            crate::error::internal(format!("Failed to commit search reindex request: {error}"))
+            crate::error::internal_with("Failed to commit search reindex request", error)
         })?;
         Ok(Response::new(ReindexResponse {
             row_count: queued_rows,

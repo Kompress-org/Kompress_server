@@ -305,7 +305,7 @@ async fn post_journal_changes(
     )
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to persist journal indexing job: {}", error))
+        crate::error::internal_with("Failed to persist journal indexing job", error)
     })?;
 
     Ok(journal_id)
@@ -349,7 +349,7 @@ pub(crate) async fn close_journal_in_transaction(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to load journal close state: {}", error))
+        crate::error::internal_with("Failed to load journal close state", error)
     })?
     .ok_or_else(|| {
         crate::i18n::status_args(
@@ -369,7 +369,7 @@ pub(crate) async fn close_journal_in_transaction(
         .fetch_one(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to verify journal balance: {error}"))
+            crate::error::internal_with("Failed to verify journal balance", error)
         })?;
         if !balanced {
             return Err(crate::i18n::status_args(
@@ -402,7 +402,7 @@ pub(crate) async fn close_journal_in_transaction(
     )
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to persist journal indexing job: {}", error))
+        crate::error::internal_with("Failed to persist journal indexing job", error)
     })?;
 
     Ok(())
@@ -441,7 +441,7 @@ pub(crate) async fn reopen_journal_in_transaction(
     )
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load journal state: {error}")))?
+    .map_err(|error| crate::error::internal_with("Failed to load journal state", error))?
     .ok_or_else(|| {
         crate::i18n::status_args(
             tonic::Code::NotFound,
@@ -474,7 +474,7 @@ pub(crate) async fn reopen_journal_in_transaction(
     )
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to persist journal indexing job: {error}"))
+        crate::error::internal_with("Failed to persist journal indexing job", error)
     })?;
     Ok(())
 }
@@ -513,7 +513,7 @@ pub(crate) async fn journal_id_for_source(
     .fetch_optional(db_pool)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to resolve journal for source row: {error}"))
+        crate::error::internal_with("Failed to resolve journal for source row", error)
     })
 }
 
@@ -570,7 +570,7 @@ pub async fn search_journals(
     .bind(account.as_ref())
     .fetch_one(db_pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to count journals: {}", error)))?;
+    .map_err(|error| crate::error::internal_with("Failed to count journals", error))?;
     // Descending pages start above every id, so an empty cursor means "from the newest".
     let (cursor, order) = if request.newest_first {
         (
@@ -618,7 +618,7 @@ pub async fn search_journals(
     .bind(fetch_limit)
     .fetch_all(db_pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to search journals: {}", error)))?;
+    .map_err(|error| crate::error::internal_with("Failed to search journals", error))?;
 
     let mut journals = rows
         .into_iter()
@@ -669,7 +669,7 @@ pub async fn get_accounting_status(
     .fetch_one(db_pool)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to calculate accounting status: {}", error))
+        crate::error::internal_with("Failed to calculate accounting status", error)
     })?;
 
     Ok(AccountingStatus {
@@ -707,7 +707,7 @@ pub async fn list_unbalanced_journals(
     .fetch_one(db_pool)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to count unbalanced journals: {}", error))
+        crate::error::internal_with("Failed to count unbalanced journals", error)
     })?;
     let rows = sqlx::query_as!(
         UnbalancedJournalRow,
@@ -741,7 +741,7 @@ pub async fn list_unbalanced_journals(
     .fetch_all(db_pool)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to list unbalanced journals: {}", error))
+        crate::error::internal_with("Failed to list unbalanced journals", error)
     })?;
 
     let mut journals = rows
@@ -811,7 +811,7 @@ async fn soft_delete_journal_line_attempt(
     )
     .fetch_optional(&mut *tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to lock journal line: {error}")))?
+    .map_err(|error| crate::error::internal_with("Failed to lock journal line", error))?
     .ok_or_else(|| {
         crate::i18n::status_args(
             tonic::Code::NotFound,
@@ -866,7 +866,7 @@ async fn soft_delete_journal_line_attempt(
     )
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to persist journal indexing job: {}", error))
+        crate::error::internal_with("Failed to persist journal indexing job", error)
     })?;
 
     write_transaction::commit(tx, actor).await
@@ -995,7 +995,7 @@ async fn correct_journal_attempt(
     )
     .fetch_optional(&mut *tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to lock journal: {error}")))?
+    .map_err(|error| crate::error::internal_with("Failed to lock journal", error))?
     .ok_or_else(|| {
         crate::i18n::status_args(
             tonic::Code::NotFound,
@@ -1043,7 +1043,7 @@ async fn correct_journal_attempt(
         )
         .fetch_optional(&mut *tx)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to lock original line: {error}")))?
+        .map_err(|error| crate::error::internal_with("Failed to lock original line", error))?
         .ok_or_else(|| {
             crate::i18n::status_args(
                 tonic::Code::NotFound,
@@ -1156,9 +1156,7 @@ async fn correct_journal_attempt(
         .fetch_one(&mut *tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!(
-                "Failed to verify corrected journal balance: {error}"
-            ))
+            crate::error::internal_with("Failed to verify corrected journal balance", error)
         })?;
         if !balanced {
             return Err(crate::i18n::status(
@@ -1187,7 +1185,7 @@ async fn correct_journal_attempt(
     )
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to persist journal indexing job: {error}"))
+        crate::error::internal_with("Failed to persist journal indexing job", error)
     })?;
     write_transaction::commit(tx, Some(corrected_by_user_id)).await
 }
@@ -1399,7 +1397,7 @@ async fn lock_mutable_journal(
     )
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to lock journal: {}", error)))?
+    .map_err(|error| crate::error::internal_with("Failed to lock journal", error))?
     .ok_or_else(|| {
         crate::i18n::status_args(
             tonic::Code::NotFound,
@@ -1431,7 +1429,7 @@ async fn next_line_number(
     )
     .fetch_one(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to number journal line: {}", error)))
+    .map_err(|error| crate::error::internal_with("Failed to number journal line", error))
 }
 
 async fn load_journal(
@@ -1461,7 +1459,7 @@ async fn load_journal(
     )
     .fetch_optional(db_pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load journal: {}", error)))?
+    .map_err(|error| crate::error::internal_with("Failed to load journal", error))?
     .ok_or_else(|| {
         crate::i18n::status_args(
             tonic::Code::NotFound,
@@ -1503,7 +1501,7 @@ async fn load_journal(
     .bind(relations.schema_id())
     .fetch_all(db_pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load journal lines: {}", error)))?;
+    .map_err(|error| crate::error::internal_with("Failed to load journal lines", error))?;
 
     let mut connection = db_pool.acquire().await.map_err(crate::error::internal)?;
     let account_paths = load_account_numbers(&mut connection, &accounts).await?;
@@ -1745,7 +1743,7 @@ fn optional_date_text(
 }
 
 fn row_error(error: sqlx::Error) -> Status {
-    crate::error::internal(format!("Failed to read journal: {}", error))
+    crate::error::internal_with("Failed to read journal", error)
 }
 
 fn journal_conversion_request(
@@ -1830,7 +1828,7 @@ pub(super) async fn reserve_journal_line_id(
     sqlx::query_scalar!(r#"SELECT nextval(pg_get_serial_sequence('journal_lines', 'id')) AS "id!""#)
     .fetch_one(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to reserve journal line: {error}")))
+    .map_err(|error| crate::error::internal_with("Failed to reserve journal line", error))
 }
 
 fn journal_money(
@@ -1881,7 +1879,7 @@ pub(super) fn journal_mutation_error(action: &str, error: sqlx::Error) -> Status
             .unwrap_or_else(|| "Journal is closed".to_string());
         Status::failed_precondition(message)
     } else {
-        crate::error::internal(format!("Failed to {}: {}", action, error))
+        crate::error::internal_with(format!("Failed to {}", action), error)
     }
 }
 
@@ -1897,12 +1895,12 @@ fn create_journal_error(journal_name: &str, error: sqlx::Error) -> Status {
             &[("v0", format!("{}", journal_name))],
         )
     } else {
-        crate::error::internal(format!("Failed to create journal: {}", error))
+        crate::error::internal_with("Failed to create journal", error)
     }
 }
 
 fn journal_search_row_error(error: sqlx::Error) -> Status {
-    crate::error::internal(format!("Failed to read journal search result: {}", error))
+    crate::error::internal_with("Failed to read journal search result", error)
 }
 
 #[cfg(test)]

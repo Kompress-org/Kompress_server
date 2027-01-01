@@ -507,7 +507,7 @@ fn invalid(detail: impl Into<String>) -> Status {
 }
 
 fn read_error(error: sqlx::Error) -> Status {
-    crate::error::internal(format!("Failed to read carry-forward tables: {error}"))
+    crate::error::internal_with("Failed to read carry-forward tables", error)
 }
 
 #[derive(Debug)]
@@ -531,13 +531,11 @@ impl<T> StoredValue<T> {
 }
 
 fn stored_amount_read_error(error: sqlx::Error) -> Status {
-    crate::error::internal(format!("Failed to read stored money: {error}"))
+    crate::error::internal_with("Failed to read stored money", error)
 }
 
 fn write_error(error: sqlx::Error) -> Status {
-    crate::error::internal(format!(
-        "Failed to store carry-forward allocations: {error}"
-    ))
+    crate::error::internal_with("Failed to store carry-forward allocations", error)
 }
 
 fn add(total: &mut IsoMoney, amount: IsoMoney) -> Result<(), Status> {

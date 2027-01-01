@@ -27,17 +27,17 @@ pub async fn get_table_scripts(
     let mut naming_tx = db_pool
         .begin()
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to read column names: {error}")))?;
+        .map_err(|error| crate::error::internal_with("Failed to read column names", error))?;
     let naming = ScriptNaming::load(&mut naming_tx, schema_id, table_definition_id).await?;
     naming_tx
         .rollback()
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to read column names: {error}")))?;
+        .map_err(|error| crate::error::internal_with("Failed to read column names", error))?;
 
     let scripts = get_scripts_for_table(db_pool, schema_id, &resolved.table_name)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to fetch table scripts: {error}"))
+            crate::error::from_error(error.context("Failed to fetch table scripts").as_ref())
         })?;
 
     let mut stored_scripts = Vec::with_capacity(scripts.len());
@@ -45,10 +45,8 @@ pub async fn get_table_scripts(
         let dependencies = get_dependencies_for_script(db_pool, script.id)
             .await
             .map_err(|error| {
-                crate::error::internal(format!(
-                    "Failed to fetch dependencies for script {}: {error}",
-                    script.id
-                ))
+                let context = format!("Failed to fetch dependencies for script {}", script.id);
+                crate::error::from_error(error.context(context).as_ref())
             })?;
 
         let mut response_dependencies = Vec::with_capacity(dependencies.len());

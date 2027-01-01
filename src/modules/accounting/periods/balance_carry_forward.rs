@@ -200,7 +200,7 @@ async fn calculate_open_period_denomination_balances(
     )))
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load account currencies: {error}")))?
+    .map_err(|error| crate::error::internal_with("Failed to load account currencies", error))?
     .into_iter()
     .collect::<BTreeMap<_, _>>();
     let paths_to_currencies = account_paths
@@ -270,9 +270,7 @@ async fn calculate_open_period_denomination_balances(
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to aggregate source denomination activity: {error}"
-        ))
+        crate::error::internal_with("Failed to aggregate source denomination activity", error)
     })?;
     for row in rows {
         let account_id = row.account_id;
@@ -315,9 +313,10 @@ async fn calculate_open_period_denomination_balances(
         .fetch_all(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!(
-                "Failed to aggregate source opening denomination activity: {error}"
-            ))
+            crate::error::internal_with(
+                "Failed to aggregate source opening denomination activity",
+                error,
+            )
         })?;
         for row in rows {
             let account_id = row.account_id;
@@ -404,7 +403,7 @@ async fn load_closed_balance_rows(
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to load source account balances: {error}"))
+        crate::error::internal_with("Failed to load source account balances", error)
     })?;
     let rows = rows
         .into_iter()
@@ -461,9 +460,7 @@ async fn load_closed_denomination_balance_rows(
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to load source denomination balances: {error}"
-        ))
+        crate::error::internal_with("Failed to load source denomination balances", error)
     })?;
     rows.into_iter()
         .map(|row| {
@@ -602,9 +599,7 @@ async fn calculate_open_period_balances(
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to aggregate source period activity: {error}"
-        ))
+        crate::error::internal_with("Failed to aggregate source period activity", error)
     })?;
     for row in rows {
         let account_id = row.account_id;
@@ -640,9 +635,7 @@ async fn calculate_open_period_balances(
         .fetch_all(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!(
-                "Failed to aggregate source opening activity: {error}"
-            ))
+            crate::error::internal_with("Failed to aggregate source opening activity", error)
         })?;
         for row in rows {
             let account_id = row.account_id;
@@ -822,9 +815,7 @@ pub(crate) async fn load_account_denomination_currencies(
     .await
     .map(|rows| rows.into_iter().collect())
     .map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to load target account denomination currencies: {error}"
-        ))
+        crate::error::internal_with("Failed to load target account denomination currencies", error)
     })
 }
 
@@ -927,7 +918,7 @@ async fn account_denomination_currency(
     .bind(segments.as_str())
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to locate account currency: {error}")))?
+    .map_err(|error| crate::error::internal_with("Failed to locate account currency", error))?
     .ok_or_else(|| {
         crate::i18n::status_args(
             tonic::Code::NotFound,
@@ -980,7 +971,7 @@ pub(crate) async fn load_period_context(
     )
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load accounting period: {error}")))?
+    .map_err(|error| crate::error::internal_with("Failed to load accounting period", error))?
     .ok_or_else(|| {
         crate::i18n::status_args(
             tonic::Code::NotFound,
@@ -1037,7 +1028,7 @@ pub(crate) async fn lock_carry_forward_rules(
         .execute(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to lock carry-forward rules: {error}"))
+            crate::error::internal_with("Failed to lock carry-forward rules", error)
         })?;
     Ok(())
 }
@@ -1099,19 +1090,15 @@ pub(crate) fn zero_money(currency: &str) -> Result<IsoMoney, Status> {
 }
 
 pub(crate) fn row_error(error: sqlx::Error) -> Status {
-    crate::error::internal(format!("Failed to read opening balance data: {error}"))
+    crate::error::internal_with("Failed to read opening balance data", error)
 }
 
 pub(crate) fn internal_start(error: sqlx::Error) -> Status {
-    crate::error::internal(format!(
-        "Failed to start opening balance transaction: {error}"
-    ))
+    crate::error::internal_with("Failed to start opening balance transaction", error)
 }
 
 pub(crate) fn internal_commit(error: sqlx::Error) -> Status {
-    crate::error::internal(format!(
-        "Failed to commit opening balance transaction: {error}"
-    ))
+    crate::error::internal_with("Failed to commit opening balance transaction", error)
 }
 
 #[cfg(test)]

@@ -8,10 +8,8 @@ mod metadata;
 mod permission;
 mod projections;
 
-/// Records the detail server-side; the client only ever sees the fixed status.
-fn internal(detail: impl std::fmt::Display) -> tonic::Status {
-    crate::error::internal(detail)
-}
+use crate::error::internal;
+
 fn invalid<E>(_: E) -> tonic::Status {
     crate::i18n::status(tonic::Code::InvalidArgument, "server-e93704aa225b")
 }

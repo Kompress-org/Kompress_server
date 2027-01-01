@@ -66,10 +66,10 @@ pub(crate) async fn create_catalog_entry(
             .execute(&mut **tx)
             .await
             .map_err(|error| {
-                crate::error::internal(format!(
-                    "Failed to insert default validation rule for column {}: {error}",
-                    column.display_name
-                ))
+                crate::error::internal_with(
+                    format!("Failed to insert default validation rule for column {}", column.display_name),
+                    error,
+                )
             })?;
         }
     }
@@ -111,7 +111,7 @@ pub(crate) async fn reserve_catalog_entry(
         }) {
             return crate::i18n::status(tonic::Code::AlreadyExists, "server-f6d23c125538");
         }
-        crate::error::internal(format!("Database error: {error}"))
+        crate::error::internal_with("Database error", error)
     })?;
 
     Ok(table_definition_id)
@@ -152,7 +152,7 @@ pub(crate) async fn insert_catalog_columns(
         )
         .fetch_one(&mut **tx)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to save column mapping: {error}")))?;
+        .map_err(|error| crate::error::internal_with("Failed to save column mapping", error))?;
         column_ids.insert(column.display_name.clone(), column_id);
     }
 

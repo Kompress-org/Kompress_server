@@ -280,7 +280,7 @@ async fn post_in_transaction<A: LedgerValue>(
         .execute(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to lock quantity ledger: {error}"))
+            crate::error::internal_with("Failed to lock quantity ledger", error)
         })?;
 
     if let Some(id) = entry.corrects_entry_id {
@@ -312,7 +312,7 @@ async fn post_in_transaction<A: LedgerValue>(
     .bind(&entry.name)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load current quantity: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Failed to load current quantity", error))?;
 
     let previous_balance = if let Some(previous) = previous {
         let previous_type_code: i16 = previous.try_get("quantity_type").map_err(|error| {
@@ -363,7 +363,7 @@ async fn post_in_transaction<A: LedgerValue>(
     .bind(entry.source.as_ref().and_then(|source| source.effect_index))
     .fetch_one(&mut **tx)
     .await
-    .map_err(crate::error::database_with("Failed to post quantity entry"))?;
+    .map_err(|error| crate::error::internal_with("Failed to post quantity entry", error))?;
     entry_from_row::<A>(relation.profile_name(), &row)
 }
 
@@ -589,7 +589,7 @@ async fn get_current<A: LedgerValue>(
     .bind(name)
     .fetch_optional(pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load current quantity: {error}")))?
+    .map_err(|error| crate::error::internal_with("Failed to load current quantity", error))?
     .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-b59b6fb95861", &[("v0", format!("{}", name))]))?;
     entry_from_row::<A>(relation.profile_name(), &row)
 }

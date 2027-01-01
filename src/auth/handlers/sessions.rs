@@ -52,7 +52,7 @@ pub async fn revoke_user_sessions(
             .await
             .map(|row| row.map(|row| (row.id, row.role)))
             .map_err(|error| {
-                crate::error::internal(format!("Failed to load target user: {error}"))
+                crate::error::internal_with("Failed to load target user", error)
             })?
             .ok_or_else(|| {
                 crate::i18n::status_args(

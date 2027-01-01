@@ -61,13 +61,13 @@ async fn commit_attempt(
     )
     .fetch_optional(&mut *transaction)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to lock import session: {error}")))?
+    .map_err(|error| crate::error::internal_with("Failed to lock import session", error))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-8336a818d8a7"))?;
     let (profile_name, status, inserted_rows) =
         (session.profile_name, session.status, session.inserted_rows);
     if status == super::ImportStatus::Committed {
         transaction.commit().await.map_err(|error| {
-            crate::error::internal(format!("Failed to finish committed import lookup: {error}"))
+            crate::error::internal_with("Failed to finish committed import lookup", error)
         })?;
         return Ok(CommitTableDataImportResponse {
             success: true,
@@ -86,7 +86,7 @@ async fn commit_attempt(
     .fetch_all(&mut *transaction)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to load staged table definitions: {error}"))
+        crate::error::internal_with("Failed to load staged table definitions", error)
     })?;
     let mut staged_table_names = HashSet::with_capacity(staged_definitions.len());
     for staged_definition in staged_definitions {
@@ -115,7 +115,7 @@ async fn commit_attempt(
         )
         .fetch_optional(&mut *transaction)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to lock import table definition: {error}")))?
+        .map_err(|error| crate::error::internal_with("Failed to lock import table definition", error))?
         .ok_or_else(|| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-e1c8b2142798", &[("v0", format!("{}", table_name))]))?;
         if resolved.table_definition_id != expected_table_id
             || current_revision != expected_revision
@@ -137,7 +137,7 @@ async fn commit_attempt(
     )
     .fetch_all(&mut *transaction)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load staged rows: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Failed to load staged rows", error))?;
     if staged.is_empty() {
         return Err(crate::i18n::status(
             tonic::Code::FailedPrecondition,
@@ -197,12 +197,12 @@ async fn commit_attempt(
     sqlx::query!("DELETE FROM table_data_import_staged_rows WHERE import_id = $1", import_id)
         .execute(&mut *transaction)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to clear staged rows: {error}")))?;
+        .map_err(|error| crate::error::internal_with("Failed to clear staged rows", error))?;
     sqlx::query!("DELETE FROM table_data_import_staged_tables WHERE import_id = $1", import_id)
         .execute(&mut *transaction)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to clear staged table definitions: {error}"))
+            crate::error::internal_with("Failed to clear staged table definitions", error)
         })?;
     sqlx::query!(
         r#"UPDATE table_data_imports
@@ -213,7 +213,7 @@ async fn commit_attempt(
     )
     .execute(&mut *transaction)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to finalize import: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Failed to finalize import", error))?;
 
     with_search_index_priority(
         SearchIndexPriority::Import,

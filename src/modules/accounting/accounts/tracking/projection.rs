@@ -43,7 +43,7 @@ pub(crate) async fn ensure_account_number(
     .bind(&denomination_currency)
     .fetch_one(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to resolve account number: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Failed to resolve account number", error))?;
     if stored_currency != denomination_currency {
         return Err(crate::i18n::status_args(
             tonic::Code::FailedPrecondition,
@@ -93,7 +93,7 @@ pub(crate) async fn resolve_account_number_id(
         .bind(&denomination_currency)
         .fetch_optional(&mut **tx)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to resolve account: {error}")))?
+        .map_err(|error| crate::error::internal_with("Failed to resolve account", error))?
         .ok_or_else(|| {
             crate::i18n::status_args(
                 tonic::Code::FailedPrecondition,
@@ -114,7 +114,7 @@ pub async fn resolve_external_account_id(
     account: &str,
 ) -> Result<i64, Status> {
     let mut connection = db_pool.acquire().await.map_err(|error| {
-        crate::error::internal(format!("Failed to resolve account: {error}"))
+        crate::error::internal_with("Failed to resolve account", error)
     })?;
     resolve_external_account_id_on(&mut connection, profile_name, account).await
 }
@@ -152,7 +152,7 @@ pub(crate) async fn resolve_external_account_id_on(
     .bind(&number)
     .fetch_optional(&mut *connection)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to resolve account: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Failed to resolve account", error))?;
     if let Some(account_id) = account_id {
         return Ok(account_id);
     }
@@ -163,7 +163,7 @@ pub(crate) async fn resolve_external_account_id_on(
     )
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to resolve accounting currency: {error}"))
+        crate::error::internal_with("Failed to resolve accounting currency", error)
     })?
     .flatten()
     .unwrap_or_default();
@@ -199,7 +199,7 @@ pub(crate) async fn validate_account_id(
     .bind(account_id)
     .fetch_optional(&mut *connection)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to validate account: {error}")))?
+    .map_err(|error| crate::error::internal_with("Failed to validate account", error))?
     .ok_or_else(|| {
         crate::i18n::status_args(
             tonic::Code::NotFound,
@@ -227,7 +227,7 @@ pub async fn external_account_for_id(
     .bind(account_id)
     .fetch_optional(db_pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load account path: {error}")))?
+    .map_err(|error| crate::error::internal_with("Failed to load account path", error))?
     .ok_or_else(|| crate::error::internal(format!("Account {account_id} was not found")))
 }
 
@@ -245,5 +245,5 @@ pub(crate) async fn load_account_numbers(
     .fetch_all(&mut *connection)
     .await
     .map(|rows| rows.into_iter().collect())
-    .map_err(|error| crate::error::internal(format!("Failed to load account numbers: {error}")))
+    .map_err(|error| crate::error::internal_with("Failed to load account numbers", error))
 }

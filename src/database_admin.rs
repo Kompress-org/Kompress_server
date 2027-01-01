@@ -87,7 +87,7 @@ pub async fn create_database(
         .execute(current_pool)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to create database '{name}': {error}"))
+            crate::error::internal_with(format!("Failed to create database '{name}'"), error)
         })?;
 
     ensure_owned_by_current_user(current_pool, name).await?;
@@ -141,7 +141,7 @@ pub async fn run_migrations(
     }
 
     MIGRATOR.run(&pool).await.map_err(|error| {
-        crate::error::internal(format!("SQLx migrations failed for '{name}': {error}"))
+        crate::error::internal_with(format!("SQLx migrations failed for '{name}'"), error)
     })?;
     let result = inspect_database(&pool, name.to_string(), name == config.database_name).await;
     pool.close().await;

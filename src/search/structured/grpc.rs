@@ -71,11 +71,11 @@ impl Search2 for Search2Service {
             &row_display_columns,
         )
         .await
-        .map_err(|e| crate::error::internal(format!("Database error: {}", e)))?;
+        .map_err(|e| crate::error::internal_with("Database error", e))?;
 
         let total_count = execute_count_query(&self.db_pool, &count_sql, &bind_values)
             .await
-            .map_err(|e| crate::error::internal(format!("Count query error: {}", e)))?;
+            .map_err(|e| crate::error::internal_with("Count query error", e))?;
 
         let hits = rows
             .into_iter()
@@ -480,7 +480,7 @@ async fn execute_query(
     let rows = query
         .fetch_all(pool)
         .await
-        .map_err(|error| crate::error::internal(format!("Search query failed: {}", error)))?;
+        .map_err(|error| crate::error::internal_with("Search query failed", error))?;
 
     let mut results = rows
         .into_iter()

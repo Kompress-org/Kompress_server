@@ -54,10 +54,7 @@ pub(crate) async fn row_written(
 ) -> Result<(), Status> {
     generate(tx, context)
         .await
-        .map_err(|error| match error.downcast::<Status>() {
-            Ok(status) => status,
-            Err(error) => crate::error::internal(error),
-        })
+        .map_err(repo::status)
 }
 
 async fn generate(

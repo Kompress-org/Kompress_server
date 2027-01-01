@@ -230,7 +230,7 @@ pub(crate) async fn ensure_for_link(
     .execute(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to save child reference column: {error}"))
+        crate::error::internal_with("Failed to save child reference column", error)
     })?;
     Ok(())
 }
@@ -332,7 +332,7 @@ pub(crate) async fn place_staged_after_columns(
     .execute(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to place child reference columns: {error}"))
+        crate::error::internal_with("Failed to place child reference columns", error)
     })?;
     Ok(())
 }

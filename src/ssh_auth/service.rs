@@ -27,13 +27,13 @@ impl SshAuth {
     fn insert(&self, flow: Flow) -> Result<Challenge, Status> {
         self.flows
             .lock()
-            .map_err(crate::error::internal)?
+            .map_err(|error| crate::error::internal(error.to_string()))?
             .insert(flow)
     }
     pub fn cancel(&self, id: &str, binding: Option<Binding>) -> Result<(), Status> {
         self.flows
             .lock()
-            .map_err(crate::error::internal)?
+            .map_err(|error| crate::error::internal(error.to_string()))?
             .take(id, binding)?;
         Ok(())
     }
@@ -155,7 +155,7 @@ impl SshAuth {
         let flow = self
             .flows
             .lock()
-            .map_err(crate::error::internal)?
+            .map_err(|error| crate::error::internal(error.to_string()))?
             .take(&request.id, binding)?;
         let user = flow.user;
         let event = match &flow.intent {

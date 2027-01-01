@@ -25,7 +25,7 @@ pub async fn create_custom_exchange_rates_table(
     let mut tx = db_pool
         .begin()
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
+        .map_err(|error| crate::error::internal_with("Failed to start transaction", error))?;
     crate::capabilities::runtime::configuration::lock_configuration(&mut tx).await?;
     crate::capabilities::runtime::selection::require_enabled_on(
         &mut tx,
@@ -36,7 +36,7 @@ pub async fn create_custom_exchange_rates_table(
     let schema_id =
         crate::catalog::repo::profiles::id_by_name_for_update(&mut *tx, &profile_name)
             .await
-            .map_err(|error| crate::error::internal(format!("Profile lookup failed: {error}")))?
+            .map_err(|error| crate::error::internal_with("Profile lookup failed", error))?
             .ok_or_else(|| {
                 crate::i18n::status_args(
                     tonic::Code::NotFound,
@@ -53,7 +53,7 @@ pub async fn create_custom_exchange_rates_table(
     .fetch_optional(&mut *tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Custom exchange-rate table lookup failed: {error}"))
+        crate::error::internal_with("Custom exchange-rate table lookup failed", error)
     })?;
 
     let table_definition_id = crate::catalog::module_tables::registration::register_exposed(
@@ -65,7 +65,7 @@ pub async fn create_custom_exchange_rates_table(
     )
     .await?;
     schema_change.commit(tx).await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit transaction: {error}"))
+        crate::error::internal_with("Failed to commit transaction", error)
     })?;
 
     Ok(CreateCustomExchangeRatesTableResponse {

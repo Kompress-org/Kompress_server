@@ -61,6 +61,10 @@ struct LinkRow {
     display_name: String,
 }
 
+fn lookup_failed(context: &'static str, error: sqlx::Error) -> AnalyticsError {
+    AnalyticsError::Catalog(anyhow::Error::new(error).context(context))
+}
+
 /// Loads the runtime table definitions used to register a profile with
 /// DataFusion.
 ///
@@ -75,7 +79,7 @@ pub async fn load_profile_catalog(
         .map_err(|status| AnalyticsError::InvalidArgument(status.message().to_string()))?;
     let schema_id = crate::catalog::repo::profiles::id_by_name(db_pool, &profile_name)
         .await
-        .map_err(|error| AnalyticsError::Internal(format!("Profile lookup failed: {}", error)))?
+        .map_err(|error| lookup_failed("Profile lookup failed", error))?
         .ok_or_else(|| {
             AnalyticsError::NotFound(crate::i18n::text_args(
                 "server-template-e927b7623722",
@@ -96,7 +100,7 @@ pub async fn load_profile_catalog(
     )
     .fetch_all(db_pool)
     .await
-    .map_err(|error| AnalyticsError::Internal(format!("Table catalog lookup failed: {}", error)))?;
+    .map_err(|error| lookup_failed("Table catalog lookup failed", error))?;
 
     let table_ids = table_rows.iter().map(|row| row.id).collect::<Vec<_>>();
     let column_rows = if table_ids.is_empty() {
@@ -120,15 +124,13 @@ pub async fn load_profile_catalog(
         )
         .fetch_all(db_pool)
         .await
-        .map_err(|error| {
-            AnalyticsError::Internal(format!("Column catalog lookup failed: {}", error))
-        })?
+        .map_err(|error| lookup_failed("Column catalog lookup failed", error))?
     };
 
     let mut option_aliases_by_column =
         crate::catalog::shared::option_aliases::load_column_aliases(db_pool, &table_ids)
             .await
-            .map_err(|error| AnalyticsError::Internal(format!("Option alias catalog lookup failed: {}", error)))?;
+            .map_err(|error| lookup_failed("Option alias catalog lookup failed", error))?;
 
     let link_rows = if table_ids.is_empty() {
         Vec::new()
@@ -150,7 +152,7 @@ pub async fn load_profile_catalog(
         )
         .fetch_all(db_pool)
         .await
-        .map_err(|error| AnalyticsError::Internal(format!("Table link lookup failed: {}", error)))?
+        .map_err(|error| lookup_failed("Table link lookup failed", error))?
     };
 
     let mut columns_by_table = HashMap::<i64, Vec<AnalyticsColumnMetadata>>::new();
@@ -206,7 +208,7 @@ pub async fn load_profile_catalog(
     for row in table_rows {
         let source = crate::catalog::shared::table_source::load(db_pool, row.id)
             .await
-            .map_err(|error| AnalyticsError::Internal(error.to_string()))?;
+            .map_err(|error| AnalyticsError::Catalog(error.into()))?;
         tables.push(AnalyticsTableMetadata {
             id: row.id,
             table_name: row.table_name,

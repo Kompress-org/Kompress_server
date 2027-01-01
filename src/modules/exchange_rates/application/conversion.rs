@@ -41,9 +41,7 @@ pub async fn convert_with_custom_rate(
     .ok_or_else(|| ExchangeRateError::UnknownProfile {
         profile: profile_name.to_string(),
     })?;
-    let selected = crate::capabilities::for_profile(pool, profile_name)
-        .await
-        .map_err(|error| ExchangeRateError::Database(error.to_string()))?;
+    let selected = crate::capabilities::for_profile(pool, profile_name).await?;
     if !selected.contains("exchange_rates") {
         return Err(ExchangeRateError::ModuleDisabled);
     }

@@ -73,7 +73,7 @@ pub(crate) async fn execute_set_column_form_visibility(
     )
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?
+    .map_err(|error| crate::error::internal_with("Table lookup failed", error))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
 
     let source = crate::catalog::shared::table_source::load(&mut **tx, table.id).await?;
@@ -108,7 +108,7 @@ pub(crate) async fn execute_set_column_form_visibility(
     )
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Column lookup failed: {error}")))?
+    .map_err(|error| crate::error::internal_with("Column lookup failed", error))?
     .ok_or_else(|| {
         crate::i18n::status_args(
             tonic::Code::InvalidArgument,
@@ -161,7 +161,7 @@ pub(crate) async fn execute_set_column_form_visibility(
         .execute(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to update column visibility: {error}"))
+            crate::error::internal_with("Failed to update column visibility", error)
         })?;
 
         sqlx::query_scalar!(
@@ -171,7 +171,7 @@ pub(crate) async fn execute_set_column_form_visibility(
         .fetch_one(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to update table revision: {error}"))
+            crate::error::internal_with("Failed to update table revision", error)
         })?
     };
 
