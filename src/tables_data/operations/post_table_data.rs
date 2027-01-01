@@ -2,7 +2,6 @@
 
 use common::proto::kompress::common::CellWrite;
 use common::proto::kompress::tables_data::{PostTableDataRequest, PostTableDataResponse};
-use prost::Message;
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::HashMap;
@@ -150,7 +149,7 @@ fn post_request_hash(
         hash_bytes(&mut hasher, name.as_bytes());
         // A single write contains no maps. Its encoding includes both the
         // operation and the typed payload, including an explicit manual empty.
-        hash_bytes(&mut hasher, &value.encode_to_vec());
+        hash_bytes(&mut hasher, &crate::catalog::shared::stored_cell::insert_hash_bytes(value));
     }
 
     hasher.finalize().to_vec()

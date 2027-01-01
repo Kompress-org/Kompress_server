@@ -25,6 +25,7 @@ use crate::catalog::shared::link_paths::{LinkDisplayCache, row_links};
 use crate::catalog::shared::row_data::{
     ColumnNames, PhysicalRow, physical_column_definitions, read_stored_row, stored_row_select,
 };
+use crate::catalog::shared::stored_cell::{StoredCell, StoredWrite};
 use crate::catalog::shared::table_resolution::{require_data_scope, resolve_visible_table};
 use crate::catalog::shared::table_source::{self, quote};
 use crate::db::DatabaseContext;
@@ -287,10 +288,10 @@ impl GeneratedIds {
                 position.label = None;
             }
             for cell in position.cells.values_mut() {
-                if let Some(common::proto::kompress::common::cell_value::Kind::Link(link)) = &mut cell.value.kind
-                    && let Some(local) = self.local_link(cell.id, link.id)
+                if let Some(id) = cell.value.link_id_mut()
+                    && let Some(local) = self.local_link(cell.id, *id)
                 {
-                    link.id = local;
+                    *id = local;
                 }
             }
             for entry in position.ledger_entry_ids.values_mut().flatten() {
@@ -328,8 +329,10 @@ fn copied_roots(
 
 fn payload_hash(request: &RecordDuplicateRequest, actor: Uuid) -> Result<Vec<u8>, Status> {
     // Protobuf map order is unspecified. A retry or confirmation may arrive
-    // with an identical draft in a different wire order.
-    let fields = request.data.iter().collect::<BTreeMap<_, _>>();
+    // with an identical draft in a different wire order. The hash is saved, so
+    // the values are counted as they are stored, not as the contract names them.
+    let fields = request.data.iter().map(|(name, write)| (name, StoredWrite::from(write)))
+        .collect::<BTreeMap<_, _>>();
     let bytes = serde_json::to_vec(&(
         "duplicate-record", actor, &request.profile_name, &request.table_name,
         request.id, request.expected_revision, fields, request.include_posting_children, request.refresh_copied,
@@ -560,9 +563,9 @@ async fn plan(
                 }
             }
             if parent.is_none() {
-                let (supplied, choices) = super::value_overrides::write_cells(request.data.clone(), &names)?;
+                let (supplied, mut choices) = super::value_overrides::write_cells(request.data.clone(), &names)?;
                 let is_copy = |name: &str| overrides.iter().any(|field| field.output == name);
-                super::value_overrides::validate_modes(&choices, &supplied, &names, |name| {
+                super::value_overrides::validate_modes(&mut choices, &supplied, &names, |name| {
                     super::value_overrides::target(name, &overrides, || {
                         scripts.get(name).is_some_and(|mode| !mode.is_strict())
                     })
@@ -749,7 +752,7 @@ async fn plan(
             let mut saved_copies = link_projections::stored_copies(tx, table_id, overrides, &[new_id]).await?;
             let mut updated = saved_copies.remove(&new_id);
             for version in pin_columns.values() {
-                digest.update(serde_json::to_vec(&saved[version].to_proto()).map_err(internal)?);
+                digest.update(serde_json::to_vec(&StoredCell::from(&saved[version])).map_err(internal)?);
             }
             for column in columns {
                 let name = &column.physical_name;
@@ -762,7 +765,9 @@ async fn plan(
                 let manual = scripts.get(name).and_then(|mode| (!mode.is_strict()).then(|| inherited.contains(name)));
                 let before = value_mode(manual, previous.and_then(|values| values.get(name)));
                 let after = value_mode(modes.get(name).copied(), updated.as_ref().and_then(|values| values.get(name)));
-                digest.update(serde_json::to_vec(&(name, old.to_proto(), new.to_proto(), before, after)).map_err(internal)?);
+                digest.update(serde_json::to_vec(
+                    &(name, StoredCell::from(old), StoredCell::from(&*new), before, after),
+                ).map_err(internal)?);
                 if expected_link { continue }
                 if let Some(change) = value_change(column, old, new, before, after) {
                     if !visible.is_visible(&column.display_name) {
@@ -948,6 +953,43 @@ async fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The hash the released server saved for this request. A retry of it has
+    /// to find the record it already made.
+    #[test]
+    fn a_retried_duplicate_keeps_the_hash_it_was_saved_with() {
+        use common::proto::kompress::common::{
+            AcceptLink, CellValue, CellWrite, Empty, LinkValue, Money, cell_value::Kind, cell_write::Operation,
+        };
+        let value = |kind| CellValue { kind: Some(kind) };
+        let request = RecordDuplicateRequest {
+            profile_name: "acme".into(), table_name: "orders".into(), id: 5, expected_revision: 9,
+            include_posting_children: true, refresh_copied: false,
+            // The reviewed preview is counted next to this hash, not in it.
+            preview_token: "reviewed".into(),
+            data: HashMap::from([
+                ("Amount".into(), CellWrite::manual(value(Kind::Money(Money {
+                    amount: "10.50".into(), currency: "EUR".into(),
+                })))),
+                ("Buyer".into(), CellWrite {
+                    operation: Some(Operation::AcceptLink(AcceptLink { id: 7, reviewed_revision: 3 })),
+                }),
+                ("Note".into(), value(Kind::Empty(Empty {})).into()),
+                ("Seller".into(), value(Kind::Link(LinkValue { id: 8 })).into()),
+                ("Total".into(), CellWrite::automatic()),
+            ]),
+        };
+        let actor = "11111111-2222-4333-8444-555555555555".parse().unwrap();
+        let hash = |request: &RecordDuplicateRequest| {
+            data_encoding::HEXLOWER.encode(&payload_hash(request, actor).unwrap())
+        };
+        assert_eq!(hash(&request), "6d6cbf783dc9530605943fa1403fbfcca358fa880a86ac8b77a94472d6e04f65");
+        let mut changed = request.clone();
+        changed.data.insert("Buyer".into(), CellWrite {
+            operation: Some(Operation::AcceptLink(AcceptLink { id: 7, reviewed_revision: 4 })),
+        });
+        assert_ne!(hash(&changed), hash(&request));
+    }
 
     #[test]
     fn copied_fields_inherit_the_first_stored_link_but_lookups_stay_live() {

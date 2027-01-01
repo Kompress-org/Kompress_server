@@ -815,7 +815,7 @@ async fn exchange(pool: sqlx::PgPool) {
                 (
                     "Variant".to_string(),
                     Value {
-                        kind: Some(Kind::Link(common::proto::kompress::common::LinkValue { id: variant_row, revision: None })),
+                        kind: Some(Kind::Link(common::proto::kompress::common::LinkValue { id: variant_row })),
                     },
                 ),
                 (
@@ -1050,7 +1050,7 @@ async fn starter(pool: sqlx::PgPool) {
                 (
                     "shop_variant_id".to_string(),
                     Value {
-                        kind: Some(Kind::Link(common::proto::kompress::common::LinkValue { id: variant_row, revision: None })),
+                        kind: Some(Kind::Link(common::proto::kompress::common::LinkValue { id: variant_row })),
                     },
                 ),
                 (
@@ -1322,7 +1322,7 @@ async fn only_a_received_shop_update_can_reassign_a_posting_without_a_reference_
     let request = PutTableDataRequest {
         profile_name: PROFILE.into(), table_name: table.into(), id, expected_revision,
         data: common::cell_input::value_writes([("shop_variant_id".into(), Value {
-            kind: Some(Kind::Link(common::proto::kompress::common::LinkValue { id: to, revision: None })),
+            kind: Some(Kind::Link(common::proto::kompress::common::LinkValue { id: to })),
         })]),
     };
     // Running server calculations alone is not evidence of an inbound message.

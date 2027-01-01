@@ -197,10 +197,7 @@ impl Traversal {
 }
 
 fn link_id(cell: &CapturedCell) -> Option<i64> {
-    match cell.value.kind.as_ref()? {
-        common::proto::kompress::common::cell_value::Kind::Link(link) => Some(link.id),
-        _ => None,
-    }
+    cell.value.link_id()
 }
 
 // Read only effective dependencies of the form. A price or ledger position

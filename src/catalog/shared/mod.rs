@@ -9,6 +9,7 @@ pub(crate) mod option_aliases;
 pub mod read_plan_cache;
 pub mod row_data;
 pub mod schema_qualifier;
+pub(crate) mod stored_cell;
 pub mod system_table;
 pub mod table_data_state;
 pub mod table_resolution;

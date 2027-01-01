@@ -750,7 +750,7 @@ async fn registry_refresh_keeps_accepted_values_and_advances_only_approved_links
         let saved = server::tables_data::post_table_data(&db, data::PostTableDataRequest {
             profile_name: "global".into(), table_name: "partners".into(),
             data: HashMap::from([
-                ("Supplier".into(), common::cell_input::accepted_link_value(original.id, original.revision).unwrap().into()),
+                ("Supplier".into(), crate::test_support::accept_link(original.id, original.revision)),
                 ("Supplier source".into(), text("Slovakia (RPO)").into()),
                 ("Contact".into(), text(contact).into()),
                 ("Mailing city".into(), crate::test_support::manual_cell(text("Local override"))),
@@ -802,9 +802,9 @@ async fn registry_refresh_keeps_accepted_values_and_advances_only_approved_links
     assert_eq!(first.next_after_row_id, ids[0]);
     let stale_selection = server::tables_data::post_table_data(&db, data::PostTableDataRequest {
         profile_name: "global".into(), table_name: "partners".into(),
-        data: value_writes([
-            ("Supplier".into(), common::cell_input::accepted_link_value(original.id, original.revision).unwrap().into()),
-            ("Contact".into(), text("Stale selection")),
+        data: HashMap::from([
+            ("Supplier".into(), crate::test_support::accept_link(original.id, original.revision)),
+            ("Contact".into(), text("Stale selection").into()),
         ]),
     }, &indexer).await;
     assert_eq!(stale_selection.err().unwrap().code(), tonic::Code::FailedPrecondition);

@@ -70,11 +70,12 @@ pub async fn hydrate_script_dependencies(
         .value_bindings(&mut *transaction, resolved.table_definition_id)
         .await?
         .add_input_names(&mut column_names)?;
-    let row_data = PhysicalRow::from_public(
+    let mut row_data = PhysicalRow::from_public(
         request_cells(std::mem::take(&mut request.row_data))?,
         &column_names,
         &["id", "deleted", "row_revision", "created_at"],
     )?;
+    row_data.accept_links(std::mem::take(&mut request.accepted_links), &column_names)?;
     let naming = crate::script_support::naming::ScriptNaming::load(
         &mut transaction,
         schema_id,

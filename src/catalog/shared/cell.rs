@@ -14,6 +14,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{Column, Row, TypeInfo};
 use tonic::Status;
 
+use super::stored_cell::StoredCell;
 use crate::column_types::storage::Storage;
 use crate::column_types::temporal::{InstantText, read_temporal_text};
 
@@ -29,6 +30,8 @@ pub enum Cell {
     /// Jiff's standard text. It is parsed for its column only when bound,
     /// because an instant is read in the writer's time zone.
     Temporal(String),
+    /// `revision` is the reviewed revision a write accepts. A link that was
+    /// only read or kept has none.
     Link { id: i64, revision: Option<i64> },
 }
 
@@ -57,16 +60,21 @@ impl Cell {
                     .map_err(|detail| error("server-cell-invalid-money", Some(detail)))?,
             ),
             Some(Kind::Temporal(text)) => Self::Temporal(text),
-            Some(Kind::Link(link)) => {
-                if link.id <= 0 || link.revision.is_some_and(|revision| revision <= 0) {
-                    return Err(error("server-cell-invalid-link", None));
-                }
-                Self::Link {
-                    id: link.id,
-                    revision: link.revision,
-                }
-            }
+            Some(Kind::Link(link)) => Self::link(link.id, None, column)?,
         })
+    }
+
+    /// A link to a record, together with the revision of it that the writer
+    /// reviewed when they accept its values. `column` names it in errors.
+    pub fn link(id: i64, revision: Option<i64>, column: &str) -> Result<Self, Status> {
+        if id <= 0 || revision.is_some_and(|revision| revision <= 0) {
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-cell-invalid-link",
+                &[("v0", column.to_string())],
+            ));
+        }
+        Ok(Self::Link { id, revision })
     }
 
     /// Reads text written for a column, such as a template's fixed value, as
@@ -94,11 +102,12 @@ impl Cell {
     /// A captured value must agree with the schema saved alongside it.
     /// No implicit conversions between text, numbers and links are allowed.
     pub(crate) fn from_stored(
-        cell: CellValue, field_type: &FieldType, currency: Option<&str>, column: &str,
+        cell: &StoredCell, field_type: &FieldType, currency: Option<&str>, column: &str,
     ) -> Result<Self, Status> {
         let invalid = || crate::error::data_loss(format!("Invalid captured value for '{column}'"));
         let storage = Storage::of(field_type).ok_or_else(invalid)?;
-        match (storage, cell.kind.as_ref().ok_or_else(invalid)?) {
+        let value = cell.to_proto();
+        match (storage, value.kind.as_ref().ok_or_else(invalid)?) {
             (_, Kind::Empty(_)) => Ok(Self::Empty),
             (Storage::Money, Kind::Money(amount)) => {
                 let money = common::iso_money::money_from_proto_in(amount, currency.ok_or_else(invalid)?)
@@ -110,7 +119,7 @@ impl Cell {
             (Storage::Text, Kind::Text(_)) | (Storage::Boolean, Kind::Boolean(_))
             | (Storage::BigInt | Storage::Integer, Kind::Integer(_))
             | (Storage::Decimal, Kind::Decimal(_)) | (Storage::Link, Kind::Link(_)) => {
-                Self::from_request(cell, column).map_err(|_| invalid())
+                cell.read(column).map_err(|_| invalid())
             }
             _ => Err(invalid()),
         }
@@ -209,6 +218,8 @@ impl Cell {
         Self::from_request(value, column)
     }
 
+    /// The value a client reads. An accepted revision is an instruction of a
+    /// write, never part of the value: see [`StoredCell`] for what is saved.
     pub fn to_proto(&self) -> CellValue {
         let kind = match self {
             Self::Empty => Kind::Empty(Empty {}),
@@ -218,10 +229,7 @@ impl Cell {
             Self::Decimal(value) => Kind::Decimal(common::decimal::format_decimal(value)),
             Self::Money(money) => Kind::Money(common::iso_money::money_to_proto(money)),
             Self::Temporal(text) => Kind::Temporal(text.clone()),
-            Self::Link { id, revision } => Kind::Link(LinkValue {
-                id: *id,
-                revision: *revision,
-            }),
+            Self::Link { id, .. } => Kind::Link(LinkValue { id: *id }),
         };
         CellValue { kind: Some(kind) }
     }
@@ -378,7 +386,7 @@ mod tests {
 
     #[test]
     fn captured_values_validate_the_saved_type_and_currency() {
-        let saved = |cell: Cell, ty: &FieldType, currency| Cell::from_stored(cell.to_proto(), ty, currency, "field");
+        let saved = |cell: Cell, ty: &FieldType, currency| Cell::from_stored(&StoredCell::from(&cell), ty, currency, "field");
         let text = Cell::Text("42".into());
         let int = FieldType::parse("int").unwrap();
         assert!(saved(text, &int, None).is_err());
@@ -418,17 +426,7 @@ mod tests {
             panic!("money expected");
         };
         assert_eq!(common::iso_money::money_text(&money), "10.50");
-        assert_eq!(
-            request(Kind::Link(LinkValue {
-                id: 7,
-                revision: Some(2)
-            }))
-            .unwrap(),
-            Cell::Link {
-                id: 7,
-                revision: Some(2)
-            }
-        );
+        assert_eq!(request(Kind::Link(LinkValue { id: 7 })).unwrap(), Cell::Link { id: 7, revision: None });
     }
 
     #[test]
@@ -442,8 +440,9 @@ mod tests {
             }))
             .is_err()
         );
-        for (id, revision) in [(0, None), (1, Some(0))] {
-            assert!(request(Kind::Link(LinkValue { id, revision })).is_err());
+        assert!(request(Kind::Link(LinkValue { id: 0 })).is_err());
+        for (id, revision) in [(0, None), (0, Some(1)), (1, Some(0))] {
+            assert!(Cell::link(id, revision, "amount").is_err());
         }
     }
 

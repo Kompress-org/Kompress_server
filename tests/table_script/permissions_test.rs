@@ -131,6 +131,7 @@ async fn a_read_only_role_can_get_and_hydrate_table_scripts() {
                 table_name: table_name.to_string(),
                 row_id: 0,
                 row_data: HashMap::from([("amount".to_string(), server::catalog::shared::cell::Cell::Decimal("12.50".parse().unwrap()).to_proto())]),
+                ..Default::default()
             },
         ))
         .await

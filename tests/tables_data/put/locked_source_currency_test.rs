@@ -123,7 +123,7 @@ async fn a_source_currency_is_final_once_a_locked_row_took_it() {
             profile_name: profile_name.clone(),
             table_name: "invoices".to_string(),
             data: row(&[
-                ("customer", Kind::Link(LinkValue { id: customer.inserted_id, revision: None })),
+                ("customer", Kind::Link(LinkValue { id: customer.inserted_id })),
                 ("price", Kind::Money(Money { amount: "12.50".into(), currency: "EUR".into() })),
             ]),
         },
@@ -294,7 +294,7 @@ async fn a_source_currency_is_read_only_and_has_no_column() {
     let invoice = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile_name.clone(), table_name: "invoices".to_string(),
         data: row(&[
-            ("customer", Kind::Link(LinkValue { id: customer.inserted_id, revision: None })),
+            ("customer", Kind::Link(LinkValue { id: customer.inserted_id })),
             ("price", Kind::Money(Money { amount: "12.50".to_string(), currency: "EUR".to_string() })),
         ]),
     }, &indexer_tx).await.unwrap();
@@ -392,7 +392,7 @@ async fn source_money_requires_its_link_and_rejects_a_different_currency() {
     ] {
         let mut data = row(&[("price", Kind::Money(Money { amount: "10.50".into(), currency: currency.into() }))]);
         if let Some(id) = link {
-            data.insert("customer".into(), Value { kind: Some(Kind::Link(LinkValue { id, revision: None })) }.into());
+            data.insert("customer".into(), Value { kind: Some(Kind::Link(LinkValue { id })) }.into());
         }
         let result = post_table_data(&pool, PostTableDataRequest {
             profile_name: profile.clone(), table_name: "invoices".into(), data,
@@ -448,7 +448,7 @@ async fn removing_the_last_live_amount_releases_its_currency_source() {
     let invoice = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(), table_name: "invoices".into(),
         data: row(&[
-            ("customer", Kind::Link(LinkValue { id: customer.inserted_id, revision: None })),
+            ("customer", Kind::Link(LinkValue { id: customer.inserted_id })),
             ("price", Kind::Money(Money { amount: "12.50".into(), currency: "EUR".into() })),
         ]),
     }, &indexer_tx).await.unwrap();
@@ -497,7 +497,7 @@ async fn one_link_can_supply_two_distinct_currencies() {
     let invoice = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(), table_name: "invoices".into(),
         data: row(&[
-            ("customer", Kind::Link(LinkValue { id: customer.inserted_id, revision: None })),
+            ("customer", Kind::Link(LinkValue { id: customer.inserted_id })),
             ("price", Kind::Money(Money { amount: "12.50".into(), currency: "EUR".into() })),
             ("paid", Kind::Money(Money { amount: "13.75".into(), currency: "USD".into() })),
         ]),
@@ -716,7 +716,7 @@ async fn a_currency_column_holds_only_iso_codes() {
             profile_name: profile_name.clone(),
             table_name: "invoices".to_string(),
             data: row(&[
-                ("customer", Kind::Link(LinkValue { id: saved.inserted_id, revision: None })),
+                ("customer", Kind::Link(LinkValue { id: saved.inserted_id })),
                 ("price", Kind::Money(common::proto::kompress::common::Money {
                     amount: "100.00".to_string(),
                     currency: "EUR".to_string(),

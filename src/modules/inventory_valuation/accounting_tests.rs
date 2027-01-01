@@ -515,7 +515,7 @@ async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_cor
         profile_name: "inventory_first".into(),
         table_name: "stock_recognition".into(),
         data: common::cell_input::value_writes([
-            ("Valuation result".into(), Value { kind: Some(Kind::Link(common::proto::kompress::common::LinkValue { id, revision: None })) }),
+            ("Valuation result".into(), Value { kind: Some(Kind::Link(common::proto::kompress::common::LinkValue { id })) }),
             (
                 "Post".into(),
                 Value {

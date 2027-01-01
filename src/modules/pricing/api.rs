@@ -266,6 +266,7 @@ pub(super) async fn preview(
         .map_err(crate::error::internal)?;
     let names = ColumnNames::from_mappings(&mappings)?;
     let mut data = PhysicalRow::from_public(request_cells(input.data)?, &names, &[])?;
+    data.accept_links(input.accepted_links, &names)?;
     let columns: Vec<_> = mappings
         .iter()
         .map(|column| ColumnDeclaration::new(&column.physical_name, column.field_type.clone()))

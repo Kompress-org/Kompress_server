@@ -3,6 +3,7 @@ use std::ops::{Deref, DerefMut};
 
 use common::alias::canonical_alias;
 use common::field_type::FieldType;
+use common::proto::kompress::common::AcceptLink;
 use common::proto::kompress::table_definition::ColumnDefinition;
 use sqlx::{PgConnection, Row, postgres::PgRow};
 use tonic::Status;
@@ -100,6 +101,31 @@ impl<T> PhysicalRow<T> {
 
     pub fn into_inner(self) -> HashMap<String, T> {
         self.0
+    }
+}
+
+impl PhysicalRow<Cell> {
+    /// Marks the links of a row under preview whose reviewed values its save
+    /// would accept. Each has to name the record the row already points to, so
+    /// a preview never mixes one record's id with the revision of another.
+    pub(crate) fn accept_links(
+        &mut self,
+        links: HashMap<String, AcceptLink>,
+        names: &ColumnNames,
+    ) -> Result<(), Status> {
+        for (physical, link) in PhysicalRow::from_public(links, names, &[])?.into_inner() {
+            let column = names.alias(&physical)?;
+            let accepted = Cell::link(link.id, Some(link.reviewed_revision), column)?;
+            let Some(cell) = self.get_mut(&physical).filter(|cell| cell.link_id() == Some(link.id)) else {
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-cell-invalid-link",
+                    &[("v0", column.to_string())],
+                ));
+            };
+            *cell = accepted;
+        }
+        Ok(())
     }
 }
 
@@ -243,6 +269,26 @@ mod tests {
             );
         }
         assert!(PhysicalRow::from_public(row.into_inner(), &names, &[]).is_err());
+    }
+
+    #[test]
+    fn a_preview_accepts_only_links_its_row_points_to() {
+        let mut names = ColumnNames::default();
+        names.insert("Buyer", "1").unwrap();
+        names.insert("Note", "2").unwrap();
+        let row = || PhysicalRow::from_storage(HashMap::from([
+            ("1".to_string(), Cell::Link { id: 7, revision: None }),
+            ("2".to_string(), Cell::Text("7".into())),
+        ]));
+        let accept = |column: &str, id, reviewed_revision| {
+            let mut row = row();
+            row.accept_links(HashMap::from([(column.to_string(), AcceptLink { id, reviewed_revision })]), &names)
+                .map(|()| row)
+        };
+        assert_eq!(accept("buyer", 7, 3).unwrap()["1"], Cell::Link { id: 7, revision: Some(3) });
+        for (column, id, revision) in [("Buyer", 8, 3), ("Buyer", 7, 0), ("Note", 7, 3), ("Missing", 7, 3)] {
+            assert_eq!(accept(column, id, revision).unwrap_err().code(), tonic::Code::InvalidArgument, "{column}");
+        }
     }
 
     #[test]

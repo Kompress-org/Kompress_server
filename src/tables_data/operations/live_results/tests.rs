@@ -2,7 +2,7 @@
 //! saving the rows that hold them.
 
 use common::proto::kompress::common::cell_write::Operation;
-use common::proto::kompress::common::{CellValue, CellWrite, LinkValue, Money, cell_value::Kind};
+use common::proto::kompress::common::{AcceptLink, CellValue, CellWrite, LinkValue, Money, cell_value::Kind};
 use common::proto::kompress::table_definition::{
     ColumnDefinition, LedgerPostingDefinition, LedgerPostingDirection, LinkMode,
     LinkedValueDefinition, MoneyRounding, PostTableDefinitionRequest,
@@ -40,7 +40,7 @@ fn cell(kind: Kind) -> CellWrite {
 }
 
 fn link(id: i64) -> CellWrite {
-    cell(Kind::Link(LinkValue { id, revision: None }))
+    cell(Kind::Link(LinkValue { id }))
 }
 
 fn int(value: i64) -> CellWrite {
@@ -800,8 +800,9 @@ async fn row_currency_of_a_copied_price_is_pinned(pool: sqlx::PgPool) {
             table_name: "order_line".into(),
             row_id: line,
             row_data: std::collections::HashMap::from([("product".into(), CellValue {
-                kind: Some(Kind::Link(LinkValue { id: product, revision: None })),
+                kind: Some(Kind::Link(LinkValue { id: product })),
             })]),
+            ..Default::default()
         },
     ).await.unwrap();
     let Some(Kind::Money(price)) = inputs.columns[0].value.as_ref().unwrap().kind.as_ref() else {

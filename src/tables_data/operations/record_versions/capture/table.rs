@@ -124,14 +124,14 @@ pub(super) fn append_field(member: &mut wire::VersionMember, cell: &CapturedCell
         key: cell.id,
         name: cell.name.clone(),
         field_type: record_fields::public_type(&cell.field_type).into(),
-        value: Some(cell.value.clone()),
+        value: Some(cell.value.to_proto()),
         label: cell.label.clone(),
     });
     if let Some(rounding) = cell.rounding {
-        money_metadata(member, cell.id, cell.currency(), rounding);
+        money_metadata(member, cell.id, cell.currency(), rounding.into());
     }
     if let Some(manual) = &cell.manual {
-        member.overrides.push(manual.clone());
+        member.overrides.push(manual.clone().into());
     }
 }
 

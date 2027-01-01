@@ -685,7 +685,7 @@ mod tests {
         let mut latest: LinkPosition = serde_json::from_value(root.clone()).unwrap();
         latest.revision = 2;
         latest.ledger_entry_ids.insert("stock".into(), Some(56));
-        latest.cells.get_mut("stock").unwrap().value = Cell::Integer(70).to_proto();
+        latest.cells.get_mut("stock").unwrap().value = (&Cell::Integer(70)).into();
         let field = quantity.own_position(&latest);
         let positions = Positions::from([
             ("product_version".to_owned(), serde_json::from_value(root).unwrap()),
@@ -696,7 +696,7 @@ mod tests {
         assert_eq!(moved.ledger_entry_ids["stock"], Some(56));
         assert!(moved.ledger_entry_ids.get("price").is_none());
         assert_eq!(moved.cells.len(), 1);
-        assert_eq!(moved.cells["stock"].value, Cell::Integer(70).to_proto());
+        assert_eq!(moved.cells["stock"].value, (&Cell::Integer(70)).into());
         assert_eq!(cost.position(&positions).unwrap().revision, 1);
     }
 }

@@ -1451,7 +1451,7 @@ async fn staged_import_checks_a_copied_link_by_its_display_value() {
         data: value_writes([
             ("number".to_string(), text("1003")),
             ("customer".to_string(), Value {
-                kind: Some(Kind::Link(common::proto::kompress::common::LinkValue { id: company_id, revision: None })),
+                kind: Some(Kind::Link(common::proto::kompress::common::LinkValue { id: company_id })),
             }),
         ]),
     }, &indexer_tx).await.expect("order must be insertable").inserted_id;
@@ -1589,9 +1589,9 @@ async fn lookup_and_copied_chain_labels_agree_across_reads_and_import_matching()
     let mut refresh = PutTableDataConfirmedRequest {
         update: Some(PutTableDataRequest {
             profile_name: profile.clone(), table_name: "middle".into(), id: middle.inserted_id,
-            expected_revision: middle.row_revision, data: value_writes([(
-                "leaf".into(), common::cell_input::accepted_link_value(leaf.inserted_id, current_leaf.data["row_revision"].parse().unwrap()).unwrap(),
-            )]),
+            expected_revision: middle.row_revision, data: [(
+                "leaf".into(), crate::common::accept_link(leaf.inserted_id, current_leaf.data["row_revision"].parse().unwrap()),
+            )].into(),
         }),
         owner_move: Some(Default::default()), ..Default::default()
     };

@@ -62,16 +62,14 @@ impl Fixture {
     }
 
     pub(super) async fn replace_link(&self, table: &str, id: i64, link: &str, destination: i64, owner: Option<&str>) {
-        self.review_link(table, id, link, crate::common::link_cell(destination), owner).await;
+        self.review_link(table, id, link, crate::common::link_cell(destination).into(), owner).await;
     }
 
     pub(super) async fn refresh_link(&self, table: &str, id: i64, link: &str, destination: i64, version: i64) {
-        use common::proto::kompress::common::{CellValue, LinkValue, cell_value::Kind};
-        let selection = CellValue { kind: Some(Kind::Link(LinkValue { id: destination, revision: Some(version) })) };
-        self.review_link(table, id, link, selection, None).await;
+        self.review_link(table, id, link, crate::common::accept_link(destination, version), None).await;
     }
 
-    async fn review_link(&self, table: &str, id: i64, link: &str, selection: common::proto::kompress::common::CellValue, owner: Option<&str>) {
+    async fn review_link(&self, table: &str, id: i64, link: &str, selection: common::proto::kompress::common::CellWrite, owner: Option<&str>) {
         use common::proto::kompress::tables_data::{OwnerMoveReview, PutTableDataConfirmedRequest, PutTableDataRequest};
 
         let user = crate::common::data_writer(&self.pool, &self.profile).await;
@@ -79,7 +77,7 @@ impl Fixture {
         let mut request = PutTableDataConfirmedRequest {
             update: Some(PutTableDataRequest {
                 profile_name: self.profile.clone(), table_name: table.into(), id,
-                data: common::cell_input::value_writes([(link.into(), selection)]),
+                data: [(link.into(), selection)].into(),
                 expected_revision: self.revision(table, id).await,
             }),
             owner_move: Some(OwnerMoveReview::default()),

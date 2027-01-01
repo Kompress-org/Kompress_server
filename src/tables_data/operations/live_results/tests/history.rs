@@ -226,10 +226,11 @@ async fn payment_refusal_uses_only_readable_invoice_display_columns(pool: sqlx::
 }
 
 async fn review(f: &Fixture, actor: Uuid, id: i64, order: i64) {
-    let link = cell(Kind::Link(LinkValue {
-        id: order,
-        revision: Some(f.revision("orders", order).await),
-    }));
+    let link = CellWrite {
+        operation: Some(Operation::AcceptLink(AcceptLink {
+            id: order, reviewed_revision: f.revision("orders", order).await,
+        })),
+    };
     let request = PutTableDataRequest {
         profile_name: PROFILE.into(),
         table_name: "receipt".into(),

@@ -12,6 +12,7 @@ use tonic::Status;
 
 use crate::catalog::shared::{
     column_mapping::load_table_column_mappings,
+    stored_cell::{StoredCell, StoredOverride, StoredRounding},
     table_source::{self, TableSource, quote},
 };
 use crate::error::internal;
@@ -51,31 +52,15 @@ pub(crate) struct CapturedCell {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub rounding: Option<common::money::MoneyRounding>,
+    pub rounding: Option<StoredRounding>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub manual: Option<common::proto::kompress::tables_data::ValueOverride>,
+    pub manual: Option<StoredOverride>,
     pub field_type: common::field_type::FieldType,
-    #[serde(serialize_with = "stored_value")]
-    pub value: common::proto::kompress::common::CellValue,
+    pub value: StoredCell,
     #[serde(skip_serializing_if = "Option::is_none")]
     empty_currency: Option<String>,
-}
-
-/// Record states are immutable and found again by the digest of their
-/// content, which calls the revision of a link `version`. Keep that key,
-/// also for the saved result of an overridden script.
-pub(super) fn stored_value<S: serde::Serializer>(
-    value: &common::proto::kompress::common::CellValue, serializer: S,
-) -> Result<S::Ok, S::Error> {
-    use common::proto::kompress::common::cell_value::Kind;
-    match &value.kind {
-        Some(Kind::Link(link)) => json!({
-            "kind": { "Link": { "id": link.id, "version": link.revision } },
-        }).serialize(serializer),
-        _ => value.serialize(serializer),
-    }
 }
 
 impl CapturedCell {
@@ -89,18 +74,13 @@ impl CapturedCell {
             return Err(crate::error::data_loss("Captured field identity or kind has changed"));
         }
         crate::catalog::shared::cell::Cell::from_stored(
-            self.value.clone(), &self.field_type, column.currency.as_deref().or_else(|| self.currency()),
+            &self.value, &self.field_type, column.currency.as_deref().or_else(|| self.currency()),
             &column.display_name,
         )
     }
 
     pub(crate) fn currency(&self) -> Option<&str> {
-        use common::proto::kompress::common::cell_value::Kind;
-        match self.value.kind.as_ref()? {
-            Kind::Money(amount) => Some(&amount.currency),
-            Kind::Empty(_) => self.empty_currency.as_deref(),
-            _ => None,
-        }
+        if self.value.is_empty() { self.empty_currency.as_deref() } else { self.value.currency() }
     }
 }
 
@@ -215,14 +195,20 @@ pub(crate) async fn projected_position(
     Ok(position)
 }
 
-/// The same record state backs ordinary references, holds and named versions.
-/// Only typed content determines equality. Revisions and navigation may differ.
-pub(crate) async fn intern(conn: &mut PgConnection, pin: &LinkPosition) -> Result<i64, Status> {
+/// What a record state saves, and the digest that finds it again.
+fn state_content(pin: &LinkPosition) -> Result<(Value, [u8; 32]), Status> {
     let mut content = json!({ "cells": pin.cells, "ledger_entry_ids": pin.ledger_entry_ids });
     if let Some(label) = &pin.label {
         content["label"] = json!(label);
     }
     let digest = Sha256::digest(serde_json::to_vec(&content).map_err(internal)?);
+    Ok((content, digest.into()))
+}
+
+/// The same record state backs ordinary references, holds and named versions.
+/// Only typed content determines equality. Revisions and navigation may differ.
+pub(crate) async fn intern(conn: &mut PgConnection, pin: &LinkPosition) -> Result<i64, Status> {
+    let (content, digest) = state_content(pin)?;
     let read = "SELECT id, content = $4 AS same FROM record_states
                 WHERE table_definition_id = $1 AND row_id = $2 AND fingerprint = $3";
     let existing = || sqlx::query_as::<_, (i64, bool)>(read)
@@ -760,7 +746,7 @@ async fn read_record(
     let aliases = crate::catalog::shared::option_aliases::load_output_aliases(&mut *conn, table).await?;
     let mut overrides = super::value_overrides::records(conn, table, &[id]).await?
         .remove(&id).unwrap_or_default().into_iter()
-        .map(|entry| (entry.column_id, entry.warning)).collect::<BTreeMap<_, _>>();
+        .map(|entry| (entry.column_id, entry.warning.into())).collect::<BTreeMap<_, StoredOverride>>();
     let mappings = load_table_column_mappings(&mut *conn, table, &[]).await.map_err(internal)?;
     {
         use crate::catalog::shared::{
@@ -798,10 +784,10 @@ async fn read_record(
             };
             position.cells.insert(name.clone(), CapturedCell {
                 id: column.id, name: column.display_name.clone(), label,
-                rounding: column.field_type.is_money().then_some(column.rounding),
+                rounding: column.field_type.is_money().then(|| column.rounding.into()),
                 link_key: edges.iter().find(|edge| &edge.column == name).map(|edge| edge.key.clone()),
                 manual: overrides.remove(&column.id),
-                field_type: column.field_type.clone(), value: cell.to_proto(), empty_currency,
+                field_type: column.field_type.clone(), value: cell.into(), empty_currency,
             });
         }
         let ledger_columns = crate::tables_data::ledger_position::ledger_column_names(conn, table, &mappings).await?;
@@ -886,15 +872,53 @@ async fn capture_links(
 mod tests {
     use super::*;
 
+    /// The content and digest the released server saved for this record.
     #[test]
-    fn a_captured_link_keeps_its_stored_key() {
-        let link = |id| crate::catalog::shared::cell::Cell::Link { id, revision: None }.to_proto();
-        let cell = CapturedCell {
-            id: 1, name: "Buyer".into(), label: None, rounding: None, link_key: None, manual: None,
-            field_type: common::field_type::FieldType::Link("customers".into()), value: link(7), empty_currency: None,
+    fn a_captured_record_keeps_its_saved_content_and_digest() {
+        use crate::catalog::shared::cell::Cell;
+        use common::{field_type::FieldType, money::MoneyRounding, proto::kompress::tables_data::ValueOverride};
+        let cell = |id, name: &str, field_type, value: Cell| CapturedCell {
+            id, name: name.into(), label: None, rounding: None, link_key: None, manual: None,
+            field_type, value: (&value).into(), empty_currency: None,
         };
-        let stored = serde_json::to_value(&cell).unwrap();
-        assert_eq!(stored["value"], json!({ "kind": { "Link": { "id": 7, "version": null } } }));
-        assert_eq!(serde_json::from_value::<CapturedCell>(stored).unwrap(), cell);
+        let customers = || FieldType::Link("customers".into());
+        let price = common::iso_money::money_from_strings("EUR", "10.5").unwrap();
+        let record = LinkPosition {
+            table: 1, table_name: "orders".into(), id: 5, revision: 9, captured_at: None,
+            ledger_entry_ids: BTreeMap::from([("9".into(), Some(41))]),
+            cells: BTreeMap::from([
+                ("7".into(), CapturedCell {
+                    link_key: Some("7_version".into()),
+                    ..cell(70, "Buyer", customers(), Cell::Link { id: 7, revision: Some(3) })
+                }),
+                ("8".into(), cell(80, "Seller", customers(), Cell::Link { id: 8, revision: None })),
+                ("9".into(), CapturedCell {
+                    rounding: Some(MoneyRounding::HalfUp.into()),
+                    manual: Some(ValueOverride {
+                        column: "Price".into(), expected_value: "10.00".into(), actual_value: "10.50".into(),
+                        overridden_at: "2026-12-31T08:00:00Z".into(), source: 1, overridden_by: None,
+                    }.into()),
+                    ..cell(90, "Price", FieldType::Money, Cell::Money(price))
+                }),
+            ]),
+            label: Some(vec!["Order 5".into()]), links: Positions::new(),
+        };
+        let (content, digest) = state_content(&record).unwrap();
+        assert_eq!(content.to_string(), concat!(
+            r#"{"cells":{"7":{"field_type":"link(customers)","id":70,"link_key":"7_version","name":"Buyer","#,
+            r#""value":{"kind":{"Link":{"id":7,"version":3}}}},"8":{"field_type":"link(customers)","id":80,"#,
+            r#""name":"Seller","value":{"kind":{"Link":{"id":8,"version":null}}}},"9":{"field_type":"money","#,
+            r#""id":90,"manual":{"actual_value":"10.50","column":"Price","expected_value":"10.00","#,
+            r#""overridden_at":"2026-12-31T08:00:00Z","overridden_by":null,"source":1},"name":"Price","#,
+            r#""rounding":"HalfUp","value":{"kind":{"Money":{"amount":"10.50","currency":"EUR"}}}}},"#,
+            r#""label":["Order 5"],"ledger_entry_ids":{"9":41}}"#,
+        ));
+        assert_eq!(
+            data_encoding::HEXLOWER.encode(&digest),
+            "4051a34f1f08e494694a266a3a39a93320f08644db39668febb1818935ed46d5",
+        );
+        let read = decode_state(1, 5, content).unwrap();
+        assert_eq!(read.cells, record.cells);
+        assert_eq!((read.label, read.ledger_entry_ids), (record.label, record.ledger_entry_ids));
     }
 }

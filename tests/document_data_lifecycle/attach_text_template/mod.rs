@@ -279,7 +279,7 @@ fn list(path: &str, table: &str, link: &str) -> TextTemplateList {
 }
 
 fn link(id: i64) -> Kind {
-    Kind::Link(LinkValue { id, revision: None })
+    Kind::Link(LinkValue { id })
 }
 
 fn text(value: &str) -> Kind {

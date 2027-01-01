@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use common::proto::kompress::common::{CellValue, CellWrite, cell_write::Operation};
+use common::proto::kompress::common::{CellWrite, cell_write::Operation};
 use common::proto::kompress::tables_data::{OverrideSource, ValueOverride};
 use sqlx::{PgConnection, PgExecutor, Row, types::Json};
 use tonic::Status;
@@ -14,6 +14,7 @@ use crate::catalog::shared::column_mapping::load_table_column_mappings;
 use crate::catalog::shared::link_paths::copied_column;
 use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow, read_stored_row, stored_row_select};
 use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
+use crate::catalog::shared::stored_cell::StoredCell;
 use crate::error::internal;
 use crate::table_definition::models::companion_role::{EXCHANGE_RATE, EXCHANGE_RATE_DATE};
 
@@ -49,6 +50,11 @@ pub(crate) fn physical_write_cells(
                 value
             }
             Some(Operation::Value(value)) => value,
+            Some(Operation::AcceptLink(link)) => {
+                let cell = Cell::link(link.id, Some(link.reviewed_revision), names.alias(&column)?)?;
+                values.insert(column, cell);
+                continue;
+            }
             None => return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument, "server-cell-value-mode",
                 &[("v0", names.alias(&column)?.to_owned())],
@@ -98,12 +104,19 @@ pub(super) fn target(
     }
 }
 
+/// Accepting a reviewed link chooses it by hand where the column would
+/// otherwise calculate or copy one.
 pub(crate) fn validate_modes(
-    modes: &HashMap<String, OverrideWrite>,
+    modes: &mut HashMap<String, OverrideWrite>,
     values: &PhysicalRow<Cell>,
     names: &ColumnNames,
     target: impl Fn(&str) -> Option<OverrideSource>,
 ) -> Result<(), Status> {
+    for (name, value) in values.iter() {
+        if matches!(value, Cell::Link { revision: Some(_), .. }) && target(name).is_some() {
+            modes.entry(name.clone()).or_insert(OverrideWrite::Manual);
+        }
+    }
     for name in modes.keys().chain(values.keys().filter(|name| !modes.contains_key(*name))) {
         let source = target(name);
         if modes.contains_key(name) != source.is_some() {
@@ -134,13 +147,13 @@ pub(super) fn resolve(
 /// versioned, independently refreshable source, so never cache its value.
 #[derive(Clone, Debug)]
 pub(crate) struct ManualOverride {
-    script_baseline: Option<CellValue>,
+    script_baseline: Option<StoredCell>,
     retained: bool,
 }
 
 impl ManualOverride {
     pub(crate) fn script(expected: &Cell) -> Self {
-        Self { script_baseline: Some(expected.to_proto()), retained: false }
+        Self { script_baseline: Some(expected.into()), retained: false }
     }
 
     pub(super) fn copied() -> Self {
@@ -164,9 +177,6 @@ pub(crate) async fn persist(
 ) -> Result<(), Status> {
     for (column, entry) in changes {
         if let Some(entry) = entry {
-            let baseline = entry.script_baseline.as_ref()
-                .map(|value| super::link_positions::stored_value(value, serde_json::value::Serializer))
-                .transpose().map_err(internal)?;
             sqlx::query(
                 "INSERT INTO table_row_value_overrides AS previous
                     (table_definition_id, row_id, target_column, script_baseline, overridden_by)
@@ -176,7 +186,7 @@ pub(crate) async fn persist(
                     overridden_by = CASE WHEN $6 THEN previous.overridden_by ELSE EXCLUDED.overridden_by END,
                     overridden_at = CASE WHEN $6 THEN previous.overridden_at ELSE EXCLUDED.overridden_at END",
             )
-            .bind(table_id).bind(row_id).bind(column).bind(baseline)
+            .bind(table_id).bind(row_id).bind(column).bind(entry.script_baseline.as_ref().map(Json))
             .bind(actor.filter(|id| !id.is_nil())).bind(entry.retained)
             .execute(&mut *conn).await.map_err(internal)?;
         } else {
@@ -235,7 +245,7 @@ struct Entry {
     row_id: i64,
     column_id: i64,
     target_column: String,
-    script_baseline: Option<Json<CellValue>>,
+    script_baseline: Option<Json<StoredCell>>,
     overridden_at: jiff_sqlx::Timestamp,
     overridden_by: Option<Uuid>,
     source_table: Option<i64>,
@@ -330,7 +340,7 @@ pub(super) async fn records(
                     let source = if columns.iter().any(|c| c.physical_name == *name
                         && crate::column_types::exchange_rate::is_output(c.generated_role.as_deref()))
                     { OverrideSource::ExchangeRate } else { OverrideSource::Script };
-                    (source, Cell::from_request(cell, names.alias(name)?)?)
+                    (source, cell.read(names.alias(name)?)?)
                 }
                 _ => return Err(crate::error::data_loss("Override baseline disagrees with its column")),
             };
@@ -373,22 +383,41 @@ mod tests {
         names.insert("Renamed", "col_42").unwrap();
         names.insert("col_42", "col_99").unwrap();
         let manual = CellWrite::manual(CellValue { kind: Some(Kind::Integer(15)) });
-        let (values, modes) = write_cells(HashMap::from([("RENAMED".into(), manual.clone())]), &names).unwrap();
+        let (values, mut modes) = write_cells(HashMap::from([("RENAMED".into(), manual.clone())]), &names).unwrap();
         assert_eq!(values["col_42"], Cell::Integer(15));
         assert!(modes.get("col_42") == Some(&OverrideWrite::Manual));
-        assert!(validate_modes(&modes, &values, &names, |name| (name == "col_42").then_some(OverrideSource::Script)).is_ok());
-        assert!(validate_modes(&HashMap::new(), &values, &names, |name| (name == "col_42").then_some(OverrideSource::Script)).is_err());
-        let (values, modes) = write_cells(HashMap::from([("Renamed".into(), CellWrite::automatic())]), &names).unwrap();
+        assert!(validate_modes(&mut modes, &values, &names, |name| (name == "col_42").then_some(OverrideSource::Script)).is_ok());
+        assert!(validate_modes(&mut HashMap::new(), &values, &names, |name| (name == "col_42").then_some(OverrideSource::Script)).is_err());
+        let (values, mut modes) = write_cells(HashMap::from([("Renamed".into(), CellWrite::automatic())]), &names).unwrap();
         assert!(values.is_empty());
         assert_eq!(modes["col_42"], OverrideWrite::Automatic);
-        assert!(validate_modes(&modes, &values, &names, |_| None).is_err());
+        assert!(validate_modes(&mut modes, &values, &names, |_| None).is_err());
         assert!(write_cells(HashMap::from([("Renamed".into(), CellWrite::default())]), &names).is_err());
         assert!(write_cells(HashMap::from([
             ("Renamed".into(), manual.clone()), ("renamed".into(), manual.clone()),
         ]), &names).is_err());
         assert!(write_cells(HashMap::from([("old".into(), manual.clone())]), &names).is_err());
-        let (values, modes) = write_cells(HashMap::from([("col_42".into(), manual)]), &names).unwrap();
+        let (values, mut modes) = write_cells(HashMap::from([("col_42".into(), manual)]), &names).unwrap();
         assert!(modes.contains_key("col_99"));
-        assert!(validate_modes(&modes, &values, &names, |name| (name == "col_42").then_some(OverrideSource::Script)).is_err());
+        assert!(validate_modes(&mut modes, &values, &names, |name| (name == "col_42").then_some(OverrideSource::Script)).is_err());
+    }
+
+    #[test]
+    fn accepting_a_link_keeps_its_revision_and_is_a_manual_choice_where_one_exists() {
+        use common::proto::kompress::common::AcceptLink;
+        let mut names = ColumnNames::default();
+        names.insert("Buyer", "col_7").unwrap();
+        let accept = |id, reviewed_revision| HashMap::from([("buyer".into(), CellWrite {
+            operation: Some(Operation::AcceptLink(AcceptLink { id, reviewed_revision })),
+        })]);
+        let (values, mut modes) = write_cells(accept(7, 3), &names).unwrap();
+        assert_eq!(values["col_7"], Cell::Link { id: 7, revision: Some(3) });
+        validate_modes(&mut modes, &values, &names, |_| None).unwrap();
+        assert!(modes.is_empty());
+        validate_modes(&mut modes, &values, &names, |_| Some(OverrideSource::Script)).unwrap();
+        assert_eq!(modes["col_7"], OverrideWrite::Manual);
+        for (id, revision) in [(0, 3), (7, 0), (7, -1)] {
+            assert_eq!(write_cells(accept(id, revision), &names).unwrap_err().code(), tonic::Code::InvalidArgument);
+        }
     }
 }

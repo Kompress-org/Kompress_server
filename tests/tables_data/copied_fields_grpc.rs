@@ -874,7 +874,6 @@ async fn inspecting_a_locked_copy_requires_read_on_both_tables_but_never_allows_
 #[tokio::test]
 #[serial_test::serial(db)]
 async fn accepting_the_same_product_reviews_even_equal_balances_at_different_movements() {
-    use common::proto::kompress::common::{CellValue, LinkValue, cell_value::Kind};
     use common::proto::kompress::tables_data::{PutTableDataConfirmedRequest, PutTableDataRequest};
 
     let f = Fixture::new().await;
@@ -896,13 +895,13 @@ async fn accepting_the_same_product_reviews_even_equal_balances_at_different_mov
     let original = service.preview_copied_fields(authenticated(writer, inspect(revision))).await.unwrap().into_inner();
     let stock = &original.fields[0];
     f.post(&moves, post(-10)).await.unwrap();
-    let select = |revision| CellValue { kind: Some(Kind::Link(LinkValue { id: product, revision: Some(revision) })) };
+    let select = |revision| crate::common::accept_link(product, revision);
     let selected = select(f.revision(&goods.table_name, product).await);
     assert_code(f.put("lines", line, vec![("product", selected.clone())]).await, Code::FailedPrecondition);
     let mut request = PutTableDataConfirmedRequest {
         update: Some(PutTableDataRequest {
             profile_name: f.profile.clone(), table_name: "lines".into(), id: line,
-            data: common::cell_input::value_writes([("product".into(), selected)]), expected_revision: revision,
+            data: [("product".into(), selected)].into(), expected_revision: revision,
         }),
         owner_move: Some(Default::default()), ..Default::default()
     };
@@ -911,7 +910,7 @@ async fn accepting_the_same_product_reviews_even_equal_balances_at_different_mov
     assert_eq!(f.read("lines", line, "quantity").await, "100");
     f.post(&moves, post(10)).await.unwrap();
     let revision = f.revision(&goods.table_name, product).await;
-    request.update.as_mut().unwrap().data = common::cell_input::value_writes([("product".into(), select(revision))]);
+    request.update.as_mut().unwrap().data = [("product".into(), select(revision))].into();
     request.owner_move.as_mut().unwrap().preview_token = first.preview_token;
     assert_code(service.put_table_data_confirmed(authenticated(writer, request.clone())).await, Code::Aborted);
     request.owner_move.as_mut().unwrap().preview_token.clear();

@@ -112,7 +112,6 @@ async fn authorize<T>(
 #[derive(serde::Serialize)]
 struct Offer {
     proposal: CompanyUpdateProposal,
-    manual_link: bool,
     source: CompanySource,
     outcome: CompanyCheckOutcome,
 }
@@ -130,8 +129,7 @@ async fn offers(
     // Accepting a revision may retain a manual link, but must never pin an automatic script result.
     let sql = format!(
         "SELECT r.id, r.row_revision, r.{version} AS accepted, d.id AS company_id,
-                d.row_revision AS company_revision, d.source, d.status, d.registry_missing,
-                script.id IS NOT NULL AS manual_link
+                d.row_revision AS company_revision, d.source, d.status, d.registry_missing
          FROM {} r JOIN company_directory d ON d.schema_id = $1 AND d.id = r.{}
          LEFT JOIN table_scripts script ON script.table_definitions_id = $5
               AND script.target_column = $6 AND script.enforcement = $8
@@ -173,7 +171,6 @@ async fn offers(
             CompanyCheckOutcome::Changed
         };
         Ok(Offer {
-            manual_link: row.try_get("manual_link").map_err(db)?,
             proposal: CompanyUpdateProposal {
                 row_id: row.try_get("id").map_err(db)?,
                 expected_revision: row.try_get("row_revision").map_err(db)?,
@@ -317,19 +314,23 @@ impl<'a> Writer<'a> {
             .filter(|offer| &offer.proposal == proposal))
     }
 
-    fn update(&self, offer: &Offer) -> Result<PutTableDataRequest, Status> {
-        use common::proto::kompress::common::CellWrite;
+    /// Accepting a link an automatic script fills in chooses it by hand there.
+    fn update(&self, offer: &Offer) -> PutTableDataRequest {
+        use common::proto::kompress::common::{AcceptLink, CellWrite, cell_write::Operation};
         let proposal = &offer.proposal;
-        let value = common::cell_input::accepted_link_value(proposal.company_id, proposal.proposed_revision)
-            .map_err(Status::invalid_argument)?;
-        let value = if offer.manual_link { CellWrite::manual(value) } else { value.into() };
-        Ok(PutTableDataRequest {
+        let accepted = CellWrite {
+            operation: Some(Operation::AcceptLink(AcceptLink {
+                id: proposal.company_id,
+                reviewed_revision: proposal.proposed_revision,
+            })),
+        };
+        PutTableDataRequest {
             profile_name: self.target.profile_name.clone(),
             table_name: self.target.table_name.clone(),
             id: proposal.row_id,
             expected_revision: proposal.expected_revision,
-            data: HashMap::from([(self.target.link_column.clone(), value)]),
-        })
+            data: HashMap::from([(self.target.link_column.clone(), accepted)]),
+        }
     }
 
     async fn review(
@@ -348,7 +349,7 @@ impl<'a> Writer<'a> {
             ..Default::default()
         };
         let (_, preview) = owner_move::run_locked(
-            tx, &self.service.pool, &self.service.indexer, self.update(&offer)?, self.actor,
+            tx, &self.service.pool, &self.service.indexer, self.update(&offer), self.actor,
             &self.preferences.timezone, Some(&self.preferences.phone_country),
             None, review, confirmation.is_some(),
         ).await?;
@@ -402,7 +403,7 @@ impl<'a> Writer<'a> {
         }
         batch
             .update(
-                self.update(&offer)?,
+                self.update(&offer),
                 self.actor,
                 &self.preferences.timezone,
                 Some(&self.preferences.phone_country),

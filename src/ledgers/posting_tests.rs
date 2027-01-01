@@ -47,7 +47,7 @@ fn posting(name: &str, field_type: &str, target: &str, date: &str) -> ColumnDefi
 
 fn link(id: i64) -> Value {
     Value {
-        kind: Some(Kind::Link(common::proto::kompress::common::LinkValue { id, revision: None })),
+        kind: Some(Kind::Link(common::proto::kompress::common::LinkValue { id })),
     }
 }
 

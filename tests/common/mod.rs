@@ -1042,9 +1042,15 @@ pub fn integer_cell(value: i64) -> ::common::proto::kompress::common::CellValue 
 pub fn link_cell(id: i64) -> ::common::proto::kompress::common::CellValue {
     ::common::proto::kompress::common::CellValue {
         kind: Some(::common::proto::kompress::common::cell_value::Kind::Link(
-            ::common::proto::kompress::common::LinkValue { id, revision: None },
+            ::common::proto::kompress::common::LinkValue { id },
         )),
     }
+}
+
+/// Takes over the values of `id` as they were reviewed at `reviewed_revision`.
+pub fn accept_link(id: i64, reviewed_revision: i64) -> ::common::proto::kompress::common::CellWrite {
+    use ::common::proto::kompress::common::{AcceptLink, CellWrite, cell_write::Operation};
+    CellWrite { operation: Some(Operation::AcceptLink(AcceptLink { id, reviewed_revision })) }
 }
 
 pub fn money_cell(amount: &str, currency: &str) -> ::common::proto::kompress::common::CellValue {

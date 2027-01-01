@@ -232,11 +232,11 @@ pub(crate) async fn stage(
                 &[],
             )?;
             // Validate the instruction now, but keep it on the staged row for apply.
-            let (values, modes) = crate::tables_data::operations::value_overrides::physical_write_cells(
+            let (values, mut modes) = crate::tables_data::operations::value_overrides::physical_write_cells(
                 physical.clone(), &column_names,
             )?;
             crate::tables_data::operations::value_overrides::validate_modes(
-                &modes, &values, &column_names, |name| overridable.get(name).copied(),
+                &mut modes, &values, &column_names, |name| overridable.get(name).copied(),
             )?;
             row.data = physical.into_inner();
             staged_link_matches.translate(&mut row)?;

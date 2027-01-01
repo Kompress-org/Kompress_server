@@ -1107,7 +1107,7 @@ mod linked_index {
     }
 
     fn link(id: i64) -> CellValue {
-        CellValue { kind: Some(Kind::Link(LinkValue { id, revision: None })) }
+        CellValue { kind: Some(Kind::Link(LinkValue { id })) }
     }
 
     async fn table(pool: &DatabaseContext, profile: &str, name: &str, columns: Vec<ColumnDefinition>, display: &[&str]) {

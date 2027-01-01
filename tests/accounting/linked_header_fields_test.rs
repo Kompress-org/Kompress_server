@@ -63,7 +63,7 @@ fn date(value: &str) -> Value {
 
 fn link(id: i64) -> Value {
     Value {
-        kind: Some(Kind::Link(LinkValue { id, revision: None })),
+        kind: Some(Kind::Link(LinkValue { id })),
     }
 }
 

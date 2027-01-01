@@ -341,6 +341,7 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
                 ("total".to_string(), text_value("10")),
                 ("own_sum".to_string(), text_value("5")),
             ]),
+            ..Default::default()
         },
     )
     .await

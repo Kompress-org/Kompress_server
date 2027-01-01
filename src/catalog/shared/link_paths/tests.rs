@@ -221,7 +221,7 @@ fn money_val(amount: &str, currency: &str) -> CellValue {
 
 fn link_val(id: i64) -> CellValue {
     CellValue {
-        kind: Some(Kind::Link(LinkValue { id, revision: None })),
+        kind: Some(Kind::Link(LinkValue { id })),
     }
 }
 

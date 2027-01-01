@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     capabilities::contracts::{RecordEvent, RowMutation, SaveOrigin, SealedBy},
-    catalog::shared::row_data::PhysicalRow,
+    catalog::shared::{row_data::PhysicalRow, stored_cell::StoredCell},
     error::database,
     tables_data::{
         grpc::{UserTablePreferences, table_preferences_on},
@@ -17,7 +17,6 @@ use crate::{
 };
 use crate::tables_data::operations::row_lifecycle;
 use api::value::Kind;
-use common::proto::kompress::common::CellValue;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, types::Json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -31,7 +30,7 @@ pub(super) struct Taken {
     pub actor: uuid::Uuid,
     pub sealed: bool,
     pub rows: Vec<Line>,
-    pub inputs: BTreeMap<String, BTreeMap<i64, CellValue>>,
+    pub inputs: BTreeMap<String, BTreeMap<i64, StoredCell>>,
     pub created: BTreeSet<(String, i64)>,
 }
 
@@ -40,7 +39,7 @@ pub(super) struct Line {
     pub group: String,
     pub source: i64,
     pub targets: BTreeMap<String, i64>,
-    keys: BTreeMap<String, Vec<CellValue>>,
+    keys: BTreeMap<String, Vec<StoredCell>>,
     locked: BTreeSet<i64>,
 }
 
@@ -65,7 +64,7 @@ impl Line {
                     line.keys
                         .entry(target.key.clone())
                         .or_default()
-                        .push(key.to_proto());
+                        .push((&key).into());
                 }
             }
         }
@@ -192,7 +191,7 @@ impl Taken {
         let inputs = self.inputs.entry(group.key.clone()).or_default();
         for id in super::super::setup::group_inputs(source, group)? {
             let value = root.cells.get(&id).ok_or_else(invalid)?;
-            inputs.insert(id, value.link_id().map_or_else(|| value.to_proto(), |id| link(id).to_proto()));
+            inputs.insert(id, value.link_id().map_or_else(|| value.into(), |id| (&link(id)).into()));
         }
         if previous.inputs.get(&group.key) != Some(inputs) {
             return Ok(false);

@@ -2261,7 +2261,7 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
             "invoices",
             &[
                 ("Invoice No", Kind::Text("D-001".into())),
-                ("Buyer", Kind::Link(LinkValue { id: shared.record_id, revision: None })),
+                ("Buyer", Kind::Link(LinkValue { id: shared.record_id })),
             ],
         )
         .await;
@@ -2329,7 +2329,7 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
             &pool,
             &profile,
             "archive_references",
-            &[("Final document", Kind::Link(LinkValue { id: run_id, revision: None }))],
+            &[("Final document", Kind::Link(LinkValue { id: run_id }))],
         )
         .await;
         let reference = server::tables_data::get_table_data(
@@ -2443,7 +2443,7 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
                         data: common::cell_input::value_writes([(
                             "Final document".into(),
                             CellValue {
-                                kind: Some(Kind::Link(LinkValue { id: run_id, revision: None })),
+                                kind: Some(Kind::Link(LinkValue { id: run_id })),
                             }
                         )]),
                     },
@@ -2884,7 +2884,7 @@ async fn source_edits_preserve_issued_documents_and_copied_issue_numbers() {
         profile_name: profile.clone(),
         table_name: "references_to_documents".into(),
         data: common::cell_input::value_writes([("Issued document".into(), CellValue {
-            kind: Some(Kind::Link(LinkValue { id: draft.document_run_id, revision: None })),
+            kind: Some(Kind::Link(LinkValue { id: draft.document_run_id })),
         })]),
     };
     let rejected = server::tables_data::post_table_data(&pool, reference(), &indexer).await.unwrap_err();
@@ -2917,7 +2917,7 @@ async fn source_edits_preserve_issued_documents_and_copied_issue_numbers() {
     let with_snapshot = |id| {
         let mut request = reference();
         request.data.insert("Snapshot".into(), CellValue {
-            kind: Some(Kind::Link(LinkValue { id, revision: None })),
+            kind: Some(Kind::Link(LinkValue { id })),
         }.into());
         request
     };
@@ -3435,7 +3435,7 @@ async fn invoice_paths_follow_declared_links_and_reject_scalar_hops() {
     post_table_definition(&db, table("orders", vec![
         column("Number", "text"), column("Buyer", "link(customers)"),
     ])).await.unwrap();
-    let link = |id| Kind::Link(LinkValue { id, revision: None });
+    let link = |id| Kind::Link(LinkValue { id });
     let country = insert_source_row(&db, &profile, "countries", &[("C.Name", Kind::Text("Slovensko".into()))]).await;
     let customer = insert_source_row(&db, &profile, "customers", &[
         ("Name", Kind::Text("ABC".into())), ("Country", link(country.record_id)),
@@ -3655,7 +3655,7 @@ async fn lookup_refresh_preserves_the_layout_and_requires_review_before_issue() 
         field_bindings: vec![binding],
     }).await.unwrap();
     let invoice = insert_source_row(&db, &profile, "invoices", &[
-        ("Buyer", Kind::Link(LinkValue { id: buyer.record_id, revision: None })),
+        ("Buyer", Kind::Link(LinkValue { id: buyer.record_id })),
     ]).await;
     let draft = automatic_document(&db, &profile, &name, invoice.record_id).await;
     let revision = |expected_revision| DocumentRevisionInput {
@@ -3832,10 +3832,10 @@ async fn template_design_changes_keep_the_bound_data() {
         let invoice = async |number: &str| {
             let invoice = insert_source_row(&db, &profile, "invoices", &[
                 ("Number", Kind::Text(number.into())), ("Issue date", Kind::Temporal("2027-01-02".into())),
-                ("Buyer", Kind::Link(LinkValue { id: buyer.record_id, revision: None })),
+                ("Buyer", Kind::Link(LinkValue { id: buyer.record_id })),
             ]).await;
             insert_source_row(&db, &profile, "lines", &[
-                ("Invoice", Kind::Link(LinkValue { id: invoice.record_id, revision: None })),
+                ("Invoice", Kind::Link(LinkValue { id: invoice.record_id })),
                 ("Item", Kind::Text("Mouse".into())),
             ]).await;
             invoice.record_id
@@ -4003,7 +4003,7 @@ async fn issued_lines_keep_distinct_movements_for_the_same_product() {
         field_bindings: vec![regular_binding("number", "", "number"), stock],
     }).await.unwrap();
     let invoice = insert_source_row(&db, &profile, "invoices", &[("number", Kind::Text("1001".into()))]).await;
-    let link = |id| Kind::Link(LinkValue { id, revision: None });
+    let link = |id| Kind::Link(LinkValue { id });
     let mut lines = Vec::new();
     for count in [3, 5] {
         insert_source_row(&db, &profile, "moves", &[("goods", link(product.record_id)), ("count", Kind::Integer(count))]).await;
@@ -4112,7 +4112,7 @@ async fn a_record_opens_its_automatic_draft_without_creating_a_run() {
         ],
     }).await.unwrap();
     let invoice = insert_source_row(&db, &profile, "invoices", &[("number", Kind::Text("1508".into()))]).await;
-    let link = |id| Kind::Link(LinkValue { id, revision: None });
+    let link = |id| Kind::Link(LinkValue { id });
     let line = insert_source_row(&db, &profile, "positions", &[("invoice", link(invoice.record_id))]).await;
     let tax = insert_source_row(&db, &profile, "taxes", &[
         ("line", link(line.record_id)),
@@ -4671,7 +4671,7 @@ async fn generated_collection_ownership_survives_copy_import_and_rejected_line_m
     }
     let first = insert_source_row(&db, &imported, "invoices", &[("Number", Kind::Text("A".into()))]).await;
     let second = insert_source_row(&db, &imported, "invoices", &[("Number", Kind::Text("B".into()))]).await;
-    let link = |id| Kind::Link(LinkValue { id, revision: None });
+    let link = |id| Kind::Link(LinkValue { id });
     let item = insert_source_row(&db, &imported, "items", &[
         ("Owner", link(first.record_id)), ("Other invoice", link(second.record_id)),
         ("Item", Kind::Text("Mouse".into())),

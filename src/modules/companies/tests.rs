@@ -1,4 +1,5 @@
 use super::*;
+use common::proto::kompress::common::{AcceptLink, CellWrite, cell_write::Operation};
 use common::proto::kompress::table_definition::{
     self as td, table_definition_server::TableDefinition,
 };
@@ -202,7 +203,9 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
     assert_eq!(unchanged_revision, revision);
     crate::tables_data::post_table_data(&db, data::PostTableDataRequest {
         profile_name: "company_test".into(), table_name: "orders".into(),
-        data: common::cell_input::value_writes([("Buyer".into(), common::cell_input::accepted_link_value(response.id, response.revision).unwrap())]),
+        data: HashMap::from([("Buyer".into(), CellWrite {
+            operation: Some(Operation::AcceptLink(AcceptLink { id: response.id, reviewed_revision: response.revision })),
+        })]),
     }, &rows.indexer_tx).await.unwrap();
     // A delayed provider response cannot replace a newer ARES observation.
     let key = selection.key.as_ref().unwrap();

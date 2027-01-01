@@ -112,7 +112,7 @@ async fn define(
 }
 
 fn link(id: i64) -> Kind {
-    Kind::Link(LinkValue { id, revision: None })
+    Kind::Link(LinkValue { id })
 }
 
 async fn write(

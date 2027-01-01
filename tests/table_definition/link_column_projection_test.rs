@@ -75,7 +75,7 @@ fn linked_value_as(name: &str, link: &str, source: &str, mode: LinkMode) -> Colu
 
 fn row_id(id: i64) -> Value {
     Value {
-        kind: Some(Kind::Link(common::proto::kompress::common::LinkValue { id, revision: None })),
+        kind: Some(Kind::Link(common::proto::kompress::common::LinkValue { id })),
     }
 }
 
@@ -512,7 +512,7 @@ async fn linked_values_keep_accepted_data_and_refresh_only_the_selected_fk() {
         table_name: "orders".into(),
         id: owner.inserted_id,
         expected_revision: revision,
-        data: value_writes([("primary.link".into(), selection(source.inserted_id, 2))]),
+        data: [("primary.link".into(), selection(source.inserted_id, 2))].into(),
     };
     assert_eq!(
         put_table_data(&pool, request.clone(), &indexer)
@@ -535,7 +535,7 @@ async fn linked_values_keep_accepted_data_and_refresh_only_the_selected_fk() {
     let accepted = reviewed_update(
         &pool,
         PutTableDataRequest {
-            data: value_writes([("primary.link".into(), selection(source.inserted_id, 3))]),
+            data: [("primary.link".into(), selection(source.inserted_id, 3))].into(),
             ..request.clone()
         },
     )
@@ -1221,13 +1221,8 @@ async fn linked_sources_support_scripts_companions_and_saved_references(
     }
 }
 
-fn selection(id: i64, version: i64) -> Value {
-    Value {
-        kind: Some(Kind::Link(common::proto::kompress::common::LinkValue {
-            id,
-            revision: Some(version),
-        })),
-    }
+fn selection(id: i64, revision: i64) -> common::proto::kompress::common::CellWrite {
+    crate::common::accept_link(id, revision)
 }
 
 #[rstest]
@@ -1364,7 +1359,7 @@ async fn cross_table_lookups_keep_each_hops_accepted_reference(#[future] pool: D
     reviewed_update(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "adresar".into(), id: adresar.inserted_id,
         expected_revision: adresar.row_revision,
-        data: value_writes([("firma".into(), selection(directory.inserted_id, 2))]),
+        data: [("firma".into(), selection(directory.inserted_id, 2))].into(),
     }).await.unwrap();
     assert_eq!(get_table_data(&pool, load("adresar", adresar.inserted_id)).await.unwrap().data["ulica"], "New street");
     let saved = get_table_data(&pool, load("tovar", tovar.inserted_id)).await.unwrap();
@@ -1374,7 +1369,7 @@ async fn cross_table_lookups_keep_each_hops_accepted_reference(#[future] pool: D
     reviewed_update(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "tovar".into(), id: tovar.inserted_id,
         expected_revision: tovar.row_revision,
-        data: value_writes([("odberatel".into(), selection(adresar.inserted_id, 2))]),
+        data: [("odberatel".into(), selection(adresar.inserted_id, 2))].into(),
     }).await.unwrap();
     assert_eq!(get_table_data(&pool, load("tovar", tovar.inserted_id)).await.unwrap().data["ulica"], "New street");
 }
@@ -2398,7 +2393,7 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
     let accepted = reviewed_update(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "lines".into(), id: overridden.inserted_id,
         expected_revision: overridden.row_revision,
-        data: value_writes([("card".into(), selection(card.inserted_id, 2))]),
+        data: [("card".into(), selection(card.inserted_id, 2))].into(),
     }).await.unwrap();
     assert_override(&accepted.value_overrides, "12");
     let loaded = get_table_data(&pool, load(overridden.inserted_id)).await.unwrap();
@@ -2407,10 +2402,11 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
     reviewed_update(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "lines".into(), id: copied.inserted_id,
         expected_revision: copied.row_revision,
-        data: value_writes([
+        data: [
             ("card".into(), selection(card.inserted_id, 2)),
-            ("total".into(), crate::common::decimal_cell("24")),
-        ]),
+            ("total".into(), crate::common::decimal_cell("24").into()),
+        ]
+        .into(),
     }).await.unwrap();
     let loaded = get_table_data(&pool, load(copied.inserted_id)).await.unwrap();
     assert_eq!(loaded.data["price"], "12");

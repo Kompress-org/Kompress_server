@@ -272,9 +272,9 @@ impl WriteSchema {
 
     pub fn parse(
         &self,
-        (data, modes): (PhysicalRow<Cell>, HashMap<String, OverrideWrite>),
+        (data, mut modes): (PhysicalRow<Cell>, HashMap<String, OverrideWrite>),
     ) -> Result<ParsedWrite<'_>, Status> {
-        value_overrides::validate_modes(&modes, &data, &self.names, |name| self.target(name))?;
+        value_overrides::validate_modes(&mut modes, &data, &self.names, |name| self.target(name))?;
         Ok(ParsedWrite {
             schema: self,
             data,
