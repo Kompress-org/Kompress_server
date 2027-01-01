@@ -161,12 +161,12 @@ pub(super) fn iban(value: &str) -> Result<String, Status> {
     Ok(crate::column_types::normalize_iban(value)?.electronic)
 }
 
-pub(super) fn issue(
-    kind: api::IssueKind,
+pub(super) fn problem(
+    kind: api::ProblemKind,
     message: impl Into<String>,
     blocking: bool,
-) -> api::Issue {
-    api::Issue {
+) -> api::Problem {
+    api::Problem {
         kind: kind as i32,
         message: message.into(),
         blocking,

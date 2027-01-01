@@ -262,30 +262,30 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
         crate::column_types::money::require_iso_currency_code(currency).map_err(invalid)?;
         let (opening, opening_date) = balance(statement, "OPBD", currency)?;
         let (closing, closing_date) = balance(statement, "CLBD", currency)?;
-        let mut issues = Vec::new();
+        let mut problems = Vec::new();
         let period = statement.at("FrToDt");
         let (from_date, to_date) = if let Some(period) = period {
             let from = period.required("FrDtTm")?;
             let to = period.required("ToDtTm")?;
             let (from, to, complete) = period_dates(from, to)?;
             if !complete {
-                issues.push(model::issue(
-                    api::IssueKind::IncompleteCoverage,
+                problems.push(model::problem(
+                    api::ProblemKind::IncompleteCoverage,
                     crate::i18n::text("server-31501f81db6c"),
                     false,
                 ));
             }
             if opening_date > from || closing_date != to {
-                issues.push(model::issue(
-                    api::IssueKind::IncompleteCoverage,
+                problems.push(model::problem(
+                    api::ProblemKind::IncompleteCoverage,
                     crate::i18n::text("server-c5438fe6f699"),
                     false,
                 ));
             }
             (from, to)
         } else {
-            issues.push(model::issue(
-                api::IssueKind::IncompleteCoverage,
+            problems.push(model::problem(
+                api::ProblemKind::IncompleteCoverage,
                 crate::i18n::text("server-ae1cb91f1531"),
                 false,
             ));
@@ -468,7 +468,7 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
                 ..Default::default()
             }),
             entries,
-            issues,
+            problems,
         });
     }
     if result.is_empty() {
@@ -689,8 +689,8 @@ mod tests {
         let xml = fixture("02").replace("<FrToDt><FrDtTm>2026-09-01T00:00:00</FrDtTm><ToDtTm>2026-09-01T23:59:59</ToDtTm></FrToDt>", "");
         let parsed = parse(xml.as_bytes()).unwrap();
         assert_eq!(
-            parsed[0].issues[0].kind,
-            api::IssueKind::IncompleteCoverage as i32
+            parsed[0].problems[0].kind,
+            api::ProblemKind::IncompleteCoverage as i32
         );
     }
 

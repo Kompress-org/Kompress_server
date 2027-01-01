@@ -205,17 +205,17 @@ pub(super) async fn resolve(
         api::InvoiceAnswerFinding::NotSent => history::Finding::NotSent,
         api::InvoiceAnswerFinding::Unspecified => return Err(invalid()),
     };
-    let revision: Uuid = input.revision.parse().map_err(|_| invalid())?;
+    let reviewed: Uuid = input.answer_token.parse().map_err(|_| invalid())?;
     // Recheck the portal before accepting a manual finding.
     let mut latest = open(db, document, true).await?;
-    if latest.revision != input.revision || !latest.can_resolve {
+    if latest.answer_token != input.answer_token || !latest.can_resolve {
         if matches!(latest.state(), State::Current | State::LimitedHistory) {
             latest.state = State::Changed.into();
         }
         return Ok(latest);
     }
     let mut invoice = Invoice::load(db, document).await?;
-    if invoice.revision != Some(revision) {
+    if invoice.revision != Some(reviewed) {
         return Err(postman::changed());
     }
     let name = username(db.pool(), actor).await?;

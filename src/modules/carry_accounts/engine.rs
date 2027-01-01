@@ -676,13 +676,13 @@ fn quantities(balance: &RootBalance) -> Result<Vec<IsoMoney>, Status> {
     }
     Ok(totals.into_values().collect())
 }
-fn issue(
-    kind: CarryAccountsIssueKind,
+fn problem(
+    kind: CarryAccountsProblemKind,
     root: &str,
     account: &str,
     amount: Option<IsoMoney>,
-) -> CarryAccountsIssue {
-    CarryAccountsIssue {
+) -> CarryAccountsProblem {
+    CarryAccountsProblem {
         kind: kind.into(),
         root: root.into(),
         account: account.into(),
@@ -713,8 +713,8 @@ pub async fn list_carry_accounts(
     let mut report = ListCarryAccountsResponse::default();
     let Some(settings) = settings else {
         report
-            .issues
-            .push(issue(CarryAccountsIssueKind::MissingSettings, "", "", None));
+            .problems
+            .push(problem(CarryAccountsProblemKind::MissingSettings, "", "", None));
         return Ok(report);
     };
     report.settings = Some(CarryAccountsSettings {
@@ -840,8 +840,8 @@ pub async fn list_carry_accounts(
             });
         }
         for number in &evidence.missing {
-            report.issues.push(issue(
-                CarryAccountsIssueKind::MissingTarget,
+            report.problems.push(problem(
+                CarryAccountsProblemKind::MissingTarget,
                 root,
                 number,
                 None,
@@ -859,8 +859,8 @@ pub async fn list_carry_accounts(
                 .amount
         };
         if total != closed_total || total != evidence.visible_amount {
-            report.issues.push(issue(
-                CarryAccountsIssueKind::InternalMismatch,
+            report.problems.push(problem(
+                CarryAccountsProblemKind::InternalMismatch,
                 root,
                 "",
                 Some(
@@ -881,8 +881,8 @@ pub async fn list_carry_accounts(
             .map(|quantity| quantity.0)
             .collect();
         if internal_quantities != stored_quantities {
-            report.issues.push(issue(
-                CarryAccountsIssueKind::InternalMismatch,
+            report.problems.push(problem(
+                CarryAccountsProblemKind::InternalMismatch,
                 root,
                 "",
                 None,
@@ -905,8 +905,8 @@ pub async fn list_carry_accounts(
     if let Some(balance) = calculated.balances.into_iter().find(|balance| {
         balance.account_number.as_str() == settings.opening_number && !balance.closing.is_zero()
     }) {
-        report.issues.push(issue(
-            CarryAccountsIssueKind::OpeningAccountBalance,
+        report.problems.push(problem(
+            CarryAccountsProblemKind::OpeningAccountBalance,
             "",
             &settings.opening_number,
             Some(balance.closing),

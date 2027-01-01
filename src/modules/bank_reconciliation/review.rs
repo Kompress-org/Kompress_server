@@ -511,8 +511,8 @@ pub(super) async fn account(
         || model::date(&through)? < model::date(&binding.ledger_start_date)?
     {
         result.state = api::ReviewState::Setup as i32;
-        result.issues.push(model::issue(
-            api::IssueKind::IncompleteCoverage,
+        result.problems.push(model::problem(
+            api::ProblemKind::IncompleteCoverage,
             crate::i18n::text("server-9694ab837a25"),
             true,
         ));
@@ -529,9 +529,9 @@ pub(super) async fn account(
             },
         )
         .await?;
-        result.issues = report.issues.clone();
+        result.problems = report.problems.clone();
         if report.reconciled_through == through
-            && !report.issues.iter().any(|issue| issue.blocking)
+            && !report.problems.iter().any(|problem| problem.blocking)
             && result.resolved_count == result.total_count
         {
             result.state = api::ReviewState::Complete as i32;

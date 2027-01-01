@@ -1547,7 +1547,7 @@ async fn load_journal(
                 .try_get::<Option<i64>, _>("source_record_id")
                 .map_err(row_error)?
                 .unwrap_or_default(),
-            source_row_revision: row
+            source_record_revision: row
                 .try_get::<Option<i64>, _>("source_row_revision")
                 .map_err(row_error)?
                 .unwrap_or_default(),

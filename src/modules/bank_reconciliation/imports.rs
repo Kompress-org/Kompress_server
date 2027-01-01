@@ -75,8 +75,8 @@ async fn validate(
     let mut periods = Vec::<(String, String)>::new();
     for preview in statements {
         preview
-            .issues
-            .retain(|issue| issue.kind == api::IssueKind::IncompleteCoverage as i32);
+            .problems
+            .retain(|problem| problem.kind == api::ProblemKind::IncompleteCoverage as i32);
         let statement = preview
             .statement
             .as_ref()
@@ -88,8 +88,8 @@ async fn validate(
             ));
         }
         if !statement_refs.insert(statement.bank_reference.clone()) {
-            preview.issues.push(model::issue(
-                api::IssueKind::DuplicateStatement,
+            preview.problems.push(model::problem(
+                api::ProblemKind::DuplicateStatement,
                 crate::i18n::text("server-748be65fd9c5"),
                 true,
             ));
@@ -98,8 +98,8 @@ async fn validate(
             schema, id, &statement.bank_reference)
             .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
         if existing {
-            preview.issues.push(model::issue(
-                api::IssueKind::DuplicateStatement,
+            preview.problems.push(model::problem(
+                api::ProblemKind::DuplicateStatement,
                 crate::i18n::text("server-3685aac8589b"),
                 true,
             ));
@@ -114,8 +114,8 @@ async fn validate(
             .iter()
             .any(|(from, to)| from <= &statement.to_date && to >= &statement.from_date);
         if overlap || staged_overlap {
-            preview.issues.push(model::issue(
-                api::IssueKind::Overlap,
+            preview.problems.push(model::problem(
+                api::ProblemKind::Overlap,
                 crate::i18n::text("server-367325437cc3"),
                 false,
             ));
@@ -126,19 +126,19 @@ async fn validate(
             let current = fingerprint(entry);
             if !entry.bank_reference.is_empty() {
                 if !within_statement.insert(entry.bank_reference.clone()) {
-                    preview.issues.push(model::issue(
-                        api::IssueKind::ReferenceConflict,
+                    preview.problems.push(model::problem(
+                        api::ProblemKind::ReferenceConflict,
                         crate::i18n::text("server-12fb146f1141"),
                         true,
                     ));
                 }
                 if let Some((previous, record_id)) = references.get(&entry.bank_reference) {
                     if previous != &current {
-                        preview.issues.push(api::Issue {
+                        preview.problems.push(api::Problem {
                             entry_id: ordinal.to_string(),
                             record_id: record_id.clone(),
-                            ..model::issue(
-                                api::IssueKind::ReferenceConflict,
+                            ..model::problem(
+                                api::ProblemKind::ReferenceConflict,
                                 crate::i18n::text("server-0d0a5d6f75a0"),
                                 true,
                             )
@@ -148,22 +148,22 @@ async fn validate(
                     references.insert(entry.bank_reference.clone(), (current, String::new()));
                 }
             } else if let Some(record_id) = weak.get(&weak_fingerprint(entry)) {
-                preview.issues.push(api::Issue {
+                preview.problems.push(api::Problem {
                     entry_id: ordinal.to_string(),
                     record_id: record_id.clone(),
-                    ..model::issue(
-                        api::IssueKind::PossibleDuplicate,
+                    ..model::problem(
+                        api::ProblemKind::PossibleDuplicate,
                         crate::i18n::text("server-24d5e4491f4d"),
                         true,
                     )
                 });
             } else if let Some((reference, index)) = staged_weak.get(&weak_fingerprint(entry)) {
-                preview.issues.push(api::Issue {
+                preview.problems.push(api::Problem {
                     entry_id: ordinal.to_string(),
                     duplicate_statement_reference: reference.clone(),
                     duplicate_entry_index: *index,
-                    ..model::issue(
-                        api::IssueKind::PossibleDuplicate,
+                    ..model::problem(
+                        api::ProblemKind::PossibleDuplicate,
                         crate::i18n::text("server-6819efcaf02e"),
                         true,
                     )
@@ -240,8 +240,8 @@ pub(super) async fn preview(
                 file_sha256: hash,
                 binding_id: binding.id.clone(),
                 existing_import_id: old.id.to_string(),
-                issues: vec![model::issue(
-                    api::IssueKind::DuplicateFile,
+                problems: vec![model::problem(
+                    api::ProblemKind::DuplicateFile,
                     crate::i18n::text("server-048e7acf43d4"),
                     true,
                 )],
@@ -264,9 +264,9 @@ pub(super) async fn preview(
         file_sha256: hash.clone(),
         can_commit: statements
             .iter()
-            .all(|statement| statement.issues.iter().all(|issue| !issue.blocking)),
+            .all(|statement| statement.problems.iter().all(|problem| !problem.blocking)),
         statements,
-        issues: Vec::new(),
+        problems: Vec::new(),
         binding_id: binding.id.clone(),
         existing_import_id: String::new(),
     };
@@ -376,12 +376,12 @@ pub(super) async fn commit(
                 crate::i18n::status(tonic::Code::InvalidArgument, "server-d27f99656377")
             })?;
         let mut found = false;
-        for issue in &mut statement.issues {
-            if issue.kind == api::IssueKind::PossibleDuplicate as i32
-                && issue.entry_id == decision.entry_index.to_string()
+        for problem in &mut statement.problems {
+            if problem.kind == api::ProblemKind::PossibleDuplicate as i32
+                && problem.entry_id == decision.entry_index.to_string()
             {
                 found = true;
-                issue.blocking = false;
+                problem.blocking = false;
             }
         }
         if !found {
@@ -465,7 +465,7 @@ pub(super) async fn commit(
     if preview
         .statements
         .iter()
-        .any(|statement| statement.issues.iter().any(|issue| issue.blocking))
+        .any(|statement| statement.problems.iter().any(|problem| problem.blocking))
     {
         return Err(crate::i18n::status(
             tonic::Code::FailedPrecondition,
@@ -491,7 +491,7 @@ pub(super) async fn commit(
             model::date(&statement.from_date)?.to_sqlx() as _,
             model::date(&statement.to_date)?.to_sqlx() as _,
             statement.encode_to_vec(),
-            api::ImportPreview { issues: preview.issues, ..Default::default() }.encode_to_vec())
+            api::ImportPreview { problems: preview.problems, ..Default::default() }.encode_to_vec())
             .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
         statement.id = statement_id.to_string();
         sqlx::query!("UPDATE bank_statements SET statement = $2 WHERE id = $1 AND schema_id = $3",

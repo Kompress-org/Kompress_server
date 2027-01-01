@@ -16,11 +16,13 @@ use sqlx::{Postgres, Transaction};
 use std::collections::BTreeMap;
 use tonic::Status;
 
+/// Saved with each run in `preview_snapshot`, so its keys stay as they are.
 #[derive(Serialize, Deserialize)]
 pub(super) struct Preview {
     accounts: Vec<CarryAccountsSelection>,
     partial_roots: Vec<CarryAccountsPartialRoot>,
-    issues: Vec<CarryAccountsIssue>,
+    #[serde(rename = "issues")]
+    problems: Vec<CarryAccountsProblem>,
     count: u32,
     #[serde(with = "common::iso_money::serde")]
     uncovered: IsoMoney,
@@ -31,13 +33,13 @@ fn add(target: &mut IsoMoney, value: IsoMoney) -> Result<(), Status> {
     *target = target.add(value).map_err(crate::error::money)?;
     Ok(())
 }
-fn issue(
-    kind: CarryAccountsIssueKind,
+fn problem(
+    kind: CarryAccountsProblemKind,
     root: &str,
     account: &str,
     amount: Option<&IsoMoney>,
-) -> CarryAccountsIssue {
-    CarryAccountsIssue {
+) -> CarryAccountsProblem {
+    CarryAccountsProblem {
         kind: kind.into(),
         root: root.into(),
         account: account.into(),
@@ -101,15 +103,15 @@ pub(super) async fn calculate(
     let mut preview = Preview {
         accounts: Vec::new(),
         partial_roots: Vec::new(),
-        issues: Vec::new(),
+        problems: Vec::new(),
         count: 0,
         uncovered: zero,
         closing: zero,
     };
     if settings.closing_rules.is_empty() {
         preview
-            .issues
-            .push(issue(CarryAccountsIssueKind::NoRules, "", "", None));
+            .problems
+            .push(problem(CarryAccountsProblemKind::NoRules, "", "", None));
     }
     let mut selected = Vec::new();
     let mut direct = Vec::new();
@@ -177,15 +179,15 @@ pub(super) async fn calculate(
         if status == CarryAccountsSelectionStatus::NotCovered {
             preview.count += 1;
             add(&mut preview.uncovered, balance)?;
-            preview.issues.push(issue(
-                CarryAccountsIssueKind::NotCovered,
+            preview.problems.push(problem(
+                CarryAccountsProblemKind::NotCovered,
                 root,
                 &account,
                 Some(&balance),
             ));
         } else if status == CarryAccountsSelectionStatus::Conflict {
-            preview.issues.push(issue(
-                CarryAccountsIssueKind::Conflict,
+            preview.problems.push(problem(
+                CarryAccountsProblemKind::Conflict,
                 root,
                 &account,
                 Some(&balance),
@@ -202,8 +204,8 @@ pub(super) async fn calculate(
     }
     for (root, (closed, kept, has_closed, has_kept)) in roots {
         if has_closed && has_kept {
-            preview.issues.push(issue(
-                CarryAccountsIssueKind::PartialRoot,
+            preview.problems.push(problem(
+                CarryAccountsProblemKind::PartialRoot,
                 &root,
                 "",
                 Some(&kept),
@@ -216,8 +218,8 @@ pub(super) async fn calculate(
         }
     }
     if !preview.closing.is_zero() {
-        preview.issues.push(issue(
-            CarryAccountsIssueKind::ClosingAccountBalance,
+        preview.problems.push(problem(
+            CarryAccountsProblemKind::ClosingAccountBalance,
             "",
             &settings.closing_number,
             Some(&preview.closing),
@@ -237,8 +239,8 @@ pub(super) async fn calculate(
                 direct: true,
             });
         } else {
-            preview.issues.push(issue(
-                CarryAccountsIssueKind::DirectUnbalanced,
+            preview.problems.push(problem(
+                CarryAccountsProblemKind::DirectUnbalanced,
                 "",
                 "",
                 Some(&total),
@@ -251,8 +253,34 @@ pub(super) async fn calculate(
 pub(super) fn apply(report: &mut ListCarryAccountsResponse, preview: Preview) {
     report.accounts = preview.accounts;
     report.partial_roots = preview.partial_roots;
-    report.issues.extend(preview.issues);
+    report.problems.extend(preview.problems);
     report.not_covered_count = preview.count;
     report.not_covered_total = Some(money_to_proto(&preview.uncovered));
     report.closing_account_balance = Some(money_to_proto(&preview.closing));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A run is read back from this text when its year is opened again.
+    #[test]
+    fn a_saved_preview_keeps_its_keys() {
+        let money = |amount: &str| json!({"amount": amount, "currency": "EUR"});
+        let stored = json!({
+            "accounts": [{
+                "account": "311001", "root": "311", "balance": money("10.00"), "foreign_quantities": [],
+                "status": 1, "deciding_rule_id": 4,
+            }],
+            "partial_roots": [{"root": "311", "closed": money("4.00"), "kept": money("6.00")}],
+            "issues": [{"kind": 7, "root": "311", "account": "311001", "amount": money("10.00")}],
+            "count": 1,
+            "uncovered": money("0.00"),
+            "closing": money("10.00"),
+        });
+        let preview: Preview = serde_json::from_value(stored.clone()).unwrap();
+        assert_eq!(preview.problems[0].kind(), CarryAccountsProblemKind::NotCovered);
+        assert_eq!(serde_json::to_value(preview).unwrap(), stored);
+    }
 }

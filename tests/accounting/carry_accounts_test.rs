@@ -341,9 +341,9 @@ async fn carry_accounts_basic_opens_roots_and_classifies_opening() {
         }
         assert!(
             report
-                .issues
+                .problems
                 .iter()
-                .all(|issue| issue.kind == CarryAccountsIssueKind::OpeningAccountBalance as i32)
+                .all(|problem| problem.kind == CarryAccountsProblemKind::OpeningAccountBalance as i32)
         );
     })
     .catch_unwind()
@@ -383,14 +383,14 @@ async fn carry_accounts_exact_opens_direct_subaccounts() {
 
 #[tokio::test]
 #[serial_test::serial]
-async fn carry_accounts_liability_balances_control_accounts_without_issues() {
+async fn carry_accounts_liability_balances_control_accounts_without_problems() {
     let f = Fixture::new(Some("carry_exact"), true, false).await;
     let result = std::panic::AssertUnwindSafe(async {
         f.close().await;
         assert_eq!(f.raw(&f.old, "702").await, Decimal::ZERO);
         assert_eq!(f.raw(&f.new, "701").await, Decimal::ZERO);
         assert_eq!(f.raw(&f.new, "321").await, Decimal::from(-1500));
-        assert!(f.report().await.issues.is_empty());
+        assert!(f.report().await.problems.is_empty());
     })
     .catch_unwind()
     .await;
@@ -460,7 +460,7 @@ async fn carry_accounts_carry_direct_skips_control_accounts() {
         assert_eq!(f.raw(&f.new, "799").await, Decimal::from(-100));
         assert_eq!(f.raw(&f.old, "702").await, Decimal::ZERO);
         assert_eq!(f.raw(&f.new, "701").await, Decimal::ZERO);
-        assert!(f.report().await.issues.is_empty());
+        assert!(f.report().await.problems.is_empty());
     })
     .catch_unwind()
     .await;
@@ -478,8 +478,8 @@ async fn carry_accounts_unbalanced_carry_direct_carries_nothing() {
         f.off_balance(&[("751", 100), ("799", -100)]).await;
         f.select("account_number", "751", "carry_direct").await;
         let report = f.report().await;
-        let issue = report.issues.iter().find(|issue| issue.kind == CarryAccountsIssueKind::DirectUnbalanced as i32).unwrap();
-        assert_eq!(amount(&issue.amount), Decimal::from(100));
+        let problem = report.problems.iter().find(|problem| problem.kind == CarryAccountsProblemKind::DirectUnbalanced as i32).unwrap();
+        assert_eq!(amount(&problem.amount), Decimal::from(100));
         f.close().await;
         assert_eq!(f.raw(&f.old, "751").await, Decimal::from(100));
         assert_eq!(f.raw(&f.new, "751").await, Decimal::ZERO);
@@ -590,9 +590,9 @@ async fn carry_accounts_missing_target_skips_whole_root() {
     let result = std::panic::AssertUnwindSafe(async {
         f.close().await;
         let report = f.report().await;
-        assert!(report.issues.iter().any(|issue| issue.kind
-            == CarryAccountsIssueKind::MissingTarget as i32
-            && issue.account == "311102"));
+        assert!(report.problems.iter().any(|problem| problem.kind
+            == CarryAccountsProblemKind::MissingTarget as i32
+            && problem.account == "311102"));
         assert_eq!(report.opening_journal_ids.len(), 2);
         assert_eq!(f.raw(&f.new, "311101").await, Decimal::ZERO);
         assert_eq!(f.raw(&f.new, "123").await, Decimal::from(1000));
@@ -819,7 +819,7 @@ selection_test!(carry_accounts_no_selection_rules_close_nothing, f, {
     assert_eq!(live.accounts.len(), 4);
     assert!(live.accounts.iter().all(|a| a.status == CarryAccountsSelectionStatus::NotCovered as i32));
     assert_eq!(live.not_covered_count, 4);
-    assert!(live.issues.iter().any(|i| i.kind == CarryAccountsIssueKind::NoRules as i32));
+    assert!(live.problems.iter().any(|i| i.kind == CarryAccountsProblemKind::NoRules as i32));
     f.close().await;
     let closed = f.report().await;
     assert!(closed.closing_journal_ids.is_empty());
@@ -866,7 +866,7 @@ selection_test!(carry_accounts_forgotten_accounts_have_summary_and_control_balan
     assert_eq!(report.not_covered_count, 1);
     assert_eq!(amount(&report.not_covered_total), Decimal::from(-1500));
     assert_eq!(amount(&report.closing_account_balance), Decimal::from(1500));
-    assert!(report.issues.iter().any(|i| i.kind == CarryAccountsIssueKind::ClosingAccountBalance as i32));
+    assert!(report.problems.iter().any(|i| i.kind == CarryAccountsProblemKind::ClosingAccountBalance as i32));
 });
 
 selection_test!(carry_accounts_partial_roots_require_explicit_flag, f, {
@@ -898,7 +898,7 @@ selection_test!(carry_accounts_conflicts_leave_accounts_out, f, {
         assert_eq!(row.status, CarryAccountsSelectionStatus::Conflict as i32);
         assert_eq!(row.deciding_rule_id, exclude);
     }
-    assert!(report.issues.iter().any(|i| i.kind == CarryAccountsIssueKind::Conflict as i32));
+    assert!(report.problems.iter().any(|i| i.kind == CarryAccountsProblemKind::Conflict as i32));
     f.close().await;
     assert_eq!(f.raw(&f.old, "311101").await, Decimal::from(200));
 });

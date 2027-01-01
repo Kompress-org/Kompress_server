@@ -89,13 +89,13 @@ pub(super) async fn run(
     for row in rows {
         let statement: api::Statement = storage::decode(&row.statement)?;
         fingerprint.extend(statement.encode_to_vec());
-        let issue_count = report.issues.len();
+        let problem_count = report.problems.len();
         let from = model::date(&statement.from_date)?;
         let to = model::date(&statement.to_date)?;
         let expected = coverage.expected()?;
         if from > expected {
-            report.issues.push(model::issue(
-                api::IssueKind::StatementGap,
+            report.problems.push(model::problem(
+                api::ProblemKind::StatementGap,
                 crate::i18n::text_args(
                     "server-bank-coverage-gap",
                     &[
@@ -111,14 +111,14 @@ pub(super) async fn run(
                 true,
             ));
         }
-        let saved_issues: api::ImportPreview = storage::decode(&row.issues)?;
-        for mut issue in saved_issues
-            .issues
+        let saved_problems: api::ImportPreview = storage::decode(&row.issues)?;
+        for mut problem in saved_problems
+            .problems
             .into_iter()
-            .filter(|issue| issue.kind == api::IssueKind::IncompleteCoverage as i32)
+            .filter(|problem| problem.kind == api::ProblemKind::IncompleteCoverage as i32)
         {
-            issue.blocking = true;
-            report.issues.push(issue);
+            problem.blocking = true;
+            report.problems.push(problem);
         }
         let ledger_opening = amounts::sum(
             &binding.currency,
@@ -148,8 +148,8 @@ pub(super) async fn run(
             .eq(&ledger_opening)
             .map_err(crate::error::money)?
         {
-            report.issues.push(model::issue(
-                api::IssueKind::BalanceDifference,
+            report.problems.push(model::problem(
+                api::ProblemKind::BalanceDifference,
                 crate::i18n::text_args(
                     "server-bank-opening-difference",
                     &[
@@ -165,8 +165,8 @@ pub(super) async fn run(
             .eq(&ledger_closing)
             .map_err(crate::error::money)?
         {
-            report.issues.push(model::issue(
-                api::IssueKind::BalanceDifference,
+            report.problems.push(model::problem(
+                api::ProblemKind::BalanceDifference,
                 crate::i18n::text_args(
                     "server-bank-closing-difference",
                     &[
@@ -201,13 +201,13 @@ pub(super) async fn run(
             matching::states(connection, schema, role, &binding, &mut entry, &matches).await?;
             if entry.ledger_state != api::EntryState::Matched as i32 {
                 let kind = if entry.ledger_state == api::EntryState::Conflict as i32 {
-                    api::IssueKind::StaleMatch
+                    api::ProblemKind::StaleMatch
                 } else {
-                    api::IssueKind::MissingLedger
+                    api::ProblemKind::MissingLedger
                 };
-                report.issues.push(api::Issue {
+                report.problems.push(api::Problem {
                     entry_id: entry.id.clone(),
-                    ..model::issue(
+                    ..model::problem(
                         kind,
                         crate::i18n::text_args(
                             "server-bank-transaction-unmatched",
@@ -221,10 +221,10 @@ pub(super) async fn run(
                     .split('/')
                     .any(|code| matches!(code, "CHRG" | "FEES"))
                 {
-                    report.issues.push(api::Issue {
+                    report.problems.push(api::Problem {
                         entry_id: entry.id.clone(),
-                        ..model::issue(
-                            api::IssueKind::Fee,
+                        ..model::problem(
+                            api::ProblemKind::Fee,
                             crate::i18n::text("server-575f29234d16"),
                             true,
                         )
@@ -254,11 +254,11 @@ pub(super) async fn run(
                             && record.date >= statement.from_date
                             && record.date <= statement.to_date
                     }) {
-                        report.issues.push(api::Issue {
+                        report.problems.push(api::Problem {
                             entry_id: entry.id.clone(),
                             record_id: key.row_id.to_string(),
-                            ..model::issue(
-                                api::IssueKind::MissingLedger,
+                            ..model::problem(
+                                api::ProblemKind::MissingLedger,
                                 crate::i18n::text("server-7cfe2e6fa3c5"),
                                 true,
                             )
@@ -278,13 +278,13 @@ pub(super) async fn run(
             let record_amount = record.amount.abs();
             if !allocated.eq(&record_amount).map_err(crate::error::money)? {
                 let kind = if allocated.is_zero() {
-                    api::IssueKind::MissingBank
+                    api::ProblemKind::MissingBank
                 } else {
-                    api::IssueKind::AmountDifference
+                    api::ProblemKind::AmountDifference
                 };
-                report.issues.push(api::Issue {
+                report.problems.push(api::Problem {
                     record_id: record.key.row_id.to_string(),
-                    ..model::issue(
+                    ..model::problem(
                         kind,
                         crate::i18n::text_args(
                             "server-bank-allocation-difference",
@@ -299,25 +299,25 @@ pub(super) async fn run(
                 });
             }
         }
-        coverage.observe(from, to, issue_count == report.issues.len())?;
+        coverage.observe(from, to, problem_count == report.problems.len())?;
         report.reconciled_through = coverage
             .reconciled
             .map(|date| date.to_string())
             .unwrap_or_default();
     }
     if coverage.covered.is_none_or(|date| date < end) {
-        report.issues.push(model::issue(
-            api::IssueKind::StatementGap,
+        report.problems.push(model::problem(
+            api::ProblemKind::StatementGap,
             crate::i18n::text("server-02b02f82a249"),
             true,
         ));
     }
     for record in &ledger {
         if !covered_ledger.contains_key(&record.key) {
-            report.issues.push(api::Issue {
+            report.problems.push(api::Problem {
                 record_id: record.key.row_id.to_string(),
-                ..model::issue(
-                    api::IssueKind::MissingBank,
+                ..model::problem(
+                    api::ProblemKind::MissingBank,
                     crate::i18n::text("server-68b91ad654f3"),
                     true,
                 )

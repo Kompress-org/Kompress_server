@@ -3,7 +3,7 @@ use crate::common::{
     create_account_fixture, money, provision_accounting, setup_isolated_db, test_profile_name,
 };
 use common::proto::kompress::accounting::{
-    AccountingPeriodType, CarryForwardAllocation, CarryForwardIssueKind, CarryForwardSource,
+    AccountingPeriodType, CarryForwardAllocation, CarryForwardProblemKind, CarryForwardSource,
     CloseAccountingPeriodRequest, CloseJournalRequest, ConfigureAccountingPeriodRequest,
     CorrectJournalRequest, JournalLineCorrection, JournalLineInput, JournalSide,
     ListCarryForwardRequest, ListCarryForwardResponse, ListPeriodBalancesRequest,
@@ -319,12 +319,12 @@ fn read_from<'a>(opening: &'a ListCarryForwardResponse, target: &str) -> Vec<&'a
         .collect()
 }
 
-fn issues(opening: &ListCarryForwardResponse, kind: CarryForwardIssueKind) -> Vec<&str> {
+fn problems(opening: &ListCarryForwardResponse, kind: CarryForwardProblemKind) -> Vec<&str> {
     opening
-        .issues
+        .problems
         .iter()
-        .filter(|issue| issue.kind == i32::from(kind))
-        .map(|issue| issue.account.as_str())
+        .filter(|problem| problem.kind == i32::from(kind))
+        .map(|problem| problem.account.as_str())
         .collect()
 }
 
@@ -337,24 +337,24 @@ fn source(opening: &ListCarryForwardResponse) -> &CarryForwardSource {
 }
 
 fn left_behind(opening: &ListCarryForwardResponse) -> Vec<&str> {
-    issues(opening, CarryForwardIssueKind::LeftBehind)
+    problems(opening, CarryForwardProblemKind::LeftBehind)
 }
 
 /// What no line takes of `account`, in the opening's currency.
 fn left_behind_amount<'a>(opening: &'a ListCarryForwardResponse, account: &str) -> &'a str {
     opening
-        .issues
+        .problems
         .iter()
-        .find(|issue| {
-            issue.kind == i32::from(CarryForwardIssueKind::LeftBehind) && issue.account == account
+        .find(|problem| {
+            problem.kind == i32::from(CarryForwardProblemKind::LeftBehind) && problem.account == account
         })
-        .and_then(|issue| issue.amount.as_ref())
+        .and_then(|problem| problem.amount.as_ref())
         .map(|money| money.amount.as_str())
         .expect("the account must be reported as left behind with an amount")
 }
 
 fn used_twice(opening: &ListCarryForwardResponse) -> Vec<&str> {
-    issues(opening, CarryForwardIssueKind::UsedTwice)
+    problems(opening, CarryForwardProblemKind::UsedTwice)
 }
 
 async fn carry_forward(pool: &DatabaseContext, target_period_id: i64) -> ListCarryForwardResponse {
@@ -1251,9 +1251,9 @@ async fn unmapped_source_balances_report_value_left_behind() {
     assert_eq!(left_behind_amount(&provisional, "602"), "-10000.00");
     assert!(
         provisional
-            .issues
+            .problems
             .iter()
-            .all(|issue| issue.amount.as_ref().map(|money| money.currency.as_str()) == Some("EUR"))
+            .all(|problem| problem.amount.as_ref().map(|money| money.currency.as_str()) == Some("EUR"))
     );
     assert_eq!(source(&provisional).source_period_id, january.id);
     assert_eq!(
@@ -1410,7 +1410,7 @@ async fn foreign_denomination_balance_is_frozen_and_carried_without_conversion()
         );
     }
     assert!(left_behind(&opening).is_empty());
-    assert!(issues(&opening, CarryForwardIssueKind::QuantityNotCarried).is_empty());
+    assert!(problems(&opening, CarryForwardProblemKind::QuantityNotCarried).is_empty());
     set_manual_revaluation(&pool, &target_profile, &["311", "602"]).await;
     close_accounting_period(
         &pool,
@@ -1494,7 +1494,7 @@ async fn first_year_opens_from_manual_values() {
             .iter()
             .all(|allocation| allocation.source_account.is_empty())
     );
-    assert!(opening.issues.is_empty());
+    assert!(opening.problems.is_empty());
     assert_eq!(opening.opening_total.as_ref().unwrap().amount, "0.00");
 
     close_accounting_period(
@@ -2407,9 +2407,9 @@ async fn carry_forward_unbalanced_transfer_posts_nothing() {
     f.close().await;
     assert!(f.postings().await.is_empty());
     let report = carry_forward(&f.pool, f.target).await;
-    let issue = report.issues.iter().find(|issue| issue.kind == i32::from(CarryForwardIssueKind::Unbalanced)).unwrap();
-    assert_eq!(issue.amount.as_ref().unwrap().amount, "300.00");
-    assert_eq!(issue.amount.as_ref().unwrap().currency, "EUR");
+    let problem = report.problems.iter().find(|problem| problem.kind == i32::from(CarryForwardProblemKind::Unbalanced)).unwrap();
+    assert_eq!(problem.amount.as_ref().unwrap().amount, "300.00");
+    assert_eq!(problem.amount.as_ref().unwrap().currency, "EUR");
     assert!(report.allocations.iter().all(|allocation| allocation.journal_id == 0));
     f.assert_opening("211", "0.00").await;
     f.assert_opening("311", "0.00").await;

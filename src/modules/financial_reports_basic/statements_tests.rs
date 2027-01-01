@@ -110,7 +110,7 @@ fn direct_parent_postings_are_counted_once_even_with_multiple_descendant_levels(
             .period_debit,
         eur("150.00")
     );
-    assert!(report.issues.is_empty());
+    assert!(report.problems.is_empty());
     require_finalizable(&report).unwrap();
 }
 
@@ -232,12 +232,12 @@ fn contra_amounts_stay_signed_and_balance_side_is_only_a_warning() {
             .equity_and_liabilities,
         eur("-20.00")
     );
-    assert_eq!(report.issues.len(), 2);
+    assert_eq!(report.problems.len(), 2);
     assert!(
         report
-            .issues
+            .problems
             .iter()
-            .all(|issue| issue.kind == i32::from(FinancialReportIssueKind::UnexpectedBalanceSide))
+            .all(|problem| problem.kind == i32::from(FinancialReportProblemKind::UnexpectedBalanceSide))
     );
     require_finalizable(&report).unwrap();
 }
@@ -304,16 +304,16 @@ fn unbalanced_or_open_reports_can_be_previewed_but_not_finalized() {
         &ActivitySelection::Posted,
     )
     .unwrap();
-    assert_eq!(report.issues.len(), 3);
+    assert_eq!(report.problems.len(), 3);
     assert!(require_finalizable(&report).is_err());
     let mut source = input(&[]);
     source.snapshot.period.status = AccountingPeriodStatus::Open.into();
     source.snapshot.period.closed_at.clear();
     let report = calculate(source, &ActivitySelection::Posted).unwrap();
-    assert_eq!(report.issues.len(), 1);
+    assert_eq!(report.problems.len(), 1);
     assert_eq!(
-        report.issues[0].kind,
-        i32::from(FinancialReportIssueKind::UnadjustedOpenPeriod)
+        report.problems[0].kind,
+        i32::from(FinancialReportProblemKind::UnadjustedOpenPeriod)
     );
     assert!(require_finalizable(&report).is_err());
 }
@@ -517,9 +517,9 @@ fn finalization_checks_every_period_and_open_previews_disclose_pending_adjustmen
     let report = calculate(source, &ActivitySelection::Posted).unwrap();
     assert!(
         report
-            .issues
+            .problems
             .iter()
-            .any(|issue| issue.kind == i32::from(FinancialReportIssueKind::UnadjustedOpenPeriod))
+            .any(|problem| problem.kind == i32::from(FinancialReportProblemKind::UnadjustedOpenPeriod))
     );
     assert!(require_finalizable(&report).is_err());
     let mut source = input(&[]);
@@ -565,7 +565,7 @@ fn open_journal_basis_is_explicit_preview_only_even_when_balanced_and_closed() {
 }
 
 #[test]
-fn open_journal_preview_keeps_unbalanced_figures_and_reconciliation_issues() {
+fn open_journal_preview_keeps_unbalanced_figures_and_reconciliation_problems() {
     let mut source = input(&[
         ("211", StatementClass::Assets, 0, 150, 0),
         ("604", StatementClass::Revenue, 0, 0, 120),
@@ -585,9 +585,9 @@ fn open_journal_preview_keeps_unbalanced_figures_and_reconciliation_issues() {
         .unwrap();
     assert_eq!(totals.period_debit, eur("150.00"));
     assert_eq!(totals.period_credit, eur("120.00"));
-    assert!(report.issues.iter().any(|issue| issue.kind
-        == i32::from(FinancialReportIssueKind::UnadjustedOpenPeriod)
-        && issue.message.contains("includes open journals")));
+    assert!(report.problems.iter().any(|problem| problem.kind
+        == i32::from(FinancialReportProblemKind::UnadjustedOpenPeriod)
+        && problem.message.contains("includes open journals")));
     assert!(require_finalizable(&report).is_err());
 }
 

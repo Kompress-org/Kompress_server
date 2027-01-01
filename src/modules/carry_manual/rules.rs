@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 
 use common::proto::kompress::accounting::{
-    CarryForwardAllocation, CarryForwardIssue, CarryForwardIssueKind, CarryForwardSource,
+    CarryForwardAllocation, CarryForwardProblem, CarryForwardProblemKind, CarryForwardSource,
     CarryForwardSourceAccount, ListCarryForwardRequest, ListCarryForwardResponse,
     OpeningBalanceStatus,
 };
@@ -413,7 +413,7 @@ struct Allocation {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-enum Issue {
+enum Problem {
     /// Part of an account no line takes, in this profile's currency.
     LeftBehind {
         account: AccountNumber,
@@ -460,7 +460,7 @@ struct Evaluation {
     taken_share: Vec<Decimal>,
     takers: Vec<Vec<i64>>,
     allocations: Vec<Allocation>,
-    issues: Vec<Issue>,
+    problems: Vec<Problem>,
 }
 
 /// Statement class of each defined predecessor account.
@@ -1693,7 +1693,7 @@ fn evaluate(
         validate_counter(line.id, line.counter_account.as_ref(), currency, denominations)?;
         if let Some(counter) = &line.counter_account {
             if !denominations.contains_key(counter) {
-                evaluation.issues.push(Issue::MissingTarget {
+                evaluation.problems.push(Problem::MissingTarget {
                     line_id: line.id,
                     target: counter.clone(),
                 });
@@ -1708,7 +1708,7 @@ fn evaluate(
             continue;
         };
         if !denominations.contains_key(target) {
-            evaluation.issues.push(Issue::MissingTarget {
+            evaluation.problems.push(Problem::MissingTarget {
                 line_id: line.id,
                 target: target.clone(),
             });
@@ -1748,7 +1748,7 @@ fn evaluate(
                 Some(quantity)
             } else {
                 if !quantity.is_zero() && record.denomination != currency {
-                    evaluation.issues.push(Issue::QuantityNotCarried {
+                    evaluation.problems.push(Problem::QuantityNotCarried {
                         line_id,
                         account: target.clone(),
                         quantity,
@@ -1791,8 +1791,8 @@ fn evaluate(
             Body::Read { reader, take, when } => (reader, take, when),
             Body::Incomplete => {
                 evaluation
-                    .issues
-                    .push(Issue::MatchesNothing { line_id: line.id });
+                    .problems
+                    .push(Problem::MatchesNothing { line_id: line.id });
                 continue;
             }
             Body::Typed { .. } => continue,
@@ -1800,8 +1800,8 @@ fn evaluate(
         let groups = reader.groups(&records)?;
         if groups.is_empty() {
             evaluation
-                .issues
-                .push(Issue::MatchesNothing { line_id: line.id });
+                .problems
+                .push(Problem::MatchesNothing { line_id: line.id });
             continue;
         }
         if *line_take == Take::Rest {
@@ -1810,7 +1810,7 @@ fn evaluate(
         }
         for group in groups {
             if !denominations.contains_key(&group.target) {
-                evaluation.issues.push(Issue::MissingTarget {
+                evaluation.problems.push(Problem::MissingTarget {
                     line_id: line.id,
                     target: group.target,
                 });
@@ -1828,8 +1828,8 @@ fn evaluate(
                 Take::Percent(percent) => percent / Decimal::from(100),
                 Take::Fixed(_) if total.is_zero() => {
                     evaluation
-                        .issues
-                        .push(Issue::FixedFromZero { line_id: line.id });
+                        .problems
+                        .push(Problem::FixedFromZero { line_id: line.id });
                     continue;
                 }
                 Take::Fixed(amount) => {
@@ -1966,7 +1966,7 @@ fn evaluate(
             .collect::<Vec<_>>();
         match best.as_slice() {
             [(position, group, _)] => winners[index] = Some((*position, *group)),
-            tied => evaluation.issues.push(Issue::RestConflict {
+            tied => evaluation.problems.push(Problem::RestConflict {
                 account: record.account.clone(),
                 line_ids: tied
                     .iter()
@@ -1988,7 +1988,7 @@ fn evaluate(
                 continue;
             }
             if !denominations.contains_key(&group.target) {
-                evaluation.issues.push(Issue::MissingTarget {
+                evaluation.problems.push(Problem::MissingTarget {
                     line_id: line.id,
                     target: group.target.clone(),
                 });
@@ -2060,13 +2060,13 @@ fn evaluate(
                 .gt(&record.quantity.abs())
                 .map_err(crate::error::money)?
         {
-            evaluation.issues.push(Issue::UsedTwice {
+            evaluation.problems.push(Problem::UsedTwice {
                 account: record.account.clone(),
                 amount: -amount,
                 line_ids: evaluation.takers[index].clone(),
             });
         } else if !amount.is_zero() || !quantity.is_zero() {
-            evaluation.issues.push(Issue::LeftBehind {
+            evaluation.problems.push(Problem::LeftBehind {
                 account: record.account.clone(),
                 amount,
                 quantity: (!quantity.is_zero()).then_some(quantity),
@@ -2318,7 +2318,7 @@ async fn store(
             .map_err(write_error)?;
         }
         if posting_difference(&evaluation.allocations, &year.currency)?.is_zero()
-            && !evaluation.issues.iter().any(|issue| matches!(issue, Issue::MissingTarget { .. }))
+            && !evaluation.problems.iter().any(|problem| matches!(problem, Problem::MissingTarget { .. }))
         {
             post_allocations(tx, year, transfer, &evaluation.allocations, actor).await?;
         }
@@ -2692,17 +2692,17 @@ fn report_allocation(
     })
 }
 
-fn report_issue(transfer_id: i64, issue: &Issue) -> Result<CarryForwardIssue, Status> {
-    let mut report = CarryForwardIssue {
+fn report_problem(transfer_id: i64, problem: &Problem) -> Result<CarryForwardProblem, Status> {
+    let mut report = CarryForwardProblem {
         transfer_id,
         ..Default::default()
     };
-    let (kind, account) = match issue {
-        Issue::Unbalanced { difference } => {
+    let (kind, account) = match problem {
+        Problem::Unbalanced { difference } => {
             report.amount = Some(money_to_proto(difference));
-            (CarryForwardIssueKind::Unbalanced, None)
+            (CarryForwardProblemKind::Unbalanced, None)
         }
-        Issue::LeftBehind {
+        Problem::LeftBehind {
             account,
             amount,
             quantity,
@@ -2712,26 +2712,26 @@ fn report_issue(transfer_id: i64, issue: &Issue) -> Result<CarryForwardIssue, St
                 report.denomination_currency = quantity.currency().iso_alpha_code.to_owned();
                 report.quantity = Some(money_to_proto(quantity));
             }
-            (CarryForwardIssueKind::LeftBehind, Some(account))
+            (CarryForwardProblemKind::LeftBehind, Some(account))
         }
-        Issue::UsedTwice {
+        Problem::UsedTwice {
             account,
             amount,
             line_ids,
         } => {
             report.amount = Some(common::iso_money::money_to_proto(amount));
             report.line_ids = line_ids.clone();
-            (CarryForwardIssueKind::UsedTwice, Some(account))
+            (CarryForwardProblemKind::UsedTwice, Some(account))
         }
-        Issue::RestConflict { account, line_ids } => {
+        Problem::RestConflict { account, line_ids } => {
             report.line_ids = line_ids.clone();
-            (CarryForwardIssueKind::RestConflict, Some(account))
+            (CarryForwardProblemKind::RestConflict, Some(account))
         }
-        Issue::MissingTarget { line_id, target } => {
+        Problem::MissingTarget { line_id, target } => {
             report.line_ids = vec![*line_id];
-            (CarryForwardIssueKind::MissingTarget, Some(target))
+            (CarryForwardProblemKind::MissingTarget, Some(target))
         }
-        Issue::QuantityNotCarried {
+        Problem::QuantityNotCarried {
             line_id,
             account,
             quantity,
@@ -2739,15 +2739,15 @@ fn report_issue(transfer_id: i64, issue: &Issue) -> Result<CarryForwardIssue, St
             report.line_ids = vec![*line_id];
             report.denomination_currency = quantity.currency().iso_alpha_code.to_owned();
             report.quantity = Some(money_to_proto(quantity));
-            (CarryForwardIssueKind::QuantityNotCarried, Some(account))
+            (CarryForwardProblemKind::QuantityNotCarried, Some(account))
         }
-        Issue::FixedFromZero { line_id } => {
+        Problem::FixedFromZero { line_id } => {
             report.line_ids = vec![*line_id];
-            (CarryForwardIssueKind::FixedFromZero, None)
+            (CarryForwardProblemKind::FixedFromZero, None)
         }
-        Issue::MatchesNothing { line_id } => {
+        Problem::MatchesNothing { line_id } => {
             report.line_ids = vec![*line_id];
-            (CarryForwardIssueKind::MatchesNothing, None)
+            (CarryForwardProblemKind::MatchesNothing, None)
         }
     };
     report.kind = kind.into();
@@ -2807,7 +2807,7 @@ async fn carry_forward_report(
             .unwrap_or(&live.allocations);
         let difference = posting_difference(allocations, &year.currency)?;
         if transfer.source_period_id.is_some() && !difference.is_zero() {
-            response.issues.push(report_issue(transfer.id, &Issue::Unbalanced { difference })?);
+            response.problems.push(report_problem(transfer.id, &Problem::Unbalanced { difference })?);
         }
         let postings = sqlx::query!(
             "SELECT line_id, journal_id FROM carryover_postings WHERE transfer_id = $1 AND reversed_at IS NULL", transfer.id,
@@ -2823,10 +2823,10 @@ async fn carry_forward_report(
                 .map(|posting| posting.journal_id).unwrap_or_default();
             response.allocations.push(report);
         }
-        for issue in &live.issues {
+        for problem in &live.problems {
             response
-                .issues
-                .push(report_issue(transfer.id, issue)?);
+                .problems
+                .push(report_problem(transfer.id, problem)?);
         }
         response.sources.push(CarryForwardSource {
             transfer_id: transfer.id,
@@ -3017,8 +3017,8 @@ mod tests {
         result.allocations[1].amount = money_from_decimal(Decimal::new(-9999, 2), "EUR").unwrap();
         let difference = posting_difference(&result.allocations, "EUR").unwrap();
         assert_eq!(difference, cents(1));
-        let report = report_issue(7, &Issue::Unbalanced { difference }).unwrap();
-        assert_eq!(report.kind, i32::from(CarryForwardIssueKind::Unbalanced));
+        let report = report_problem(7, &Problem::Unbalanced { difference }).unwrap();
+        assert_eq!(report.kind, i32::from(CarryForwardProblemKind::Unbalanced));
         assert_eq!(report.amount.unwrap(), money_to_proto(&cents(1)));
         result.allocations[1].amount = d(-100);
         assert!(posting_difference(&result.allocations, "EUR").unwrap().is_zero());
@@ -3038,7 +3038,7 @@ mod tests {
         assert_eq!(result.allocations.iter().map(|row| row.is_counter).collect::<Vec<_>>(),
             vec![false, true, false, true]);
         assert!(result.allocations.iter().filter(|row| row.is_counter).all(|row| row.quantity.is_none()));
-        assert!(result.issues.is_empty());
+        assert!(result.problems.is_empty());
     }
 
     #[test]
@@ -3061,7 +3061,7 @@ mod tests {
             let plain = evaluate(&lines, records.clone(), "EUR", &targets).unwrap();
             lines[0].counter_account = Some(path(&["701"]));
             let countered = evaluate(&lines, records, "EUR", &targets).unwrap();
-            assert_eq!(plain.issues, countered.issues);
+            assert_eq!(plain.problems, countered.problems);
             assert_eq!(plain.taken, countered.taken);
             assert_eq!(plain.taken_share, countered.taken_share);
             assert_eq!(plain.takers, countered.takers);
@@ -3075,7 +3075,7 @@ mod tests {
         let plain = evaluate(&lines, vec![record(&["221"], 1000)], "EUR", &targets).unwrap();
         lines[0].counter_account = Some(path(&["701"]));
         let countered = evaluate(&lines, vec![record(&["221"], 1000)], "EUR", &targets).unwrap();
-        assert_eq!(plain.issues, countered.issues);
+        assert_eq!(plain.problems, countered.problems);
         assert_eq!(plain.allocations, countered.allocations.into_iter().filter(|row| !row.is_counter).collect::<Vec<_>>());
     }
 
@@ -3095,7 +3095,7 @@ mod tests {
         let mut line = typed(1, 100, None, &["211"]);
         line.counter_account = Some(path(&["701"]));
         let result = evaluate(&[line], Vec::new(), "EUR", &eur(&[&["211"]])).unwrap();
-        assert_eq!(result.issues, vec![Issue::MissingTarget { line_id: 1, target: path(&["701"]) }]);
+        assert_eq!(result.problems, vec![Problem::MissingTarget { line_id: 1, target: path(&["701"]) }]);
         assert_eq!(result.allocations.len(), 1);
     }
 
@@ -3217,7 +3217,7 @@ mod tests {
                 (3, path(&["311", "03"]), cents(7067)),
             ]
         );
-        assert!(evaluation.issues.is_empty());
+        assert!(evaluation.problems.is_empty());
     }
 
     #[test]
@@ -3258,7 +3258,7 @@ mod tests {
                     .collect::<Vec<_>>(),
                 native
             );
-            assert!(evaluation.issues.is_empty());
+            assert!(evaluation.problems.is_empty());
         }
     }
 
@@ -3308,7 +3308,7 @@ mod tests {
                 .unwrap(),
             cents(1)
         );
-        assert!(evaluation.issues.is_empty());
+        assert!(evaluation.problems.is_empty());
     }
 
     #[test]
@@ -3355,7 +3355,7 @@ mod tests {
                     wanted
                 );
             }
-            assert!(evaluation.issues.is_empty());
+            assert!(evaluation.problems.is_empty());
         }
     }
 
@@ -3418,7 +3418,7 @@ mod tests {
                 money_from_decimal(Decimal::from(100), "CZK").unwrap()
             );
         }
-        assert!(evaluation.issues.is_empty());
+        assert!(evaluation.problems.is_empty());
     }
 
     #[test]
@@ -3470,7 +3470,7 @@ mod tests {
                 (3, path(&["317"]), cents(1))
             ]
         );
-        assert!(evaluation.issues.is_empty());
+        assert!(evaluation.problems.is_empty());
     }
 
     #[test]
@@ -3504,7 +3504,7 @@ mod tests {
             evaluation.taken,
             vec![d(100), d(-100)]
         );
-        assert!(evaluation.issues.is_empty());
+        assert!(evaluation.problems.is_empty());
     }
 
     #[test]
@@ -3595,7 +3595,7 @@ mod tests {
                 (1, path(&["411"]), d(-500)),
             ]
         );
-        assert!(evaluation.issues.is_empty());
+        assert!(evaluation.problems.is_empty());
     }
 
     #[test]
@@ -3636,7 +3636,7 @@ mod tests {
             landed(&loss),
             vec![(2, path(&["429"]), d(1300)), (2, path(&["429"]), d(-1000))]
         );
-        assert!(profit.issues.is_empty() && loss.issues.is_empty());
+        assert!(profit.problems.is_empty() && loss.problems.is_empty());
     }
 
     #[test]
@@ -3681,7 +3681,7 @@ mod tests {
                 (2, path(&["221", "01"]), d(500))
             ]
         );
-        assert!(evaluation.issues.is_empty());
+        assert!(evaluation.problems.is_empty());
     }
 
     #[test]
@@ -3752,13 +3752,13 @@ mod tests {
             landed(&precise),
             vec![(1, path(&["311"]), d(50)), (2, path(&["315"]), d(100))]
         );
-        assert!(precise.issues.is_empty());
+        assert!(precise.problems.is_empty());
         assert!(tied.allocations.is_empty());
-        assert!(tied.issues.contains(&Issue::RestConflict {
+        assert!(tied.problems.contains(&Problem::RestConflict {
             account: path(&["311", "01"]),
             line_ids: vec![1, 2]
         }));
-        assert!(tied.issues.contains(&Issue::LeftBehind {
+        assert!(tied.problems.contains(&Problem::LeftBehind {
             account: path(&["311", "01"]),
             amount: d(100),
             quantity: None
@@ -3785,14 +3785,14 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            evaluation.issues,
+            evaluation.problems,
             vec![
-                Issue::LeftBehind {
+                Problem::LeftBehind {
                     account: path(&["022"]),
                     amount: d(300),
                     quantity: None
                 },
-                Issue::UsedTwice {
+                Problem::UsedTwice {
                     account: path(&["311", "01"]),
                     amount: d(200),
                     line_ids: vec![1, 2]
@@ -3813,13 +3813,13 @@ mod tests {
 
         assert!(evaluation.allocations.is_empty());
         assert_eq!(
-            evaluation.issues,
+            evaluation.problems,
             vec![
-                Issue::MissingTarget {
+                Problem::MissingTarget {
                     line_id: 1,
                     target: path(&["311"])
                 },
-                Issue::LeftBehind {
+                Problem::LeftBehind {
                     account: path(&["311"]),
                     amount: d(100),
                     quantity: None
@@ -3840,8 +3840,8 @@ mod tests {
 
         assert!(
             evaluation
-                .issues
-                .contains(&Issue::MatchesNothing { line_id: 1 })
+                .problems
+                .contains(&Problem::MatchesNothing { line_id: 1 })
         );
     }
 
@@ -3913,8 +3913,8 @@ mod tests {
             vec![Some(money_from_decimal(Decimal::from(10_000), "CZK").unwrap()), None]
         );
         assert_eq!(
-            evaluation.issues,
-            vec![Issue::QuantityNotCarried {
+            evaluation.problems,
+            vec![Problem::QuantityNotCarried {
                 line_id: 2,
                 account: path(&["221", "02"]),
                 quantity: money_from_decimal(Decimal::from(15_000), "CZK").unwrap(),
@@ -4061,10 +4061,10 @@ mod tests {
         assert_eq!(cleared.taken_share, vec![Decimal::ZERO]);
         assert!(
             cleared
-                .issues
-                .contains(&Issue::MatchesNothing { line_id: 1 })
+                .problems
+                .contains(&Problem::MatchesNothing { line_id: 1 })
         );
-        assert!(cleared.issues.contains(&Issue::LeftBehind {
+        assert!(cleared.problems.contains(&Problem::LeftBehind {
             account: path(&["311"]),
             amount: d(-1000),
             quantity: None,

@@ -1011,9 +1011,9 @@ async fn financial_reports_include_open_journals_only_when_requested() {
     assert_eq!(totals.period_credit.as_ref().unwrap().amount, "100.00");
     assert!(
         preview
-            .issues
+            .problems
             .iter()
-            .any(|issue| issue.kind == i32::from(FinancialReportIssueKind::UnbalancedMovement))
+            .any(|problem| problem.kind == i32::from(FinancialReportProblemKind::UnbalancedMovement))
     );
     assert_eq!(
         service

@@ -234,7 +234,7 @@ impl Journal {
             decision: Some(made_at(decision(&self.decision), self.own())),
             history: self.entries.iter().map(Entry::to_proto).collect(),
             allowed,
-            revision: revision.map(|id| id.to_string()).unwrap_or_default(),
+            answer_token: revision.map(|id| id.to_string()).unwrap_or_default(),
             state: state.into(),
             history_read: api::InvoiceHistoryRead::Unspecified.into(),
             can_decide: may_answer && revision.is_some() && match state {

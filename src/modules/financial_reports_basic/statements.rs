@@ -202,10 +202,10 @@ pub(super) fn calculate(
     let mut balance_rows = Vec::new();
     let mut profit_rows = Vec::new();
     let mut source_rows = Vec::new();
-    let mut issues = Vec::new();
+    let mut problems = Vec::new();
     if input.snapshot.period.status == i32::from(AccountingPeriodStatus::Open) {
-        issues.push(FinancialReportIssue {
-            kind: FinancialReportIssueKind::UnadjustedOpenPeriod.into(),
+        problems.push(FinancialReportProblem {
+            kind: FinancialReportProblemKind::UnadjustedOpenPeriod.into(),
             account: String::new(),
             message: if matches!(selection, ActivitySelection::IncludeOpen) {
                 crate::i18n::text("server-report-open-drafts")
@@ -266,8 +266,8 @@ pub(super) fn calculate(
             Some(AccountBalanceSide::Either) | None => false,
         };
         if unexpected {
-            issues.push(FinancialReportIssue {
-                kind: FinancialReportIssueKind::UnexpectedBalanceSide.into(),
+            problems.push(FinancialReportProblem {
+                kind: FinancialReportProblemKind::UnexpectedBalanceSide.into(),
                 account: account.clone(),
                 message: crate::i18n::text("server-report-balance-side").into(),
             });
@@ -333,23 +333,23 @@ pub(super) fn calculate(
     }
     for (kind, amount, message_key) in [
         (
-            FinancialReportIssueKind::UnbalancedOpening,
+            FinancialReportProblemKind::UnbalancedOpening,
             opening,
             "server-report-opening-unbalanced",
         ),
         (
-            FinancialReportIssueKind::UnbalancedMovement,
+            FinancialReportProblemKind::UnbalancedMovement,
             movement,
             "server-report-movement-unbalanced",
         ),
         (
-            FinancialReportIssueKind::UnbalancedClosing,
+            FinancialReportProblemKind::UnbalancedClosing,
             closing,
             "server-report-closing-unbalanced",
         ),
     ] {
         if !amount.is_zero() {
-            issues.push(FinancialReportIssue {
+            problems.push(FinancialReportProblem {
                 kind: kind.into(),
                 account: String::new(),
                 message: crate::i18n::text_args(
@@ -388,7 +388,7 @@ pub(super) fn calculate(
             revenue: Some(money_to_proto(&revenue)),
             result: Some(money_to_proto(&sub(revenue, expenses)?)),
         }),
-        issues,
+        problems,
     })
 }
 
@@ -419,9 +419,9 @@ pub(super) fn require_finalizable(report: &FinancialReportBundle) -> Result<(), 
             "server-1d994745cb2a",
         ));
     }
-    for issue in &report.issues {
-        match FinancialReportIssueKind::try_from(issue.kind) {
-            Ok(FinancialReportIssueKind::UnexpectedBalanceSide) => {}
+    for problem in &report.problems {
+        match FinancialReportProblemKind::try_from(problem.kind) {
+            Ok(FinancialReportProblemKind::UnexpectedBalanceSide) => {}
             _ => {
                 return Err(crate::i18n::status(
                     tonic::Code::FailedPrecondition,
