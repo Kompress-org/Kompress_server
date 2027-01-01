@@ -1248,7 +1248,7 @@ async fn automatic_profit_loss_transfer_reverses_recalculates_and_preserves_save
             profile_name: profile.clone(),
             table_name: "pl_rules".into(),
             id: rule_id,
-            expected_revision: rule.row_version,
+            expected_revision: rule.data["row_revision"].parse().unwrap(),
             data: value_writes([("result_account".into(), crate::common::link_cell(destination))]),
         },
         &indexer,

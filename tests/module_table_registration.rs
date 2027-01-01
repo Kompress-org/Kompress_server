@@ -4897,7 +4897,7 @@ async fn document_catalog_library_is_global_read_only_and_permission_controlled(
             .unwrap()
             .into_inner();
         assert_eq!(version.data["version_number"], "7");
-        assert_eq!(version.row_version, 1);
+        assert_eq!(version.data["row_revision"], "1");
         assert!(!version.data.contains_key("source_code"));
     }
     let mut insert = request(
