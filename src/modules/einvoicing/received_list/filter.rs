@@ -98,3 +98,32 @@ impl Filter {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bounds(from: &str, to: &str, timezone: &str) -> (String, String) {
+        let request = api::ListReceivedDocumentsRequest {
+            received_from: from.into(),
+            received_to: to.into(),
+            ..Default::default()
+        };
+        let filter = Filter::read(&request, timezone).unwrap();
+        (filter.from.unwrap().to_string(), filter.until.unwrap().to_string())
+    }
+
+    #[test]
+    fn a_day_runs_from_its_first_instant_to_the_first_of_the_next() {
+        for (day, timezone, from, until) in [
+            // The day of a clock change has 23 hours.
+            ("2026-03-29", "Europe/Bratislava", "2026-03-28T23:00:00Z", "2026-03-29T22:00:00Z"),
+            // Midnight was skipped, the day began at 01:00.
+            ("2024-03-10", "America/Havana", "2024-03-10T05:00:00Z", "2024-03-11T04:00:00Z"),
+            // 23:30 was followed by 00:30, which is when the day began.
+            ("1919-03-31", "America/Toronto", "1919-03-31T04:30:00Z", "1919-04-01T04:00:00Z"),
+        ] {
+            assert_eq!(bounds(day, day, timezone), (from.into(), until.into()), "{day} {timezone}");
+        }
+    }
+}
