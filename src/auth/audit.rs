@@ -20,82 +20,81 @@ use uuid::Uuid;
 
 /// Everything worth a permanent record. Reads are deliberately absent: they
 /// would drown the events that matter in traffic.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::IntoStaticStr)]
 pub enum AuthEvent {
     /// A password was accepted and a token minted.
+    #[strum(serialize = "login_succeeded")]
     LoginSucceeded,
+    #[strum(serialize = "ssh_key_login")]
     SshKeyLogin,
+    #[strum(serialize = "ssh_primary_verified")]
     SshPrimaryVerified,
+    #[strum(serialize = "ssh_key_registered")]
     SshKeyRegistered,
+    #[strum(serialize = "ssh_key_removed")]
     SshKeyRemoved,
+    #[strum(serialize = "totp_enabled")]
     TotpEnabled,
+    #[strum(serialize = "totp_disabled")]
     TotpDisabled,
+    #[strum(serialize = "second_factor_failed")]
     SecondFactorFailed,
+    #[strum(serialize = "recovery_code_used")]
     RecoveryCodeUsed,
+    #[strum(serialize = "recovery_codes_replaced")]
     RecoveryCodesReplaced,
+    #[strum(serialize = "security_settings_changed")]
     SecuritySettingsChanged,
+    #[strum(serialize = "other_sessions_revoked")]
     OtherSessionsRevoked,
+    #[strum(serialize = "sensitive_action_verified")]
     SensitiveActionVerified,
     /// A login was refused, for any reason. The reason is in `detail`.
+    #[strum(serialize = "login_failed")]
     LoginFailed,
     /// A user ended their own sessions. Recorded because a trail of logins with
     /// no logouts cannot answer the question an incident actually asks: was
     /// that session still live at the time?
+    #[strum(serialize = "logged_out")]
     LoggedOut,
     /// Every token of one user was revoked by someone else -- an administrator
     /// evicting a leaked token or a departing account.
+    #[strum(serialize = "sessions_revoked")]
     SessionsRevoked,
+    #[strum(serialize = "device_session_revoked")]
     DeviceSessionRevoked,
+    #[strum(serialize = "session_refresh_rejected")]
     SessionRefreshRejected,
     /// A user changed their own password. Also revokes every token they hold.
+    #[strum(serialize = "password_changed")]
     PasswordChanged,
     /// An administrator reset another user's password. Also revokes every token
     /// the target holds.
+    #[strum(serialize = "password_reset")]
     PasswordReset,
     /// Someone self-registered.
+    #[strum(serialize = "user_registered")]
     UserRegistered,
     /// A data role was created.
+    #[strum(serialize = "role_created")]
     RoleCreated,
     /// A role was removed.
+    #[strum(serialize = "role_removed")]
     RoleRemoved,
     /// A grant was added to a role.
+    #[strum(serialize = "permission_granted")]
     PermissionGranted,
     /// A grant was taken away from a role.
+    #[strum(serialize = "permission_revoked")]
     PermissionRevoked,
     /// A user was moved to a different role.
+    #[strum(serialize = "user_role_assigned")]
     UserRoleAssigned,
 }
 
 impl AuthEvent {
     pub fn as_str(self) -> &'static str {
-        match self {
-            AuthEvent::SshKeyLogin => "ssh_key_login",
-            AuthEvent::SshPrimaryVerified => "ssh_primary_verified",
-            AuthEvent::SshKeyRegistered => "ssh_key_registered",
-            AuthEvent::SshKeyRemoved => "ssh_key_removed",
-            AuthEvent::TotpEnabled => "totp_enabled",
-            AuthEvent::TotpDisabled => "totp_disabled",
-            AuthEvent::SecondFactorFailed => "second_factor_failed",
-            AuthEvent::RecoveryCodeUsed => "recovery_code_used",
-            AuthEvent::RecoveryCodesReplaced => "recovery_codes_replaced",
-            AuthEvent::SecuritySettingsChanged => "security_settings_changed",
-            AuthEvent::OtherSessionsRevoked => "other_sessions_revoked",
-            AuthEvent::SensitiveActionVerified => "sensitive_action_verified",
-            AuthEvent::LoginSucceeded => "login_succeeded",
-            AuthEvent::LoginFailed => "login_failed",
-            AuthEvent::LoggedOut => "logged_out",
-            AuthEvent::SessionsRevoked => "sessions_revoked",
-            AuthEvent::DeviceSessionRevoked => "device_session_revoked",
-            AuthEvent::SessionRefreshRejected => "session_refresh_rejected",
-            AuthEvent::PasswordChanged => "password_changed",
-            AuthEvent::PasswordReset => "password_reset",
-            AuthEvent::UserRegistered => "user_registered",
-            AuthEvent::RoleCreated => "role_created",
-            AuthEvent::RoleRemoved => "role_removed",
-            AuthEvent::PermissionGranted => "permission_granted",
-            AuthEvent::PermissionRevoked => "permission_revoked",
-            AuthEvent::UserRoleAssigned => "user_role_assigned",
-        }
+        self.into()
     }
 }
 

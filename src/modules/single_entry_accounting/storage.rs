@@ -651,22 +651,21 @@ pub(super) fn fingerprint(value: &impl serde::Serialize) -> Result<String, Statu
     ))
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, strum::IntoStaticStr)]
 pub(super) enum Operation {
+    #[strum(serialize = "post")]
     Post,
+    #[strum(serialize = "reverse")]
     Reverse,
+    #[strum(serialize = "revalue")]
     Revalue,
+    #[strum(serialize = "save_inventory_count")]
     SaveInventoryCount,
 }
 
 impl Operation {
     fn storage(self) -> &'static str {
-        match self {
-            Self::Post => "post",
-            Self::Reverse => "reverse",
-            Self::Revalue => "revalue",
-            Self::SaveInventoryCount => "save_inventory_count",
-        }
+        self.into()
     }
 }
 

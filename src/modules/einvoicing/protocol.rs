@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 use tonic::Status;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(strum::EnumString, strum::IntoStaticStr)]
 #[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
 pub(crate) enum Protocol {
     /// SAPI-SK 1.0.
     SapiSk,
@@ -29,20 +31,13 @@ impl Protocol {
     }
 
     pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::SapiSk => "sapi_sk",
-            Self::Ipostar => "ipostar",
-        }
+        self.into()
     }
 
     pub(crate) fn parse(value: &str) -> Result<Self, Status> {
-        match value {
-            "sapi_sk" => Ok(Self::SapiSk),
-            "ipostar" => Ok(Self::Ipostar),
-            other => Err(crate::error::internal(format!(
-                "unknown channel protocol '{other}'"
-            ))),
-        }
+        value
+            .parse()
+            .map_err(|_| crate::error::internal(format!("unknown channel protocol '{value}'")))
     }
 
     /// The credentials the protocol signs in with.
@@ -58,5 +53,20 @@ impl Protocol {
             Self::SapiSk => digital_postman::Kind::SapiSk,
             Self::Ipostar => digital_postman::Kind::Ipostar,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protocols_keep_their_stored_names() {
+        for (protocol, name) in [(Protocol::SapiSk, "sapi_sk"), (Protocol::Ipostar, "ipostar")] {
+            assert_eq!(protocol.as_str(), name);
+            assert_eq!(Protocol::parse(name).unwrap(), protocol);
+            assert_eq!(serde_json::to_value(protocol).unwrap(), name);
+        }
+        assert!(Protocol::parse("SapiSk").is_err());
     }
 }

@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use quick_xml::NsReader;
-use quick_xml::escape::resolve_xml_entity;
+use quick_xml::escape::{resolve_xml_entity, unescape};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::name::ResolveResult;
 use tonic::Status;
@@ -151,9 +151,9 @@ fn start(
             continue;
         }
         let (resolved, local) = reader.resolver().resolve_attribute(key);
-        let value = attribute
-            .unescape_value()
+        let value = std::str::from_utf8(&attribute.value)
             .map_err(|error| invalid_document(error.to_string()))?;
+        let value = unescape(value).map_err(|error| invalid_document(error.to_string()))?;
         carried(&value, "an attribute")?;
         element.attributes.push((
             XmlName {
@@ -211,7 +211,7 @@ pub(crate) fn parse(input: &str) -> Result<XmlElement, Status> {
             }
             Event::Text(text) => {
                 let value = text
-                    .xml_content()
+                    .xml11_content()
                     .map_err(|error| invalid_document(error.to_string()))?;
                 match stack.last_mut() {
                     Some(element) => element.text.push_str(&value),
@@ -225,7 +225,7 @@ pub(crate) fn parse(input: &str) -> Result<XmlElement, Status> {
                     .ok_or_else(|| invalid_document("CDATA outside the root element"))?;
                 element.text.push_str(
                     &text
-                        .xml_content()
+                        .xml11_content()
                         .map_err(|error| invalid_document(error.to_string()))?,
                 );
             }

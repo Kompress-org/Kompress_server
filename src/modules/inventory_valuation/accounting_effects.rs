@@ -9,7 +9,9 @@ use super::model::*;
 use common::iso_money::serde as money;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(strum::EnumString, strum::IntoStaticStr, strum::VariantNames)]
 #[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
 pub(crate) enum EffectKind {
     Receipt,
     Opening,
@@ -25,39 +27,16 @@ pub(crate) enum EffectKind {
 }
 
 impl EffectKind {
-    pub const VALUES: &'static [&'static str] = &[
-        "receipt",
-        "opening",
-        "delivery",
-        "customer_return",
-        "supplier_return",
-        "scrap",
-        "count_surplus",
-        "count_shortage",
-        "value_change",
-        "write_down",
-        "write_down_reversal",
-    ];
+    pub const VALUES: &'static [&'static str] = <Self as strum::VariantNames>::VARIANTS;
 
     pub fn parse(value: &str) -> Result<Self, Status> {
-        serde_json::from_value(serde_json::Value::String(value.into()))
+        value
+            .parse()
             .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-cf4468a1de9d"))
     }
 
     pub fn storage(self) -> &'static str {
-        match self {
-            Self::Receipt => "receipt",
-            Self::Opening => "opening",
-            Self::Delivery => "delivery",
-            Self::CustomerReturn => "customer_return",
-            Self::SupplierReturn => "supplier_return",
-            Self::Scrap => "scrap",
-            Self::CountSurplus => "count_surplus",
-            Self::CountShortage => "count_shortage",
-            Self::ValueChange => "value_change",
-            Self::WriteDown => "write_down",
-            Self::WriteDownReversal => "write_down_reversal",
-        }
+        self.into()
     }
 }
 

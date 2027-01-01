@@ -16,34 +16,31 @@ use super::script::AmountScript;
 const MAX_INPUT_KEY_LENGTH: usize = 64;
 const MAX_LABEL_LENGTH: usize = 2048;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::EnumString, strum::VariantNames)]
 pub(super) enum InputKind {
+    #[strum(serialize = "money")]
     Money,
+    #[strum(serialize = "decimal")]
     Decimal,
+    #[strum(serialize = "text")]
     Text,
+    #[strum(serialize = "date")]
     Date,
+    #[strum(serialize = "account")]
     Account,
+    #[strum(serialize = "record")]
     Record,
 }
 
 impl InputKind {
-    pub(super) const STORED: &'static [&'static str] =
-        &["money", "decimal", "text", "date", "account", "record"];
+    pub(super) const STORED: &'static [&'static str] = <Self as strum::VariantNames>::VARIANTS;
 
     pub(super) fn parse(value: &str) -> Result<Self, Status> {
-        match value {
-            "money" => Ok(Self::Money),
-            "decimal" => Ok(Self::Decimal),
-            "text" => Ok(Self::Text),
-            "date" => Ok(Self::Date),
-            "account" => Ok(Self::Account),
-            "record" => Ok(Self::Record),
-            _ => Err(crate::i18n::status_args(
-                Code::InvalidArgument,
-                "server-template-12f76262bcc7",
-                &[("v0", value.to_string())],
-            )),
-        }
+        value.parse().map_err(|_| crate::i18n::status_args(
+            Code::InvalidArgument,
+            "server-template-12f76262bcc7",
+            &[("v0", value.to_string())],
+        ))
     }
 
     pub(super) fn to_proto(self) -> api::PostingTemplateInputKind {
@@ -59,37 +56,31 @@ impl InputKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(strum::EnumString, strum::IntoStaticStr, strum::VariantNames)]
 pub(super) enum AmountKind {
+    #[strum(serialize = "input")]
     Input,
+    #[strum(serialize = "rate")]
     Rate,
+    #[strum(serialize = "rest")]
     Rest,
+    #[strum(serialize = "script")]
     Script,
 }
 
 impl AmountKind {
-    pub(super) const STORED: &'static [&'static str] = &["input", "rate", "rest", "script"];
+    pub(super) const STORED: &'static [&'static str] = <Self as strum::VariantNames>::VARIANTS;
 
     pub(super) fn parse(value: &str) -> Result<Self, Status> {
-        match value {
-            "input" => Ok(Self::Input),
-            "rate" => Ok(Self::Rate),
-            "rest" => Ok(Self::Rest),
-            "script" => Ok(Self::Script),
-            _ => Err(crate::i18n::status_args(
-                Code::InvalidArgument,
-                "server-template-5e2b8a91c4d7",
-                &[("v0", value.to_string())],
-            )),
-        }
+        value.parse().map_err(|_| crate::i18n::status_args(
+            Code::InvalidArgument,
+            "server-template-5e2b8a91c4d7",
+            &[("v0", value.to_string())],
+        ))
     }
 
     pub(super) fn as_str(self) -> &'static str {
-        match self {
-            Self::Input => "input",
-            Self::Rate => "rate",
-            Self::Rest => "rest",
-            Self::Script => "script",
-        }
+        self.into()
     }
 
     /// The amount columns this kind fills, in the order they are named to the

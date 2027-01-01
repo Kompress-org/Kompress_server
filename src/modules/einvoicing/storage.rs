@@ -665,45 +665,35 @@ pub(crate) async fn delete_channel(
     Ok(())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::EnumString, strum::IntoStaticStr)]
 pub(crate) enum DeliveryStatus {
     /// Recorded before the send; what the endpoint answered is not known yet.
+    #[strum(serialize = "pending")]
     Pending,
+    #[strum(serialize = "submitted")]
     Submitted,
+    #[strum(serialize = "tested")]
     Tested,
+    #[strum(serialize = "accepted")]
     Accepted,
+    #[strum(serialize = "rejected")]
     Rejected,
+    #[strum(serialize = "failed")]
     Failed,
     /// A success answer that did not confirm the document was taken.
+    #[strum(serialize = "unconfirmed")]
     Unconfirmed,
 }
 
 impl DeliveryStatus {
     pub(super) fn as_str(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Submitted => "submitted",
-            Self::Tested => "tested",
-            Self::Accepted => "accepted",
-            Self::Rejected => "rejected",
-            Self::Failed => "failed",
-            Self::Unconfirmed => "unconfirmed",
-        }
+        self.into()
     }
 
     pub(super) fn parse(value: &str) -> Result<Self, Status> {
-        match value {
-            "pending" => Ok(Self::Pending),
-            "submitted" => Ok(Self::Submitted),
-            "tested" => Ok(Self::Tested),
-            "accepted" => Ok(Self::Accepted),
-            "rejected" => Ok(Self::Rejected),
-            "failed" => Ok(Self::Failed),
-            "unconfirmed" => Ok(Self::Unconfirmed),
-            other => Err(crate::error::internal(format!(
-                "unknown delivery status '{other}'"
-            ))),
-        }
+        value
+            .parse()
+            .map_err(|_| crate::error::internal(format!("unknown delivery status '{value}'")))
     }
 
     fn to_proto(self) -> api::DeliveryStatus {

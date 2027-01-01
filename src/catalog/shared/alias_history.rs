@@ -2,8 +2,9 @@ use sqlx::{Postgres, Transaction};
 use tonic::Status;
 use uuid::Uuid;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Type)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Type, strum::IntoStaticStr)]
 #[sqlx(type_name = "text", rename_all = "snake_case", no_pg_array)]
+#[strum(serialize_all = "snake_case")]
 pub(crate) enum AliasKind {
     Column,
     Option,
@@ -11,10 +12,7 @@ pub(crate) enum AliasKind {
 
 impl AliasKind {
     pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Column => "column",
-            Self::Option => "option",
-        }
+        self.into()
     }
 }
 

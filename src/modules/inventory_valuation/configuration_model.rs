@@ -7,16 +7,16 @@ macro_rules! choice {
     };
     (@visibility $visibility:vis $name:ident { $($variant:ident => $value:literal),+ $(,)? }) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-        $visibility enum $name { $(#[serde(rename = $value)] $variant),+ }
+        #[derive(strum::EnumString, strum::VariantNames)]
+        $visibility enum $name { $(#[serde(rename = $value)] #[strum(serialize = $value)] $variant),+ }
         impl $name {
-            pub const VALUES: &'static [&'static str] = &[$($value),+];
+            pub const VALUES: &'static [&'static str] = <Self as strum::VariantNames>::VARIANTS;
             pub fn parse(value: &str) -> Result<Self, Status> {
-                match value { $($value => Ok(Self::$variant),)+
-                    _ => Err(crate::i18n::status_args(
-                        tonic::Code::InvalidArgument,
-                        "server-template-352e48fbdb55",
-                        &[("v0", stringify!($name).to_owned())],
-                    )) }
+                value.parse().map_err(|_| crate::i18n::status_args(
+                    tonic::Code::InvalidArgument,
+                    "server-template-352e48fbdb55",
+                    &[("v0", stringify!($name).to_owned())],
+                ))
             }
         }
     };

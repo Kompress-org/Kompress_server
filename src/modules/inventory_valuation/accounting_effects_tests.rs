@@ -388,3 +388,24 @@ fn transfers_preserve_value_and_count_direction_changes_reverse_the_old_effect_k
     assert_eq!(before.carrying, after.carrying);
     assert_conserved(&after);
 }
+
+#[test]
+fn effect_kinds_offer_parse_and_store_the_same_names() {
+    assert_eq!(
+        EffectKind::VALUES,
+        [
+            "receipt", "opening", "delivery", "customer_return", "supplier_return", "scrap",
+            "count_surplus", "count_shortage", "value_change", "write_down",
+            "write_down_reversal",
+        ]
+    );
+    for name in EffectKind::VALUES {
+        let kind = EffectKind::parse(name).unwrap();
+        assert_eq!(kind.storage(), *name);
+        assert_eq!(serde_json::to_value(kind).unwrap(), *name);
+    }
+    for invalid in ["", "Receipt", " receipt", "writedown"] {
+        let refused = EffectKind::parse(invalid).unwrap_err();
+        assert_eq!(refused.code(), tonic::Code::InvalidArgument);
+    }
+}

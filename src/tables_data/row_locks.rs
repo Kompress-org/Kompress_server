@@ -33,58 +33,47 @@ use crate::tables_data::operations::owner_move;
 const OBJECT_NOT_IN_PREREQUISITE_STATE: &str = "55000";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(strum::EnumString, strum::IntoStaticStr)]
 pub enum FreezeState {
+    #[strum(serialize = "open")]
     Open,
+    #[strum(serialize = "frozen")]
     Frozen,
+    #[strum(serialize = "sealed")]
     Sealed,
 }
 
 impl FreezeState {
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Open => "open",
-            Self::Frozen => "frozen",
-            Self::Sealed => "sealed",
-        }
+        self.into()
     }
 
     pub fn parse(value: &str) -> Result<Self, Status> {
-        match value {
-            "open" => Ok(Self::Open),
-            "frozen" => Ok(Self::Frozen),
-            "sealed" => Ok(Self::Sealed),
-            _ => Err(crate::error::internal(format!(
-                "Unknown row freeze state '{value}'"
-            ))),
-        }
+        value
+            .parse()
+            .map_err(|_| crate::error::internal(format!("Unknown row freeze state '{value}'")))
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::EnumString, strum::IntoStaticStr)]
 pub enum RowLockLevel {
+    #[strum(serialize = "columns")]
     Columns,
+    #[strum(serialize = "frozen")]
     Frozen,
+    #[strum(serialize = "sealed")]
     Sealed,
 }
 
 impl RowLockLevel {
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Columns => "columns",
-            Self::Frozen => "frozen",
-            Self::Sealed => "sealed",
-        }
+        self.into()
     }
 
     pub fn parse(value: &str) -> Result<Self, Status> {
-        match value {
-            "columns" => Ok(Self::Columns),
-            "frozen" => Ok(Self::Frozen),
-            "sealed" => Ok(Self::Sealed),
-            _ => Err(crate::error::internal(format!(
-                "Unknown row lock level '{value}'"
-            ))),
-        }
+        value
+            .parse()
+            .map_err(|_| crate::error::internal(format!("Unknown row lock level '{value}'")))
     }
 
     /// The row state this lock alone imposes.

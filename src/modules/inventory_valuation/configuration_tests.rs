@@ -405,3 +405,21 @@ async fn enabling_inventory_does_not_require_settings_for_unrelated_document_wri
     .unwrap();
     assert!(saved.success);
 }
+
+#[test]
+fn configuration_choices_offer_exactly_the_names_they_parse() {
+    assert_eq!(
+        BindingEffect::VALUES,
+        [
+            "opening", "receipt", "delivery", "customer_return", "supplier_return", "transfer",
+            "dispatch", "arrival", "stock_count", "scrap",
+        ]
+    );
+    for name in BindingEffect::VALUES {
+        let effect = BindingEffect::parse(name).unwrap();
+        assert_eq!(serde_json::to_value(effect).unwrap(), *name);
+    }
+    let refused = BindingEffect::parse("Receipt").unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::InvalidArgument);
+    assert!(refused.message().contains("BindingEffect"), "{refused}");
+}
