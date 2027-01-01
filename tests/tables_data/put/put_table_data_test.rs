@@ -691,6 +691,7 @@ async fn a_conflicting_update_shows_the_sqlstate_and_no_words_of_the_database(
     )
     .await;
     let relation = format!(r#""{}"."{}""#, context.profile_name, context.table_name);
+    server::diagnostics::init_internal_error_recorder(context.pool.pool().clone());
     // Sequence increments survive rollback, so they count the attempts.
     sqlx::query("CREATE SEQUENCE update_attempts").execute(&context.pool).await.unwrap();
 
@@ -733,11 +734,27 @@ async fn a_conflicting_update_shows_the_sqlstate_and_no_words_of_the_database(
         } else {
             assert_eq!(status.code(), tonic::Code::Aborted);
             let (shown, reference) = status.message().split_once(" (reference: ").unwrap();
-            assert_eq!(
-                shown,
-                format!("Concurrent database transaction conflict: Failed to update the row: error returned from database: SQLSTATE {state}")
-            );
-            uuid::Uuid::parse_str(reference.trim_end_matches(')')).unwrap();
+            let detail = format!("Failed to update the row: error returned from database: SQLSTATE {state}");
+            assert_eq!(shown, format!("Concurrent database transaction conflict: {detail}"));
+            // Everybody who holds the reference can read what is stored.
+            let reference = uuid::Uuid::parse_str(reference.trim_end_matches(')')).unwrap();
+            let stored = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                loop {
+                    let stored: Option<String> =
+                        sqlx::query_scalar("SELECT detail FROM internal_errors WHERE reference_id = $1")
+                            .bind(reference)
+                            .fetch_optional(&context.pool)
+                            .await
+                            .unwrap();
+                    if let Some(stored) = stored {
+                        break stored;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("the conflict is stored under its reference");
+            assert_eq!(stored, detail);
             assert!(attempts > 1, "a conflict is tried again");
         }
         for hidden in [words, context.table_name.as_str()] {

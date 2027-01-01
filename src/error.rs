@@ -9,7 +9,7 @@ pub(crate) fn money(error: MoneyError) -> Status {
     Status::out_of_range(error.to_string())
 }
 
-/// The full words of a failure. tonic never sends the source of a status, so
+/// The recorded words of a failure. tonic never sends the source of a status, so
 /// they stay in the server.
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
@@ -156,6 +156,9 @@ pub(crate) fn panic_detail(payload: &(dyn std::any::Any + Send)) -> &str {
 fn recorded_status(code: Code, shown: String, detail: String) -> Status {
     let error_id = Uuid::new_v4();
     tracing::error!(%error_id, error = %detail, "request failed internally");
+    // Clients can read the diagnostics by their reference. The SQLSTATE says all
+    // about a conflict, so the words of PostgreSQL stay in the log.
+    let detail = if code == Code::Aborted { shown.clone() } else { detail };
     crate::diagnostics::record_internal_error(error_id, detail.clone());
     let key = match code {
         Code::Aborted => "server-error-conflict-reference",
@@ -236,7 +239,8 @@ mod tests {
                 super::internal(sqlx::migrate::MigrateError::ExecuteMigration(error(), 1)),
             ] {
                 assert_eq!(status.code(), expected, "{code}: {status:?}");
-                assert!(std::error::Error::source(&status).unwrap().to_string().ends_with(message));
+                let recorded = std::error::Error::source(&status).unwrap().to_string();
+                assert_eq!(recorded.ends_with(message), expected != tonic::Code::Aborted, "{recorded}");
             }
         }
     }
@@ -264,9 +268,16 @@ mod tests {
                 // The client translates the message from these arguments.
                 let arguments = status.metadata().get_bin("kompress-message-args-bin").unwrap().to_bytes().unwrap();
                 assert!(!String::from_utf8(arguments.to_vec()).unwrap().contains("c_17"));
-                // The server itself keeps the words, and another layer does not bring them back.
-                assert!(std::error::Error::source(&status).unwrap().to_string().ends_with(words));
+                // Another layer does not bring the words back.
                 assert_eq!(super::internal_with("Import failed", status.clone()).message(), status.message());
+                let recorded = std::error::Error::source(&status).unwrap().to_string();
+                if code == "42P01" {
+                    assert!(recorded.ends_with(words));
+                } else {
+                    // The record of a conflict has no words, and neither has text made of the whole status.
+                    assert_eq!(recorded, format!("{context}error returned from database: SQLSTATE {code}"));
+                    assert!(!format!("{status} {status:?}").contains("c_17"));
+                }
             }
         }
         let waited = super::internal_with("Failed to update the row", reported("55P03", words));
@@ -442,16 +453,14 @@ mod tests {
 
     #[test]
     fn internal_causes_survive_in_process_and_grpc_responses() {
-        for (status, detail, shown, code) in [
+        for (status, detail, code) in [
             (
                 super::internal("Profile cleanup failed: database relation is missing"),
-                "Profile cleanup failed: database relation is missing",
                 "Profile cleanup failed: database relation is missing",
                 tonic::Code::Internal,
             ),
             (
                 super::internal_with("Profile cleanup failed", reported("40P01", "deadlock detected")),
-                "Profile cleanup failed: error returned from database: deadlock detected",
                 "Profile cleanup failed: error returned from database: SQLSTATE 40P01",
                 tonic::Code::Aborted,
             ),
@@ -469,7 +478,7 @@ mod tests {
             assert_eq!(received.code(), code);
             assert_eq!(received.message(), status.message());
             assert!(std::error::Error::source(&received).is_none());
-            assert!(received.message().contains(shown));
+            assert!(received.message().contains(detail));
         }
     }
 

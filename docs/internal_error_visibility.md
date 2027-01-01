@@ -1,4 +1,4 @@
-Internal error details are available to every authenticated role through `GetInternalError` with an exact UUID. Ordinary error responses contain what the server was doing and the reference, including for admin and superadmin. An answer of PostgreSQL appears there only as its SQLSTATE, its text is part of the stored details. `ListInternalErrors` is limited to admin and superadmin.
+Internal error details are available to every authenticated role through `GetInternalError` with an exact UUID. Ordinary error responses contain what the server was doing and the reference, including for admin and superadmin. An answer of PostgreSQL appears there only as its SQLSTATE, its text is part of the stored details. The text of a transaction conflict (SQLSTATE 40001, 40P01) is only in the server log. `ListInternalErrors` is limited to admin and superadmin.
 
 Restrictions use the existing `GrantPermission`, `RevokePermission`, and `ListRolePermissions` APIs and the `role_permissions` table. No user-specific visibility settings are used.
 
