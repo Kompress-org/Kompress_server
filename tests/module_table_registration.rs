@@ -4400,7 +4400,7 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
     .await
     .unwrap();
     let staged = <data::TableDataImportRow as prost::Message>::decode(
-        payload.strip_prefix(b"physical-columns-v2\0").unwrap(),
+        payload.strip_prefix(b"physical-columns-v3\0").unwrap(),
     )
     .unwrap();
     assert_eq!(staged.data["input"], text("Imported").into());

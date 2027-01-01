@@ -7,7 +7,10 @@ mod staging;
 pub(crate) use apply::{commit, import_row_failure};
 pub(crate) use staging::{abort, begin, profile_for_actor, stage, staged_tables_for_actor};
 
-const PHYSICAL_ROW_FORMAT: &[u8] = b"physical-columns-v2\0";
+/// Raised when a staged row could lose something in reading it. Version 2 kept
+/// the reviewed revision of an accepted link inside the link, where it would now
+/// be ignored. An import staged before is started again, nothing is saved yet.
+const PHYSICAL_ROW_FORMAT: &[u8] = b"physical-columns-v3\0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Type)]
 #[sqlx(type_name = "text", rename_all = "snake_case", no_pg_array)]
@@ -75,5 +78,8 @@ mod tests {
             decode_row(&row.encode_to_vec()).unwrap_err().code(),
             tonic::Code::FailedPrecondition
         );
+        let mut earlier = b"physical-columns-v2\0".to_vec();
+        earlier.extend(row.encode_to_vec());
+        assert_eq!(decode_row(&earlier).unwrap_err().code(), tonic::Code::FailedPrecondition);
     }
 }

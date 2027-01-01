@@ -772,7 +772,7 @@ async fn staged_money_imports_resolve_renamed_aliases_once_and_match_direct_writ
     ]) {
         let staged = <TableDataImportRow as prost::Message>::decode(
             payload
-                .strip_prefix(b"physical-columns-v2\0")
+                .strip_prefix(b"physical-columns-v3\0")
                 .expect("staged keys must be marked physical"),
         )
         .unwrap();

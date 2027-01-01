@@ -815,7 +815,7 @@ async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
     .unwrap();
     for payload in payloads {
         let staged = <TableDataImportRow as prost::Message>::decode(
-            payload.strip_prefix(b"physical-columns-v2\0").unwrap(),
+            payload.strip_prefix(b"physical-columns-v3\0").unwrap(),
         )
         .unwrap();
         assert!(
