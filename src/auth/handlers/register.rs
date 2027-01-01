@@ -170,10 +170,10 @@ pub async fn register(
                 }
             }
         }
-        if e.to_string().contains("duplicate key") {
+        if e.as_database_error().is_some_and(|db_err| db_err.is_unique_violation()) {
             crate::i18n::status(tonic::Code::AlreadyExists, "server-final-1f8d96843636")
         } else {
-            crate::error::internal(AuthError::DatabaseError(e.to_string()))
+            crate::error::internal(AuthError::DatabaseError(e))
         }
     })?;
 

@@ -141,7 +141,7 @@ pub async fn add_role(
 
     rbac::reload(pool)
         .await
-        .map_err(|e| crate::error::internal(e.to_string()))?;
+        .map_err(crate::error::internal)?;
 
     Ok(Response::new(role.into()))
 }
@@ -207,7 +207,7 @@ pub async fn remove_role(
 
     rbac::reload(pool)
         .await
-        .map_err(|e| crate::error::internal(e.to_string()))?;
+        .map_err(crate::error::internal)?;
 
     Ok(Response::new(role.into()))
 }

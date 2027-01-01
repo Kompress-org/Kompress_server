@@ -104,7 +104,7 @@ pub(crate) struct Valuation {
 }
 
 fn db(error: sqlx::Error) -> Status {
-    crate::error::internal(format!("Revaluation failed: {error}"))
+    crate::error::internal_with("Revaluation failed", error)
 }
 
 pub(crate) async fn config_columns(
@@ -1195,7 +1195,7 @@ async fn post_adjustments(
         crate::search::SearchIndexOperation::Upsert,
     )
     .await
-    .map_err(|error| crate::error::internal(error.to_string()))?;
+    .map_err(crate::error::internal)?;
     Ok(Some(journal))
 }
 

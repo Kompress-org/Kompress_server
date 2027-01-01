@@ -80,7 +80,7 @@ pub async fn grant_permission(
 
     rbac::reload(pool)
         .await
-        .map_err(|e| crate::error::internal(e.to_string()))?;
+        .map_err(crate::error::internal)?;
 
     role_permissions(pool, &target).await.map(Response::new)
 }
@@ -157,7 +157,7 @@ pub async fn revoke_permission(
 
     rbac::reload(pool)
         .await
-        .map_err(|e| crate::error::internal(e.to_string()))?;
+        .map_err(crate::error::internal)?;
 
     role_permissions(pool, &target).await.map(Response::new)
 }

@@ -224,7 +224,8 @@ pub async fn enqueue_table_search_reindex(
         .fetch_all(&mut **tx).await?;
     for table in tables {
         let source = crate::catalog::shared::table_source::load(&mut **tx, table.id).await
-            .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+            // Keeps the status as the cause, so that a conflict is still one.
+            .map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
         // Linked values do not change the set of row ids, including deleted rows.
         let relation = if source.storage.is_none() { source.physical_relation() } else { source.read_sql() };
         let row_ids = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(

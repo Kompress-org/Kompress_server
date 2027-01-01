@@ -43,13 +43,13 @@ pub async fn preview_direct_conversion(
     let mut tx = pool
         .begin()
         .await
-        .map_err(|error| crate::error::internal(error.to_string()))?;
+        .map_err(crate::error::internal)?;
     let accounting_currency = crate::catalog::repo::profiles::accounting_currency_by_name(
         &mut *tx,
         &request.profile_name,
     )
     .await
-    .map_err(|error| crate::error::internal(error.to_string()))?
+    .map_err(crate::error::internal)?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-999930725d06"))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-62867ef06f8c"))?;
     let options = request

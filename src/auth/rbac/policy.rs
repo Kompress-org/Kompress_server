@@ -147,7 +147,7 @@ async fn build(pool: &PgPool) -> Result<Policy, AuthError> {
     let roles = sqlx::query_as!(StoredRoleRow, "SELECT name, kind, parent FROM roles")
         .fetch_all(pool)
         .await
-        .map_err(|e| AuthError::DatabaseError(e.to_string()))?;
+        .map_err(AuthError::DatabaseError)?;
 
     for role in &roles {
         let Some(parent) = role.parent.as_deref() else {
@@ -174,7 +174,7 @@ async fn build(pool: &PgPool) -> Result<Policy, AuthError> {
         sqlx::query_as!(StoredGrantRow, "SELECT role, object, action FROM role_permissions")
             .fetch_all(pool)
             .await
-            .map_err(|e| AuthError::DatabaseError(e.to_string()))?;
+            .map_err(AuthError::DatabaseError)?;
 
     for grant in grants {
         // Defence in depth: the grant API rejects these, and so does loading,

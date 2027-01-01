@@ -24,7 +24,7 @@ impl EcbService for EcbServiceImpl {
         super::super::application::availability::require_enabled_anywhere(&self.db_pool).await?;
         let status = ecb_pipeline_status(&self.db_pool, request.into_inner().batch_limit)
             .await
-            .map_err(|error| crate::error::internal(error.to_string()))?;
+            .map_err(|error| crate::error::from_error(&error))?;
         let rows = sqlx::query!(
             r#"SELECT foreign_currency AS currency, status AS "status: super::status::CurrencyCoverageStatus",
                       verified_from_date AS "verified_from_date: jiff_sqlx::Date",
@@ -36,7 +36,7 @@ impl EcbService for EcbServiceImpl {
         )
         .fetch_all(&self.db_pool)
         .await
-        .map_err(|error| crate::error::internal(error.to_string()))?;
+        .map_err(crate::error::internal)?;
         let currency_coverage = rows
             .into_iter()
             .map(|row| EcbCurrencyCoverage {

@@ -229,7 +229,7 @@ pub async fn import_profile_blueprint(
     let target = import_target(&request.target_profile_name, &blueprint)?;
     crate::db::migrate_modules(db.pool(), &blueprint.modules)
         .await
-        .map_err(|error| crate::error::internal(error.to_string()))?;
+        .map_err(crate::error::internal)?;
     write_transaction::retry(|| import_attempt(db, &request, actor, &target, &blueprint)).await
 }
 
@@ -3952,7 +3952,7 @@ fn table_id(ids: &HashMap<(bool, String), i64>, global: bool, name: &str) -> Res
 }
 
 fn internal(prefix: &'static str) -> impl FnOnce(sqlx::Error) -> Status {
-    move |error| crate::error::internal(format!("{prefix}: {error}"))
+    move |error| crate::error::internal_with(prefix, error)
 }
 
 

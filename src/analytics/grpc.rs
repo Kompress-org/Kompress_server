@@ -151,6 +151,7 @@ pub(crate) fn analytics_status(error: AnalyticsError) -> Status {
         AnalyticsError::Unavailable(_) => crate::error::unavailable(message),
         AnalyticsError::DeadlineExceeded(_) => crate::error::deadline_exceeded(message),
         AnalyticsError::Internal(_) => crate::error::internal(message),
+        AnalyticsError::Lookup(status) => status,
     }
 }
 

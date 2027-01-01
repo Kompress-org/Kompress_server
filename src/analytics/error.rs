@@ -21,4 +21,8 @@ pub enum AnalyticsError {
     DeadlineExceeded(String),
     #[error("{0}")]
     Internal(String),
+    /// A lookup in the catalog failed. It is recorded already, and its status
+    /// says whether somebody else was in the way.
+    #[error(transparent)]
+    Lookup(tonic::Status),
 }

@@ -20,7 +20,7 @@ pub(crate) fn after(seconds: i64) -> Result<jiff::Timestamp, Status> {
         .checked_add(jiff::SignedDuration::from_secs(seconds))
         .map_err(internal)
 }
-fn internal(error: impl std::fmt::Display) -> Status {
+fn internal(error: impl std::fmt::Display + 'static) -> Status {
     crate::error::internal(error)
 }
 

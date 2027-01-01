@@ -388,6 +388,9 @@ pub enum DependencyError {
         error: String,
     },
     DatabaseError {
+        error: sqlx::Error,
+    },
+    StorageError {
         error: String,
     },
     /// A name in a script matched no link, or a table reached by several.
@@ -411,6 +414,9 @@ impl From<DependencyError> for Status {
                 &[("detail0", format!("{}", error))],
             ),
             DependencyError::DatabaseError { error } => {
+                crate::error::internal_with("Database error", error)
+            }
+            DependencyError::StorageError { error } => {
                 crate::error::internal(format!("Database error: {}", error))
             }
             DependencyError::LinkResolution(error) => error.into(),
@@ -716,9 +722,7 @@ impl DependencyAnalyzer {
         )
         .fetch_one(&mut **tx)
         .await
-        .map_err(|error| DependencyError::DatabaseError {
-            error: error.to_string(),
-        })?;
+        .map_err(|error| DependencyError::DatabaseError { error })?;
 
         let links = sqlx::query_as!(
             RelationshipLink,
@@ -733,9 +737,7 @@ impl DependencyAnalyzer {
         )
         .fetch_all(&mut **tx)
         .await
-        .map_err(|error| DependencyError::DatabaseError {
-            error: error.to_string(),
-        })?;
+        .map_err(|error| DependencyError::DatabaseError { error })?;
 
         for dependency in dependencies {
             let DependencyType::RelatedAggregate {
@@ -791,9 +793,7 @@ impl DependencyAnalyzer {
                 )
                 .fetch_optional(&mut **tx)
                 .await
-                .map_err(|error| DependencyError::DatabaseError {
-                    error: error.to_string(),
-                })?
+                .map_err(|error| DependencyError::DatabaseError { error })?
                 .ok_or_else(|| DependencyError::InvalidTableReference {
                     table_name: dependency.name_in_script.clone(),
                     script_context: crate::i18n::text_args("server-detail-72e9901361b4", &[("v0", format!("{}", dependency.name_in_script))]),
@@ -849,16 +849,14 @@ impl DependencyAnalyzer {
         )
         .execute(&mut **tx)
         .await
-        .map_err(|e| DependencyError::DatabaseError {
-            error: e.to_string(),
-        })?;
+        .map_err(|error| DependencyError::DatabaseError { error })?;
 
         // Insert new dependencies
         for dep in dependencies {
             let resolved = dep
                 .resolved
                 .as_ref()
-                .ok_or_else(|| DependencyError::DatabaseError {
+                .ok_or_else(|| DependencyError::StorageError {
                     error: crate::i18n::text_args(
                         "server-detail-e58d554d677e",
                         &[("v0", format!("{}", dep.name_in_script))],
@@ -866,7 +864,7 @@ impl DependencyAnalyzer {
                 })?;
 
             let value = serde_json::to_value(dep.dependency_type.to_context(&dep.name_in_script))
-                .map_err(|e| DependencyError::DatabaseError {
+                .map_err(|e| DependencyError::StorageError {
                 error: format!("Failed to serialize dependency type: {}", e),
             })?;
             let link_column_id = resolved.link.as_ref().map(|link| link.column_id);
@@ -884,9 +882,7 @@ impl DependencyAnalyzer {
             )
             .execute(&mut **tx)
             .await
-            .map_err(|e| DependencyError::DatabaseError {
-                error: e.to_string(),
-            })?;
+            .map_err(|error| DependencyError::DatabaseError { error })?;
         }
 
         Ok(())

@@ -358,9 +358,7 @@ pub async fn indexer_task(
             command = receiver.recv() => {
                 match command {
                     Some(IndexCommand::RebuildTable { profile_name, table_name, completion }) => {
-                        let result = rebuild_table(&pool, &mut writers, &searcher, &profile_name, &table_name)
-                            .await
-                            .map_err(|error| error.to_string());
+                        let result = rebuild_table(&pool, &mut writers, &searcher, &profile_name, &table_name).await;
                         let _ = completion.send(result);
                     }
                     Some(IndexCommand::RebuildProfile { profile_name, completion }) => {
@@ -371,8 +369,7 @@ pub async fn indexer_task(
                             &searcher,
                             &profile_name,
                         )
-                        .await
-                        .map_err(|error| error.to_string());
+                        .await;
                         let _ = completion.send(result);
                     }
                     Some(_) => debug!("Indexer wake-up received"),
@@ -412,7 +409,7 @@ async fn lock_data_table(
         table_name,
     )
     .await
-    .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    .map_err(anyhow::Error::new)?;
     let source =
         crate::catalog::shared::table_source::load(&mut **tx, resolved.table_definition_id).await?;
     let qualified = source.physical_relation();
@@ -513,7 +510,7 @@ async fn rebuild_table(
         table_name,
     )
     .await
-    .map_err(|error| anyhow::anyhow!(error.to_string()))?
+    .map_err(anyhow::Error::new)?
     .table_name;
     let (qualified, _, _) = lock_profile_tables(&mut tx, profile_name)
         .await?
@@ -586,7 +583,7 @@ async fn rebuild_profile(
     let profile_id =
         crate::catalog::shared::table_resolution::require_data_scope(&mut *tx, profile_name)
             .await
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+            .map_err(anyhow::Error::new)?;
     let tables = lock_profile_tables(&mut tx, profile_name).await?;
 
     writers.close(profile_name).await?;
