@@ -10,26 +10,25 @@ use super::model;
 use crate::column_types::money::{IsoMoney, money_from_decimal, money_to_proto};
 use crate::column_types::stored_decimal::StoredDecimal;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, strum::IntoStaticStr)]
 pub(super) enum AuditAction {
+    #[strum(serialize = "binding_saved")]
     BindingSaved,
+    #[strum(serialize = "imported")]
     Imported,
+    #[strum(serialize = "confirmed")]
     Confirmed,
+    #[strum(serialize = "reversed")]
     Reversed,
+    #[strum(serialize = "reconciled")]
     Reconciled,
+    #[strum(serialize = "duplicate_resolved")]
     DuplicateResolved,
 }
 
 impl AuditAction {
     fn label(self) -> &'static str {
-        match self {
-            Self::BindingSaved => "binding_saved",
-            Self::Imported => "imported",
-            Self::Confirmed => "confirmed",
-            Self::Reversed => "reversed",
-            Self::Reconciled => "reconciled",
-            Self::DuplicateResolved => "duplicate_resolved",
-        }
+        self.into()
     }
 }
 

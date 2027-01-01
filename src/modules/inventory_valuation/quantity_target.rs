@@ -320,10 +320,7 @@ pub(super) async fn adopt(
         &unit,
         adoption.expected_quantity,
     )?;
-    let mode = match adoption.mode {
-        OpeningMode::CreateQuantity => "create_quantity",
-        OpeningMode::AttachExistingQuantity => "attach_existing_quantity",
-    };
+    let mode: &'static str = adoption.mode.into();
     let id: i64 = sqlx::query_scalar!(
         "INSERT INTO stock_targets (schema_id, pool_id, location_key, target_table_id, target_row_id, target_column_id,
              ledger_name, quantity_type, unit, adopted_quantity, opening_mode, adoption_operation_id)
@@ -399,16 +396,10 @@ pub(super) async fn load(
                 "server-712d73b565f3",
             ));
         }
-        let mode = match row.opening_mode.as_str() {
-            "create_quantity" => OpeningMode::CreateQuantity,
-            "attach_existing_quantity" => OpeningMode::AttachExistingQuantity,
-            _ => {
-                return Err(crate::i18n::status(
-                    tonic::Code::DataLoss,
-                    "server-ca1f7b1803da",
-                ));
-            }
-        };
+        let mode: OpeningMode = row
+            .opening_mode
+            .parse()
+            .map_err(|_| crate::i18n::status(tonic::Code::DataLoss, "server-ca1f7b1803da"))?;
         targets.push(Target {
             id: row.id,
             location: serde_json::from_str(&row.location_key).map_err(crate::error::internal)?,

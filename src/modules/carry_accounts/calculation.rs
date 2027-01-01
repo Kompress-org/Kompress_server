@@ -91,9 +91,11 @@ pub(super) fn group(
         .collect())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::IntoStaticStr)]
 pub(super) enum Side {
+    #[strum(serialize = "debit")]
     Debit,
+    #[strum(serialize = "credit")]
     Credit,
 }
 impl Side {
@@ -113,10 +115,7 @@ impl Side {
         }
     }
     pub fn code(self) -> &'static str {
-        match self {
-            Self::Debit => "debit",
-            Self::Credit => "credit",
-        }
+        self.into()
     }
 }
 

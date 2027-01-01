@@ -9,20 +9,19 @@ use crate::digest::sha256_hex;
 
 pub(super) const MAX_REPORT: usize = 512 * 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, strum::IntoStaticStr)]
 pub(in crate::modules::einvoicing) enum Release {
     #[serde(rename = "3.0.22")]
+    #[strum(serialize = "3.0.22")]
     Bis3022,
     #[serde(rename = "3.1.0")]
+    #[strum(serialize = "3.1.0")]
     Bis310,
 }
 
 impl Release {
     pub(super) fn version(self) -> &'static str {
-        match self {
-            Self::Bis3022 => "3.0.22",
-            Self::Bis310 => "3.1.0",
-        }
+        self.into()
     }
 
     pub(super) fn current() -> Result<Self, Status> {

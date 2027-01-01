@@ -104,8 +104,9 @@ pub(super) enum PostingState {
     Reversed,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, strum::EnumString)]
 #[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
 pub(super) enum CalculationState {
     Preparing,
     Ready,
@@ -123,7 +124,9 @@ pub(super) enum CorrectionMode {
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(strum::EnumString, strum::IntoStaticStr)]
 #[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
 pub(super) enum OpeningMode {
     CreateQuantity,
     AttachExistingQuantity,

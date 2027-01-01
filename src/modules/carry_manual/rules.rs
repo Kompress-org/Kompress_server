@@ -14,6 +14,7 @@ use crate::modules::accounting::AccountNumber;
 use crate::modules::accounting::periods::PeriodStatus;
 use common::field_type::AccountingField;
 use std::collections::{BTreeMap, BTreeSet};
+use std::str::FromStr;
 
 use common::proto::kompress::accounting::{
     CarryForwardAllocation, CarryForwardIssue, CarryForwardIssueKind, CarryForwardSource,
@@ -22,6 +23,7 @@ use common::proto::kompress::accounting::{
 };
 use rust_decimal::Decimal;
 use sqlx::{Decode, PgPool, Postgres, Transaction};
+use strum::VariantNames;
 use tonic::Status;
 use uuid::Uuid;
 use jiff_sqlx::ToSqlx;
@@ -54,24 +56,20 @@ pub(crate) const ALLOCATIONS: &str = "carryover_allocations";
 pub(crate) const TABLES: [&str; 3] = [TRANSFERS, LINES, CONDITIONS];
 
 
-const LINE_KINDS: [&str; 2] = ["query", "manual"];
-const GROUP_BYS: [&str; 2] = ["total", "account"];
 const TAKES: [&str; 4] = ["all", "percent", "fixed", "rest"];
-const WHENS: [&str; 3] = ["any", "positive", "negative"];
 const TARGET_MODES: [&str; 3] = ["fixed", "same", "rewrite"];
 const ATTRIBUTES: [&str; 4] = ["account", "class", "side", "currency"];
-const OPERATORS: [&str; 3] = ["is", "under", "not"];
 
 /// Values of the logical column types of the carry-forward tables.
 pub(crate) fn enum_values(kind: AccountingField) -> Option<&'static [&'static str]> {
     match kind {
-        AccountingField::CarryForwardLineKind => Some(&LINE_KINDS),
-        AccountingField::CarryForwardGroupBy => Some(&GROUP_BYS),
+        AccountingField::CarryForwardLineKind => Some(LineKind::VARIANTS),
+        AccountingField::CarryForwardGroupBy => Some(GroupBy::VARIANTS),
         AccountingField::CarryForwardTake => Some(&TAKES),
-        AccountingField::CarryForwardWhen => Some(&WHENS),
+        AccountingField::CarryForwardWhen => Some(When::VARIANTS),
         AccountingField::CarryForwardTargetMode => Some(&TARGET_MODES),
         AccountingField::CarryForwardAttribute => Some(&ATTRIBUTES),
-        AccountingField::CarryForwardOperator => Some(&OPERATORS),
+        AccountingField::CarryForwardOperator => Some(Operator::VARIANTS),
         AccountingField::Account
         | AccountingField::Accounting
         | AccountingField::AccountGroup
@@ -94,15 +92,19 @@ pub(crate) fn enum_values(kind: AccountingField) -> Option<&'static [&'static st
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::EnumString, strum::VariantNames)]
 enum LineKind {
+    #[strum(serialize = "query")]
     Query,
+    #[strum(serialize = "manual")]
     Manual,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::EnumString, strum::IntoStaticStr)]
 enum Side {
+    #[strum(serialize = "debit")]
     Debit,
+    #[strum(serialize = "credit")]
     Credit,
 }
 
@@ -133,12 +135,15 @@ impl Record {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::EnumString, strum::VariantNames)]
 enum Operator {
+    #[strum(serialize = "is")]
     Is,
     /// The account or any of its subaccounts.
+    #[strum(serialize = "under")]
     Under,
     /// Excludes; for an account, also its subaccounts.
+    #[strum(serialize = "not")]
     Not,
 }
 
@@ -180,11 +185,13 @@ impl Condition {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::EnumString, strum::VariantNames)]
 enum GroupBy {
     /// One sum of every matched account.
+    #[strum(serialize = "total")]
     Total,
     /// Each matched account on its own.
+    #[strum(serialize = "account")]
     Account,
 }
 
@@ -199,10 +206,13 @@ enum Take {
 }
 
 /// Condition on the sign of what a group holds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::EnumString, strum::VariantNames)]
 enum When {
+    #[strum(serialize = "any")]
     Any,
+    #[strum(serialize = "positive")]
     Positive,
+    #[strum(serialize = "negative")]
     Negative,
 }
 
@@ -558,33 +568,23 @@ fn present(text: Option<String>) -> Option<String> {
     text.filter(|value| !value.trim().is_empty())
 }
 
-fn parse_choice<T: Copy>(
+fn parse_choice<T: FromStr + VariantNames>(
     id: i64,
     column: &str,
     value: &str,
-    choices: &[(&str, T)],
 ) -> Result<T, Status> {
-    choices
-        .iter()
-        .find(|(name, _)| *name == value)
-        .map(|(_, choice)| *choice)
-        .ok_or_else(|| {
-            let names = choices
-                .iter()
-                .map(|(name, _)| *name)
-                .collect::<Vec<_>>()
-                .join(", ");
-            crate::i18n::status_args(
-                tonic::Code::InvalidArgument,
-                "server-template-54765ceb60d2",
-                &[
-                    ("v0", format!("{}", id)),
-                    ("v1", format!("{}", column)),
-                    ("v2", format!("{}", value)),
-                    ("v3", format!("{}", names)),
-                ],
-            )
-        })
+    value.parse().map_err(|_| {
+        crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-54765ceb60d2",
+            &[
+                ("v0", format!("{}", id)),
+                ("v1", format!("{}", column)),
+                ("v2", format!("{}", value)),
+                ("v3", T::VARIANTS.join(", ")),
+            ],
+        )
+    })
 }
 
 fn parse_take(
@@ -637,27 +637,20 @@ fn parse_condition(
             ("detail1", format!("{}", what)),
         ],
     );
-    let operator = match operator {
-        "is" => Operator::Is,
-        "under" => Operator::Under,
-        "not" => Operator::Not,
-        other => {
-            return Err(refuse(&format!(
-                "unknown operator '{other}'; use is, under or not"
-            )));
-        }
-    };
+    let operator: Operator = operator.parse().map_err(|_| {
+        refuse(&format!(
+            "unknown operator '{operator}'; use is, under or not"
+        ))
+    })?;
     let value = value.trim();
     let test = match attribute {
         "account" => Test::Account(parsed_number(value, "value")?),
         "class" => Test::Class(
             StatementClass::parse(value).ok_or_else(|| refuse("a class is A, P, N or V"))?,
         ),
-        "side" => Test::Side(match value {
-            "debit" => Side::Debit,
-            "credit" => Side::Credit,
-            _ => return Err(refuse("a side is debit or credit")),
-        }),
+        "side" => Test::Side(
+            value.parse().map_err(|_| refuse("a side is debit or credit"))?,
+        ),
         "currency" => {
             let currency = value.to_ascii_uppercase();
             crate::column_types::money::require_iso_currency_code(&currency)
@@ -729,28 +722,9 @@ fn parse_line(
             ("detail1", format!("{}", what)),
         ],
     );
-    let kind = parse_choice(
-        id,
-        "kind",
-        row.kind.trim(),
-        &[("query", LineKind::Query), ("manual", LineKind::Manual)],
-    )?;
-    let group_by = parse_choice(
-        id,
-        "group_by",
-        row.group_by.trim(),
-        &[("total", GroupBy::Total), ("account", GroupBy::Account)],
-    )?;
-    let when = parse_choice(
-        id,
-        "when_sign",
-        row.when.trim(),
-        &[
-            ("any", When::Any),
-            ("positive", When::Positive),
-            ("negative", When::Negative),
-        ],
-    )?;
+    let kind: LineKind = parse_choice(id, "kind", row.kind.trim())?;
+    let group_by: GroupBy = parse_choice(id, "group_by", row.group_by.trim())?;
+    let when: When = parse_choice(id, "when_sign", row.when.trim())?;
     let target = match (
         row.target_mode.trim(),
         row.target_account,
@@ -2420,7 +2394,7 @@ async fn post_allocations(
                                             conversion_table_definition_id, posting_date)
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id",
                 relations.schema_id(), journal, i32::try_from(index + 1).map_err(crate::error::internal)?,
-                *account, match side { Side::Debit => "debit", Side::Credit => "credit" },
+                *account, <&'static str>::from(side),
                 *amount.amount(), description,
                 original.map(|money| money.currency().iso_alpha_code),
                 original.map(|money| *money.amount()),
@@ -4038,6 +4012,33 @@ mod tests {
             counter_account: None,
             rewrite_from: rewrite.map(str::to_string),
         }
+    }
+
+    #[test]
+    fn line_choices_are_offered_and_listed_when_refused() {
+        for (field, names) in [
+            (AccountingField::CarryForwardLineKind, &["query", "manual"][..]),
+            (AccountingField::CarryForwardGroupBy, &["total", "account"][..]),
+            (AccountingField::CarryForwardWhen, &["any", "positive", "negative"][..]),
+            (AccountingField::CarryForwardOperator, &["is", "under", "not"][..]),
+        ] {
+            assert_eq!(enum_values(field).unwrap(), names);
+        }
+        let refused = LineRow {
+            when: "Positive".into(),
+            ..row("all", None, "fixed", Some(&["411"]), None)
+        };
+        let error = parse(refused, vec![under(&["311"])]).unwrap_err();
+        assert_eq!(error.code(), tonic::Code::InvalidArgument);
+        assert!(error.message().contains("any, positive, negative"), "{error}");
+
+        let error = parse_condition(1, "account", "below", "311").unwrap_err();
+        assert!(error.message().contains("unknown operator 'below'"), "{error}");
+        for (name, side) in [("debit", Side::Debit), ("credit", Side::Credit)] {
+            assert_eq!(parse_condition(1, "side", "is", name).unwrap().test, Test::Side(side));
+            assert_eq!(<&str>::from(side), name);
+        }
+        assert!(parse_condition(1, "side", "is", "Debit").is_err());
     }
 
     #[test]

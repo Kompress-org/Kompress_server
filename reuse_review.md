@@ -19,7 +19,7 @@ No Cargo builds/checks, linters, formatters, existing tests, dependency fetching
 
 | Item | Priority | Personal review target |
 | --- | --- | --- |
-| S01 | P1 | Handwritten Scheme safety parser still precedes Steel AST validation |
+| S01 | P1 | **DONE** — Handwritten Scheme safety parser still precedes Steel AST validation |
 | S02 | P1 | Shared validation crate and server disagree on character semantics |
 | S03 | P1 | SQLx PostgreSQL NUMERIC protocol reimplemented for exact decoding |
 | S04 | P1 | **TODO** — SQL errors converted to strings and reparsed to decide retries |
@@ -79,7 +79,9 @@ No Cargo builds/checks, linters, formatters, existing tests, dependency fetching
 
 ## Findings
 
-### S01 — P1 / Confirmed / LIBRARY ALARM: handwritten Scheme parser alongside Steel's parser
+### S01 — P1 / Confirmed / LIBRARY ALARM: handwritten Scheme parser alongside Steel's parser — **DONE**
+
+**Status (2027-01-01):** `safety.rs` reads scripts with Steel's `Parser::parse_without_lowering`, as the engine does before expansion. The list of refused forms and the expanded-AST allowlist are unchanged.
 
 **Read:** [steel/sandbox/safety.rs](src/steel/sandbox/safety.rs), lines 1–229; [table_script/operations/post.rs](src/table_script/operations/post.rs), lines 52–101. Compare [steel/sandbox/whitelist.rs](src/steel/sandbox/whitelist.rs), lines 299–405, and [steel/decimal_transform.rs](src/steel/decimal_transform.rs), lines 1–83.
 

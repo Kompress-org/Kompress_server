@@ -1,6 +1,6 @@
 // src/auth/handlers/login.rs
 use crate::auth::audit::{self, AuthEvent, AuthEventRecord};
-use crate::auth::identity::verify_password;
+use crate::auth::identity::{check_password_length, verify_password};
 use crate::auth::rbac;
 use crate::db::PgPool;
 use common::proto::kompress::auth::{
@@ -44,6 +44,18 @@ pub async fn login(
             .actor_name(identifier.as_str())
             .detail(detail)
     };
+
+    // Answered before the account is looked up, so that the different reply
+    // does not tell whether the account exists.
+    if let Err(error) = check_password_length(&request.password) {
+        audit::failed(
+            pool,
+            AuthEvent::LoginFailed,
+            refused("Password is over the length limit"),
+        )
+        .await;
+        return Err(super::password_error(error));
+    }
 
     let mut users = sqlx::query_as!(
         LoginUser,

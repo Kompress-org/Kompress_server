@@ -8,8 +8,13 @@ pub mod sessions;
 pub mod timezone;
 pub mod users;
 
-fn password_error(error: crate::auth::identity::PasswordError) -> tonic::Status {
+pub(crate) fn password_error(error: crate::auth::identity::PasswordError) -> tonic::Status {
     match error {
+        crate::auth::identity::PasswordError::TooLong => crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-3d80733d3d2f",
+            &[("v0", common::password::MAX_PASSWORD_BYTES.to_string())],
+        ),
         crate::auth::identity::PasswordError::Busy => {
             crate::i18n::status(tonic::Code::ResourceExhausted, "server-c97aa3201ce8")
         }

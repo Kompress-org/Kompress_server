@@ -3,42 +3,34 @@ use tonic::Status;
 
 use crate::capabilities::contracts::{ColumnRole, ModuleColumnRole};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, strum::EnumString, strum::IntoStaticStr)]
+#[strum(const_into_str)]
 pub(crate) enum AccountingColumnRole {
+    #[strum(serialize = "name")]
     Name,
+    #[strum(serialize = "tax_point_date")]
     TaxPointDate,
+    #[strum(serialize = "accounting_amount")]
     AccountingAmount,
+    #[strum(serialize = "account")]
     Account,
+    #[strum(serialize = "debit")]
     Debit,
+    #[strum(serialize = "credit")]
     Credit,
 }
 
 impl AccountingColumnRole {
     pub(crate) fn parse(name: &str) -> Result<Self, Status> {
-        match name {
-            "name" => Ok(Self::Name),
-            "tax_point_date" => Ok(Self::TaxPointDate),
-            "accounting_amount" => Ok(Self::AccountingAmount),
-            "account" => Ok(Self::Account),
-            "debit" => Ok(Self::Debit),
-            "credit" => Ok(Self::Credit),
-            _ => Err(crate::i18n::status_args(
-                tonic::Code::InvalidArgument,
-                "server-template-a4703463f542",
-                &[("v0", name.to_string())],
-            )),
-        }
+        name.parse().map_err(|_| crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-a4703463f542",
+            &[("v0", name.to_string())],
+        ))
     }
 
     pub(crate) const fn name(self) -> &'static str {
-        match self {
-            Self::Name => "name",
-            Self::TaxPointDate => "tax_point_date",
-            Self::AccountingAmount => "accounting_amount",
-            Self::Account => "account",
-            Self::Debit => "debit",
-            Self::Credit => "credit",
-        }
+        self.into_str()
     }
 }
 

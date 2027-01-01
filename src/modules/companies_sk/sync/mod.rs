@@ -13,46 +13,37 @@ use std::{
 const CHECK_EVERY: Duration = Duration::from_secs(300);
 const SYNC_EVERY: Duration = Duration::from_secs(3600);
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, strum::IntoStaticStr)]
 enum Feed {
+    #[strum(serialize = "rpo")]
     Rpo,
+    #[strum(serialize = "vat")]
     Vat,
+    #[strum(serialize = "tax")]
     Tax,
 }
 impl Feed {
     fn as_str(self) -> &'static str {
-        match self {
-            Self::Rpo => "rpo",
-            Self::Vat => "vat",
-            Self::Tax => "tax",
-        }
+        self.into()
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::EnumString, strum::IntoStaticStr)]
+#[strum(parse_err_ty = anyhow::Error, parse_err_fn = unknown_step)]
 pub(super) enum SyncStep {
+    #[strum(serialize = "full_export")]
     FullExport,
+    #[strum(serialize = "daily_files")]
     DailyFiles,
+    #[strum(serialize = "tax_list")]
     TaxList,
 }
 impl SyncStep {
     pub(super) fn as_str(self) -> &'static str {
-        match self {
-            Self::FullExport => "full_export",
-            Self::DailyFiles => "daily_files",
-            Self::TaxList => "tax_list",
-        }
+        self.into()
     }
 }
-impl std::str::FromStr for SyncStep {
-    type Err = anyhow::Error;
-    fn from_str(text: &str) -> Result<Self> {
-        match text {
-            "full_export" => Ok(Self::FullExport),
-            "daily_files" => Ok(Self::DailyFiles),
-            "tax_list" => Ok(Self::TaxList),
-            _ => anyhow::bail!("Unknown company sync step: {text}"),
-        }
-    }
+fn unknown_step(text: &str) -> anyhow::Error {
+    anyhow::anyhow!("Unknown company sync step: {text}")
 }
 async fn progress(pool: &PgPool, feed: Feed, step: SyncStep, done: i32, total: i32) {
     if let Err(error) = sqlx::query("INSERT INTO sk_sync (feed, progress_step, progress_done, progress_total) VALUES ($1, $2, $3, $4) ON CONFLICT (feed) DO UPDATE SET progress_step = EXCLUDED.progress_step, progress_done = EXCLUDED.progress_done, progress_total = EXCLUDED.progress_total, progress_at = now()")
@@ -200,7 +191,8 @@ mod tests {
         for step in [SyncStep::FullExport, SyncStep::DailyFiles, SyncStep::TaxList] {
             assert_eq!(step.as_str().parse::<SyncStep>().unwrap(), step);
         }
-        assert!("unknown".parse::<SyncStep>().is_err());
+        let error = "unknown".parse::<SyncStep>().unwrap_err();
+        assert_eq!(error.to_string(), "Unknown company sync step: unknown");
         assert!("".parse::<SyncStep>().is_err());
     }
 }

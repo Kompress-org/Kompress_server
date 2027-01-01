@@ -4,14 +4,17 @@ use thiserror::Error;
 use super::{CurrencyCode, DirectQuote};
 use crate::column_types::money::IsoMoney;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::IntoStaticStr)]
 pub enum DirectConversionContext {
+    #[strum(serialize = "ordinary_transaction")]
     OrdinaryTransaction {
         transaction_date: Date,
     },
+    #[strum(serialize = "financial_statement")]
     FinancialStatement {
         statement_date: Date,
     },
+    #[strum(serialize = "specific_publication_date")]
     SpecificPublicationDate {
         basis_date: Date,
         publication_date: Date,
@@ -28,11 +31,7 @@ impl DirectConversionContext {
     }
 
     pub fn database_name(self) -> &'static str {
-        match self {
-            Self::OrdinaryTransaction { .. } => "ordinary_transaction",
-            Self::FinancialStatement { .. } => "financial_statement",
-            Self::SpecificPublicationDate { .. } => "specific_publication_date",
-        }
+        self.into()
     }
 }
 
@@ -50,10 +49,13 @@ pub struct OfficialRateObservation {
     pub source_endpoint: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, strum::IntoStaticStr)]
 pub enum ConversionRate {
+    #[strum(serialize = "same_currency")]
     SameCurrency,
+    #[strum(serialize = "official")]
     Official(OfficialRateObservation),
+    #[strum(serialize = "saved_custom")]
     SavedCustom(super::CustomRateObservation),
 }
 
@@ -131,11 +133,7 @@ impl DirectConversion {
         }
     }
     pub fn determination_method(&self) -> &'static str {
-        match self.rate {
-            ConversionRate::SameCurrency => "same_currency",
-            ConversionRate::Official(_) => "official",
-            ConversionRate::SavedCustom(_) => "saved_custom",
-        }
+        (&self.rate).into()
     }
 }
 

@@ -20,8 +20,21 @@ use crate::script_support::link_resolution::{LinkResolutionError, LinkResolver, 
 #[cfg(test)]
 mod tests {
     use super::{
-        DependencyAnalyzer, DependencyType, RelationshipLink, resolve_anchored_relationship_path,
+        DependencyAnalyzer, DependencyKind, DependencyType, RelationshipLink,
+        resolve_anchored_relationship_path,
     };
+
+    #[test]
+    fn dependency_kinds_keep_their_stored_names() {
+        for (kind, name) in [
+            (DependencyKind::ColumnAccess, "column_access"),
+            (DependencyKind::LedgerEffect, "quantity_effect"),
+            (DependencyKind::RelatedAggregate, "related_aggregate"),
+        ] {
+            assert_eq!(kind.as_str(), name);
+            assert_eq!(name.parse::<DependencyKind>().unwrap(), kind);
+        }
+    }
 
     #[test]
     fn resolves_general_fk_path_through_required_anchor() {
@@ -210,23 +223,22 @@ impl Dependency {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[derive(strum::IntoStaticStr)]
 #[serde(rename_all = "snake_case")]
 #[sqlx(type_name = "text", rename_all = "snake_case", no_pg_array)]
+#[strum(serialize_all = "snake_case")]
 pub enum DependencyKind {
     ColumnAccess,
     #[serde(rename = "quantity_effect")]
     #[sqlx(rename = "quantity_effect")]
+    #[strum(serialize = "quantity_effect")]
     LedgerEffect,
     RelatedAggregate,
 }
 
 impl DependencyKind {
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::ColumnAccess => "column_access",
-            Self::LedgerEffect => "quantity_effect",
-            Self::RelatedAggregate => "related_aggregate",
-        }
+        self.into()
     }
 }
 

@@ -41,33 +41,27 @@ pub(super) struct Manifest {
 
 /// How a shop field value becomes an ERP column value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(strum::EnumString, strum::IntoStaticStr, strum::VariantNames)]
 pub(super) enum Conversion {
+    #[strum(serialize = "direct")]
     Direct,
+    #[strum(serialize = "cents")]
     Cents,
+    #[strum(serialize = "record_link")]
     RecordLink,
 }
 
 impl Conversion {
-    pub const VALUES: &'static [&'static str] = &["direct", "cents", "record_link"];
+    pub const VALUES: &'static [&'static str] = <Self as strum::VariantNames>::VARIANTS;
 
     pub fn parse(value: &str) -> Result<Self, Status> {
-        match value {
-            "direct" => Ok(Self::Direct),
-            "cents" => Ok(Self::Cents),
-            "record_link" => Ok(Self::RecordLink),
-            _ => Err(crate::i18n::status(
-                tonic::Code::InvalidArgument,
-                "server-9148c517b7c7",
-            )),
-        }
+        value
+            .parse()
+            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-9148c517b7c7"))
     }
 
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Direct => "direct",
-            Self::Cents => "cents",
-            Self::RecordLink => "record_link",
-        }
+        self.into()
     }
 }
 

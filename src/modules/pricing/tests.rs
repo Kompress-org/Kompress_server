@@ -431,6 +431,28 @@ fn domain_choices_reject_unknown_values_instead_of_using_display_labels() {
 }
 
 #[test]
+fn stored_choices_keep_their_names_in_text_and_snapshots() {
+    assert_eq!(Publication::VALUES, ["draft", "published", "retired"]);
+    assert_eq!(SelectionStrategy::VALUES, ["customer_then_quantity"]);
+    assert_eq!(MissingPricePolicy::VALUES, ["allow_manual", "require_match"]);
+    assert_eq!(ManualPricePolicy::VALUES, ["allowed", "forbidden"]);
+    assert_eq!(PriceOrigin::VALUES, ["rule", "manual", "retained"]);
+    for name in Publication::VALUES {
+        let publication = Publication::parse(name).unwrap();
+        assert_eq!(publication.as_str(), *name);
+        assert_eq!(serde_json::to_value(publication).unwrap(), *name);
+    }
+    for name in PriceOrigin::VALUES {
+        let origin = PriceOrigin::parse(name).unwrap();
+        assert_eq!(origin.as_str(), *name);
+        assert_eq!(serde_json::to_value(origin).unwrap(), *name);
+    }
+    let refused = Publication::parse("PUBLISHED").unwrap_err();
+    assert_eq!(refused.code(), Code::InvalidArgument);
+    assert!(refused.message().contains("Publication"), "{refused}");
+}
+
+#[test]
 fn customer_list_assignment_is_dated_and_falls_back_only_when_unassigned() {
     let assignments = vec![CustomerAssignment {
         id: 1,

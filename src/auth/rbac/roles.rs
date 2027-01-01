@@ -21,28 +21,23 @@ pub const BUILT_IN_ROLES: [&str; 3] = [SUPERADMIN, ADMIN, GUEST];
 /// would silently lose its inherited grants and denials.
 pub const MAX_INHERITANCE_STEPS: usize = 9;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::EnumString, strum::IntoStaticStr)]
 pub enum RoleKind {
+    #[strum(serialize = "structural")]
     Structural,
+    #[strum(serialize = "data")]
     Data,
 }
 
 impl RoleKind {
     pub fn as_str(self) -> &'static str {
-        match self {
-            RoleKind::Structural => "structural",
-            RoleKind::Data => "data",
-        }
+        self.into()
     }
 
     pub fn parse(value: &str) -> Result<Self, AuthError> {
-        match value {
-            "structural" => Ok(RoleKind::Structural),
-            "data" => Ok(RoleKind::Data),
-            other => Err(AuthError::ConfigError(format!(
-                "Unknown role kind '{other}'"
-            ))),
-        }
+        value
+            .parse()
+            .map_err(|_| AuthError::ConfigError(format!("Unknown role kind '{value}'")))
     }
 }
 

@@ -7,4 +7,4 @@
 pub mod password;
 pub mod rate_limit;
 
-pub use password::{PasswordError, hash_password, verify_password};
+pub use password::{PasswordError, check_password_length, hash_password, verify_password};

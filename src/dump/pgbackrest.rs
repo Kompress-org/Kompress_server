@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
-use tokio::io::AsyncWriteExt;
 use tonic::Status;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -128,7 +127,7 @@ impl PgBackRestConfig {
             .await
             .map_err(crate::error::internal)?;
         let bytes = serde_json::to_vec_pretty(&settings).map_err(crate::error::internal)?;
-        atomic_write(&self.directory.join("settings.json"), &bytes)
+        atomic_write(self.directory.join("settings.json"), bytes)
             .await
             .map_err(crate::error::internal)?;
         self.settings = settings;
@@ -227,7 +226,7 @@ impl PgBackRestConfig {
             socket,
         );
         let setup_path = self.directory.join("pgbackrest.setup.conf");
-        atomic_write(&setup_path, config.as_bytes())
+        atomic_write(setup_path.clone(), config.into_bytes())
             .await
             .map_err(|error| error.to_string())?;
         let prepared = async {
@@ -424,25 +423,8 @@ fn executable(binary: &str) -> Result<String, String> {
     Err("pgBackRest is not installed or executable on the server. Install it on the server host, then retry setup.".into())
 }
 
-async fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-    let result = async {
-        let mut file = tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temporary)
-            .await?;
-        file.write_all(bytes).await?;
-        file.sync_all().await?;
-        drop(file);
-        tokio::fs::rename(&temporary, path).await
-    }
-    .await;
-    if result.is_err() {
-        let _ = tokio::fs::remove_file(&temporary).await;
-    }
-    result
+async fn atomic_write(path: PathBuf, bytes: Vec<u8>) -> std::io::Result<()> {
+    tokio::task::spawn_blocking(move || common::atomic_file::write_private(&path, &bytes)).await?
 }
 
 #[cfg(test)]
@@ -492,5 +474,49 @@ mod tests {
         assert_eq!(original, loaded);
         assert!(loaded.validate().is_ok());
         assert_eq!(Settings::from_request(loaded.response()).unwrap(), original);
+    }
+
+    #[tokio::test]
+    async fn saved_settings_replace_the_previous_file_and_stay_private() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = PgBackRestConfig {
+            settings: settings(),
+            binary: "pgbackrest".into(),
+            config_path: directory.path().join("pgbackrest.conf"),
+            directory: directory.path().to_path_buf(),
+            postgres_binary_dir: None,
+        };
+        config.save(settings()).await.unwrap();
+        let mut changed = settings();
+        changed.retention_full = 7;
+        config.save(changed.clone()).await.unwrap();
+
+        let path = directory.path().join("settings.json");
+        let saved: Settings = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved, changed);
+        let mode = std::fs::metadata(path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn saving_replaces_a_link_and_leaves_the_settings_behind_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("elsewhere.json");
+        std::fs::write(&target, "not ours").unwrap();
+        let path = directory.path().join("settings.json");
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        let mut config = PgBackRestConfig {
+            settings: settings(),
+            binary: "pgbackrest".into(),
+            config_path: directory.path().join("pgbackrest.conf"),
+            directory: directory.path().to_path_buf(),
+            postgres_binary_dir: None,
+        };
+        config.save(settings()).await.unwrap();
+        assert!(!path.is_symlink());
+        assert_eq!(std::fs::read_to_string(target).unwrap(), "not ours");
+        let saved: Settings = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved, settings());
     }
 }
