@@ -81,7 +81,7 @@ fn assert_ecb_immutability_error(error: sqlx::Error) {
 #[ignore = "calls the live ECB data API"]
 async fn live_ecb_response_matches_the_import_contract() {
     let rate_date = date(2025, 1, 2);
-    let response = common::http_client::builder()
+    let response = common::http_client::http1_builder()
         .build()
         .expect("HTTP client must build")
         .get(ECB_DATA_ENDPOINT)
