@@ -1,12 +1,12 @@
-use super::{download, progress, push_reference, Feed, SyncStep};
+use super::{download, progress, Feed, SyncStep};
 use anyhow::{Context, Result, bail};
 use common::company_registry::RecordError;
 use common::proto::kompress::companies::CompanyDetails;
 use flate2::read::GzDecoder;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
-use quick_xml::{Reader, events::Event};
 use reqwest::Client;
+use serde::Deserialize;
 use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 use sqlx::{Connection, PgConnection, PgPool, Postgres, QueryBuilder};
@@ -86,41 +86,28 @@ struct Listing {
     keys: Vec<String>,
     next: Option<String>,
 }
+#[derive(Deserialize)]
+struct ListBucketResult {
+    #[serde(rename = "Contents", default)]
+    contents: Vec<Contents>,
+    #[serde(rename = "IsTruncated", default)]
+    is_truncated: String,
+    #[serde(rename = "NextContinuationToken")]
+    next: Option<String>,
+}
+#[derive(Deserialize)]
+struct Contents {
+    #[serde(rename = "Key", default)]
+    key: String,
+}
 fn parse_listing(input: impl BufRead) -> Result<Listing> {
-    let mut reader = Reader::from_reader(input);
-    let mut buffer = Vec::new();
-    let mut field = String::new();
-    let mut text = String::new();
-    let mut keys = Vec::new();
-    let mut next = None;
-    let mut truncated = false;
-    loop {
-        match reader.read_event_into(&mut buffer)? {
-            Event::Start(e) => {
-                field = e.local_name().to_string();
-                text.clear();
-            }
-            Event::Text(e) => text.push_str(&e.xml11_content()),
-            Event::GeneralRef(e) => push_reference(&mut text, &e)?,
-            Event::End(_) => {
-                match field.as_str() {
-                    "Key" => {
-                        if key(&text).is_some() {
-                            keys.push(text.clone());
-                        }
-                    }
-                    "IsTruncated" => truncated = text.trim() == "true",
-                    "NextContinuationToken" => next = Some(text.clone()),
-                    _ => {}
-                }
-                field.clear();
-                text.clear();
-            }
-            Event::Eof => break,
-            _ => {}
-        }
-        buffer.clear();
-    }
+    let ListBucketResult { contents, is_truncated, next } = quick_xml::de::from_reader(input)?;
+    let truncated = is_truncated.trim() == "true";
+    let keys = contents
+        .into_iter()
+        .filter(|entry| key(&entry.key).is_some())
+        .map(|entry| entry.key)
+        .collect();
     if truncated && next.as_ref().is_none_or(|s| s.is_empty()) {
         bail!("Truncated S3 listing has no continuation token");
     }
@@ -548,6 +535,41 @@ mod tests {
         );
         assert!(key("batch-daily/actual_2026-11-07.json.gz").is_some());
         assert!(key("batch-init/init_2026-11-07_1.json.gz").is_none());
+    }
+    #[test]
+    fn listing_reads_only_object_keys_and_ignores_a_final_token() {
+        let xml = br#"<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+            <Key>batch-init/init_2026-11-07_list.txt</Key>
+            <Contents><Key>batch-daily&#47;actual_2026-11-07.json.gz</Key></Contents>
+            <Contents><Key>batch-daily/actual_2026-11-08.json.gz</Key></Contents>
+            <IsTruncated>false</IsTruncated>
+            <NextContinuationToken>unused</NextContinuationToken>
+        </ListBucketResult>"#;
+        let page = parse_listing(&xml[..]).unwrap();
+        assert_eq!(
+            page.keys,
+            ["batch-daily/actual_2026-11-07.json.gz", "batch-daily/actual_2026-11-08.json.gz"]
+        );
+        assert_eq!(page.next, None);
+
+        for xml in [
+            "<ListBucketResult/>",
+            "<ListBucketResult><IsTruncated>1</IsTruncated></ListBucketResult>",
+        ] {
+            let empty = parse_listing(xml.as_bytes()).unwrap();
+            assert!(empty.keys.is_empty());
+            assert_eq!(empty.next, None);
+        }
+    }
+    #[test]
+    fn truncated_listing_requires_a_nonempty_token() {
+        for token in ["", "<NextContinuationToken/>"] {
+            let xml = format!(
+                "<ListBucketResult><IsTruncated> true </IsTruncated>{token}</ListBucketResult>"
+            );
+            let error = parse_listing(xml.as_bytes()).err().unwrap();
+            assert_eq!(error.to_string(), "Truncated S3 listing has no continuation token");
+        }
     }
     fn gzip(text: &str) -> Vec<u8> {
         let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
