@@ -22,121 +22,6 @@ const MAX_VALUE_CHARS: usize = 200;
 /// `xsi:schemaLocation` and the like describe the document, not its data.
 const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 
-/// What a consumer of the parser accepts as a document.
-pub(crate) struct Rules {
-    pub max_bytes: usize,
-    pub max_depth: usize,
-    pub max_elements: usize,
-    pub namespaces: Namespaces,
-    pub declarations: Declarations,
-    pub conformance: Conformance,
-}
-
-/// The namespaces the elements of a document may be in.
-#[derive(Clone, Copy)]
-pub(crate) enum Namespaces {
-    Any,
-    /// The root is in one of these, and all other elements are in the same
-    /// one as the root.
-    OneOf(&'static [&'static str]),
-}
-
-/// What happens to the value of an `xmlns` declaration, which is only ever
-/// compared as it is written.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Declarations {
-    /// It is not looked at, so a broken entity in it goes unnoticed.
-    Skipped,
-    /// It has to be readable like the value of any other attribute.
-    Checked,
-}
-
-/// What becomes of a document with a mistake it can still be read with.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Conformance {
-    /// It is refused.
-    Strict,
-    /// Characters XML cannot carry are kept, and an attribute whose prefix
-    /// is not declared is left out.
-    Tolerant,
-}
-
-impl Conformance {
-    fn carried(self, value: &str, place: &str) -> Result<(), XmlError> {
-        match self {
-            Self::Strict => carried(value, place),
-            Self::Tolerant => Ok(()),
-        }
-    }
-}
-
-/// The rules of every consumer that has none of its own.
-const RULES: Rules = Rules {
-    max_bytes: MAX_DOCUMENT_BYTES,
-    max_depth: MAX_DEPTH,
-    max_elements: MAX_ELEMENTS,
-    namespaces: Namespaces::Any,
-    declarations: Declarations::Skipped,
-    conformance: Conformance::Strict,
-};
-
-/// Why a document was refused. A consumer with messages of its own picks
-/// them by the variant.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum XmlError {
-    #[error("the document is empty or too large")]
-    Empty,
-    #[error("the document is empty or too large")]
-    TooLarge,
-    #[error("the document is nested too deeply or too large")]
-    TooComplex,
-    #[error("{place} holds the character U+{code:04X}, which XML cannot carry")]
-    Forbidden { place: String, code: u32 },
-    /// What the XML reader itself reports.
-    #[error("{0}")]
-    Syntax(String),
-    #[error("a name is not UTF-8")]
-    NameNotUtf8,
-    #[error("namespace prefix '{0}' is not declared")]
-    UndeclaredPrefix(String),
-    #[error("an element has no namespace")]
-    NoNamespace,
-    #[error("namespace '{0}' is not accepted")]
-    UnacceptedNamespace(String),
-    #[error("the elements are in more than one namespace")]
-    MixedNamespaces,
-    #[error("an end tag has no start")]
-    UnmatchedEnd,
-    #[error("text outside the root element")]
-    TextOutsideRoot,
-    #[error("CDATA outside the root element")]
-    CdataOutsideRoot,
-    #[error("a reference outside the root element")]
-    ReferenceOutsideRoot,
-    #[error("unknown entity '{0}'")]
-    UnknownEntity(String),
-    #[error("DOCTYPE is not accepted")]
-    Doctype,
-    #[error("only UTF-8 documents are accepted")]
-    NotUtf8,
-    #[error("the document ends inside an element")]
-    Unclosed,
-    #[error("the document has no root element")]
-    NoRoot,
-    #[error("the document has two root elements")]
-    TwoRoots,
-}
-
-impl From<XmlError> for Status {
-    fn from(error: XmlError) -> Self {
-        invalid_document(error.to_string())
-    }
-}
-
-fn syntax(error: impl std::fmt::Display) -> XmlError {
-    XmlError::Syntax(error.to_string())
-}
-
 #[derive(Clone, Debug, Default)]
 pub(crate) struct XmlName {
     pub namespace: Option<String>,
@@ -205,13 +90,13 @@ pub(super) fn forbidden(value: &str) -> Option<char> {
 }
 
 /// Refuses a value with a character XML cannot carry, naming where it is.
-pub(super) fn carried(value: &str, place: &str) -> Result<(), XmlError> {
+pub(super) fn carried(value: &str, place: &str) -> Result<(), Status> {
     match forbidden(value) {
         None => Ok(()),
-        Some(character) => Err(XmlError::Forbidden {
-            place: place.to_owned(),
-            code: u32::from(character),
-        }),
+        Some(character) => Err(invalid_document(format!(
+            "{place} holds the character U+{:04X}, which XML cannot carry",
+            u32::from(character)
+        ))),
     }
 }
 
@@ -223,19 +108,20 @@ fn join(path: &str, step: &str) -> String {
     }
 }
 
-fn utf8(bytes: &[u8]) -> Result<String, XmlError> {
+fn utf8(bytes: &[u8]) -> Result<String, Status> {
     std::str::from_utf8(bytes)
         .map(str::to_owned)
-        .map_err(|_| XmlError::NameNotUtf8)
+        .map_err(|_| invalid_document("a name is not UTF-8"))
 }
 
-fn namespace(resolved: ResolveResult<'_>) -> Result<Option<String>, XmlError> {
+fn namespace(resolved: ResolveResult<'_>) -> Result<Option<String>, Status> {
     match resolved {
         ResolveResult::Unbound => Ok(None),
         ResolveResult::Bound(namespace) => utf8(namespace.as_ref()).map(Some),
-        ResolveResult::Unknown(prefix) => Err(XmlError::UndeclaredPrefix(
-            String::from_utf8_lossy(&prefix).into_owned(),
-        )),
+        ResolveResult::Unknown(prefix) => Err(invalid_document(format!(
+            "namespace prefix '{}' is not declared",
+            String::from_utf8_lossy(&prefix)
+        ))),
     }
 }
 
@@ -243,8 +129,7 @@ fn start(
     reader: &NsReader<&[u8]>,
     element_namespace: Option<String>,
     tag: &BytesStart<'_>,
-    rules: &Rules,
-) -> Result<XmlElement, XmlError> {
+) -> Result<XmlElement, Status> {
     let prefix = tag
         .name()
         .prefix()
@@ -260,29 +145,19 @@ fn start(
         ..Default::default()
     };
     for attribute in tag.attributes() {
-        let attribute = attribute.map_err(syntax)?;
+        let attribute = attribute.map_err(|error| invalid_document(error.to_string()))?;
         let key = attribute.key;
-        let declaration = key.as_namespace_binding().is_some();
-        if declaration && rules.declarations == Declarations::Skipped {
+        if key.as_namespace_binding().is_some() {
             continue;
         }
         let (resolved, local) = reader.resolver().resolve_attribute(key);
         let value = attribute
             .unescape_value()
-            .map_err(syntax)?;
-        rules.conformance.carried(&value, "an attribute")?;
-        if declaration {
-            continue;
-        }
-        let attribute_namespace = match namespace(resolved) {
-            Err(XmlError::UndeclaredPrefix(_)) if rules.conformance == Conformance::Tolerant => {
-                continue;
-            }
-            resolved => resolved?,
-        };
+            .map_err(|error| invalid_document(error.to_string()))?;
+        carried(&value, "an attribute")?;
         element.attributes.push((
             XmlName {
-                namespace: attribute_namespace,
+                namespace: namespace(resolved)?,
                 prefix: key
                     .prefix()
                     .map(|prefix| utf8(prefix.as_ref()))
@@ -297,42 +172,31 @@ fn start(
 }
 
 pub(crate) fn parse(input: &str) -> Result<XmlElement, Status> {
-    Ok(parse_with(input, &RULES)?)
-}
-
-/// Parses a document by the rules of its consumer.
-pub(crate) fn parse_with(input: &str, rules: &Rules) -> Result<XmlElement, XmlError> {
-    if input.trim().is_empty() {
-        return Err(XmlError::Empty);
+    if input.trim().is_empty() || input.len() > MAX_DOCUMENT_BYTES {
+        return Err(invalid_document("the document is empty or too large"));
     }
-    if input.len() > rules.max_bytes {
-        return Err(XmlError::TooLarge);
-    }
-    rules.conformance.carried(input, "the document")?;
+    carried(input, "the document")?;
     let mut reader = NsReader::from_str(input);
     let mut stack: Vec<XmlElement> = Vec::new();
     let mut root = None;
-    let mut document_namespace = None;
     let mut count = 0;
     loop {
         let (resolved, event) = reader
             .read_resolved_event()
-            .map_err(syntax)?;
+            .map_err(|error| invalid_document(error.to_string()))?;
         let element_namespace = match event {
             Event::Start(_) | Event::Empty(_) => namespace(resolved)?,
             _ => None,
         };
         match event {
             Event::Start(ref tag) | Event::Empty(ref tag) => {
-                if let Namespaces::OneOf(accepted) = rules.namespaces {
-                    let found = element_namespace.as_deref().ok_or(XmlError::NoNamespace)?;
-                    same_namespace(accepted, &mut document_namespace, found)?;
-                }
                 count += 1;
-                if stack.len() >= rules.max_depth || count > rules.max_elements {
-                    return Err(XmlError::TooComplex);
+                if stack.len() >= MAX_DEPTH || count > MAX_ELEMENTS {
+                    return Err(invalid_document(
+                        "the document is nested too deeply or too large",
+                    ));
                 }
-                let element = start(&reader, element_namespace, tag, rules)?;
+                let element = start(&reader, element_namespace, tag)?;
                 if matches!(event, Event::Empty(_)) {
                     append(&mut stack, &mut root, element)?;
                 } else {
@@ -342,58 +206,56 @@ pub(crate) fn parse_with(input: &str, rules: &Rules) -> Result<XmlElement, XmlEr
             Event::End(_) => {
                 let element = stack
                     .pop()
-                    .ok_or(XmlError::UnmatchedEnd)?;
+                    .ok_or_else(|| invalid_document("an end tag has no start"))?;
                 append(&mut stack, &mut root, element)?;
             }
             Event::Text(text) => {
                 let value = text
                     .xml_content()
-                    .map_err(syntax)?;
+                    .map_err(|error| invalid_document(error.to_string()))?;
                 match stack.last_mut() {
                     Some(element) => element.text.push_str(&value),
                     None if value.trim().is_empty() => {}
-                    None => return Err(XmlError::TextOutsideRoot),
+                    None => return Err(invalid_document("text outside the root element")),
                 }
             }
             Event::CData(text) => {
                 let element = stack
                     .last_mut()
-                    .ok_or(XmlError::CdataOutsideRoot)?;
+                    .ok_or_else(|| invalid_document("CDATA outside the root element"))?;
                 element.text.push_str(
                     &text
                         .xml_content()
-                        .map_err(syntax)?,
+                        .map_err(|error| invalid_document(error.to_string()))?,
                 );
             }
             Event::GeneralRef(reference) => {
                 let element = stack
                     .last_mut()
-                    .ok_or(XmlError::ReferenceOutsideRoot)?;
+                    .ok_or_else(|| invalid_document("a reference outside the root element"))?;
                 if let Some(character) = reference
                     .resolve_char_ref()
-                    .map_err(syntax)?
+                    .map_err(|error| invalid_document(error.to_string()))?
                 {
-                    rules
-                        .conformance
-                        .carried(character.encode_utf8(&mut [0; 4]), "a character reference")?;
+                    carried(character.encode_utf8(&mut [0; 4]), "a character reference")?;
                     element.text.push(character);
                 } else {
                     let name = reference
                         .decode()
-                        .map_err(syntax)?;
+                        .map_err(|error| invalid_document(error.to_string()))?;
                     element.text.push_str(
                         resolve_xml_entity(&name)
-                            .ok_or_else(|| XmlError::UnknownEntity(name.to_string()))?,
+                            .ok_or_else(|| invalid_document(format!("unknown entity '{name}'")))?,
                     );
                 }
             }
             // Entity declarations are how XML bombs are built.
-            Event::DocType(_) => return Err(XmlError::Doctype),
+            Event::DocType(_) => return Err(invalid_document("DOCTYPE is not accepted")),
             Event::Decl(declaration) => {
                 if let Some(encoding) = declaration.encoding() {
-                    let encoding = encoding.map_err(syntax)?;
+                    let encoding = encoding.map_err(|error| invalid_document(error.to_string()))?;
                     if !encoding.eq_ignore_ascii_case(b"UTF-8") {
-                        return Err(XmlError::NotUtf8);
+                        return Err(invalid_document("only UTF-8 documents are accepted"));
                     }
                 }
             }
@@ -402,41 +264,20 @@ pub(crate) fn parse_with(input: &str, rules: &Rules) -> Result<XmlElement, XmlEr
         }
     }
     if !stack.is_empty() {
-        return Err(XmlError::Unclosed);
+        return Err(invalid_document("the document ends inside an element"));
     }
-    root.ok_or(XmlError::NoRoot)
-}
-
-/// Lets the root pick its namespace from the accepted ones and holds every
-/// later element to it.
-fn same_namespace(
-    accepted: &[&'static str],
-    document: &mut Option<&'static str>,
-    found: &str,
-) -> Result<(), XmlError> {
-    match *document {
-        Some(namespace) if namespace == found => Ok(()),
-        Some(_) => Err(XmlError::MixedNamespaces),
-        None => {
-            let namespace = accepted
-                .iter()
-                .find(|namespace| **namespace == found)
-                .ok_or_else(|| XmlError::UnacceptedNamespace(found.to_owned()))?;
-            *document = Some(*namespace);
-            Ok(())
-        }
-    }
+    root.ok_or_else(|| invalid_document("the document has no root element"))
 }
 
 fn append(
     stack: &mut [XmlElement],
     root: &mut Option<XmlElement>,
     element: XmlElement,
-) -> Result<(), XmlError> {
+) -> Result<(), Status> {
     match stack.last_mut() {
         Some(parent) => parent.children.push(element),
         None if root.is_none() => *root = Some(element),
-        None => return Err(XmlError::TwoRoots),
+        None => return Err(invalid_document("the document has two root elements")),
     }
     Ok(())
 }

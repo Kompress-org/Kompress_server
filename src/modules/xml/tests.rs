@@ -443,51 +443,6 @@ fn documents_with_doctype_or_two_roots_are_rejected() {
     }
 }
 
-/// Consumers with rules of their own must not change what this one accepts.
-#[test]
-fn refused_documents_say_what_is_wrong_with_them() {
-    for (xml, detail) in [
-        ("", "the document is empty or too large"),
-        (" \n", "the document is empty or too large"),
-        ("<a>\u{1}</a>", "the document holds the character U+0001, which XML cannot carry"),
-        ("<a b='&#1;'/>", "an attribute holds the character U+0001, which XML cannot carry"),
-        ("<a>&#1;</a>", "a character reference holds the character U+0001, which XML cannot carry"),
-        ("<q:b/>", "namespace prefix 'q' is not declared"),
-        ("<a q:b='c'/>", "namespace prefix 'q' is not declared"),
-        ("<!DOCTYPE a><a/>", "DOCTYPE is not accepted"),
-        ("<a>&x;</a>", "unknown entity 'x'"),
-        ("<?xml version='1.0' encoding='ISO-8859-1'?><a/>", "only UTF-8 documents are accepted"),
-        ("<a/>text", "text outside the root element"),
-        ("<a/><![CDATA[x]]>", "CDATA outside the root element"),
-        ("<a/>&amp;", "a reference outside the root element"),
-        ("<a/><b/>", "the document has two root elements"),
-        ("<a>", "the document ends inside an element"),
-        ("<!-- a -->", "the document has no root element"),
-    ] {
-        assert_eq!(
-            parse(xml).unwrap_err().message(),
-            super::invalid_document(detail).message(),
-            "{xml}"
-        );
-    }
-    let nested = |levels: usize| format!("{}{}", "<a>".repeat(levels), "</a>".repeat(levels));
-    assert!(parse(&nested(128)).is_ok());
-    assert_eq!(
-        parse(&nested(129)).unwrap_err().message(),
-        super::invalid_document("the document is nested too deeply or too large").message()
-    );
-}
-
-/// Only a consumer that asks for it has its declarations checked.
-#[test]
-fn the_value_of_a_namespace_declaration_is_not_looked_at() {
-    for value in ["http://a.example/?a=1&b=2", "&b;", "&#0;", "http://a.example/?a=1&amp;b=2"] {
-        let document = parse(&format!("<a xmlns:b='{value}' c='d'/>")).unwrap();
-        assert_eq!(document.attributes.len(), 1, "{value}");
-        assert_eq!(document.attributes[0].1, "d", "{value}");
-    }
-}
-
 #[test]
 fn mappings_that_cannot_work_are_rejected() {
     let mut wrong_table = invoice_mapping();

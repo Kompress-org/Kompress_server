@@ -5,9 +5,7 @@ use tonic::Status;
 
 use super::model;
 use crate::column_types::money::{IsoMoney, money_to_proto};
-use crate::modules::xml::{
-    Conformance, Declarations, Namespaces, Rules, XmlElement, XmlError, parse_with,
-};
+use crate::modules::xml::XmlElement;
 
 pub(super) const PARSER_VERSION: &str = "camt053-v1";
 pub(super) const MAX_FILE_BYTES: usize = 8 * 1024 * 1024;
@@ -16,19 +14,8 @@ const NAMESPACES: [&str; 2] = [
     "urn:iso:std:iso:20022:tech:xsd:camt.053.001.08",
 ];
 
-const RULES: Rules = Rules {
-    max_bytes: MAX_FILE_BYTES,
-    max_depth: 64,
-    max_elements: 200_000,
-    namespaces: Namespaces::OneOf(&NAMESPACES),
-    declarations: Declarations::Checked,
-    // A control character in a note or an undeclared `xsi:schemaLocation`
-    // is no reason to refuse the statement of a bank.
-    conformance: Conformance::Tolerant,
-};
-
-/// An element of the statement. All of them are in the one camt namespace,
-/// so the local name is enough to find it.
+/// An element of the statement. Its fields are the children in its own
+/// namespace, whatever prefix the document gives them.
 #[derive(Clone, Copy)]
 struct Node<'a>(&'a XmlElement);
 
@@ -37,7 +24,9 @@ impl<'a> Node<'a> {
         self.0
             .children
             .iter()
-            .filter(move |child| child.name.local == name)
+            .filter(move |child| {
+                child.name.namespace == self.0.name.namespace && child.name.local == name
+            })
             .map(Self)
     }
 
@@ -86,28 +75,21 @@ fn invalid(message: impl Into<String>) -> Status {
     )
 }
 
-/// Says why the shared parser refused the file in the words of this module.
-fn refused(error: XmlError) -> Status {
-    let key = match error {
-        XmlError::Syntax(_) | XmlError::Forbidden { .. } => return invalid(error.to_string()),
-        XmlError::TooLarge => "server-extra-62cc51d41bca",
-        XmlError::Empty | XmlError::NoRoot => "server-extra-00fab9544c99",
-        XmlError::TooComplex => "server-extra-d9e6eb8fe144",
-        XmlError::NameNotUtf8 => "server-extra-0a511f089778",
-        XmlError::NoNamespace | XmlError::UndeclaredPrefix(_) => "server-extra-c62a488193fd",
-        XmlError::UnacceptedNamespace(_) => "server-extra-07201b174a4b",
-        XmlError::MixedNamespaces => "server-extra-7fb1d378b78d",
-        XmlError::UnmatchedEnd => "server-extra-d97016cb42d0",
-        XmlError::TextOutsideRoot => "server-extra-59a300c83420",
-        XmlError::CdataOutsideRoot => "server-extra-b1ab4dec2e36",
-        XmlError::ReferenceOutsideRoot => "server-extra-cb6b09289709",
-        XmlError::UnknownEntity(_) => "server-extra-1b4cd00f9206",
-        XmlError::Doctype => "server-extra-60e4b9e320a3",
-        XmlError::NotUtf8 => "server-extra-807ae9a35b53",
-        XmlError::Unclosed => "server-extra-1744a8885cbf",
-        XmlError::TwoRoots => "server-extra-ac74cbe71939",
-    };
-    invalid(crate::i18n::text(key))
+/// Refuses an element in another namespace instead of leaving it out. Only
+/// `SplmtryData/Envlp` may hold data of another standard, which is not read.
+fn camt_only(element: &XmlElement) -> Result<(), Status> {
+    for child in &element.children {
+        if child.name.namespace != element.name.namespace {
+            return Err(invalid(crate::i18n::text(match child.name.namespace {
+                None => "server-extra-c62a488193fd",
+                Some(_) => "server-extra-7fb1d378b78d",
+            })));
+        }
+        if element.name.local != "SplmtryData" || child.name.local != "Envlp" {
+            camt_only(child)?;
+        }
+    }
+    Ok(())
 }
 
 fn xml(contents: &[u8]) -> Result<XmlElement, Status> {
@@ -118,12 +100,18 @@ fn xml(contents: &[u8]) -> Result<XmlElement, Status> {
     }
     let input = std::str::from_utf8(contents)
         .map_err(|_| invalid(crate::i18n::text("server-extra-cc0fa65a8848").as_str()))?;
-    let root = parse_with(input, &RULES).map_err(refused)?;
+    let root = crate::modules::xml::parse(input)?;
+    match root.name.namespace.as_deref() {
+        Some(namespace) if NAMESPACES.contains(&namespace) => {}
+        Some(_) => return Err(invalid(crate::i18n::text("server-extra-07201b174a4b"))),
+        None => return Err(invalid(crate::i18n::text("server-extra-c62a488193fd"))),
+    }
     if root.name.local != "Document" {
         return Err(invalid(
             crate::i18n::text("server-extra-54869ae55930").as_str(),
         ));
     }
+    camt_only(&root)?;
     Ok(root)
 }
 
@@ -553,34 +541,35 @@ mod tests {
     }
 
     #[test]
-    fn refusals_keep_their_localized_reason() {
+    fn refusals_of_a_statement_keep_their_localized_reason() {
         let valid = fixture("02");
-        let camt = r#"<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02">"#;
+        let foreign = r#"<b:Ntry xmlns:b="urn:bank"/>"#;
         for (contents, key) in [
             (String::new(), "server-extra-62cc51d41bca"),
-            (" ".repeat(MAX_FILE_BYTES + 1), "server-extra-62cc51d41bca"),
-            (" \n".into(), "server-extra-00fab9544c99"),
             ("<Document/>".into(), "server-extra-c62a488193fd"),
-            ("<x:Document/>".into(), "server-extra-c62a488193fd"),
             (fixture("99"), "server-extra-07201b174a4b"),
+            (
+                valid.replace("<Document ", "<Other ").replace("</Document>", "</Other>"),
+                "server-extra-54869ae55930",
+            ),
             (
                 valid.replace("<BkToCstmrStmt>", "<BkToCstmrStmt xmlns=\"urn:other\">"),
                 "server-extra-7fb1d378b78d",
             ),
             (
-                valid.replace("<Document ", "<!DOCTYPE Document><Document "),
-                "server-extra-60e4b9e320a3",
+                valid.replace("<BkToCstmrStmt>", "<BkToCstmrStmt xmlns=\"\">"),
+                "server-extra-c62a488193fd",
             ),
-            (valid.replace("A &amp; B", "&external;"), "server-extra-1b4cd00f9206"),
-            (valid.replace("UTF-8", "ISO-8859-1"), "server-extra-807ae9a35b53"),
-            (format!("{valid}text"), "server-extra-59a300c83420"),
-            (format!("{valid}<![CDATA[x]]>"), "server-extra-b1ab4dec2e36"),
-            (format!("{valid}&amp;"), "server-extra-cb6b09289709"),
-            (format!("{camt}</Document>{camt}</Document>"), "server-extra-ac74cbe71939"),
-            (camt.into(), "server-extra-1744a8885cbf"),
             (
-                valid.replace("<Document ", "<Other ").replace("</Document>", "</Other>"),
-                "server-extra-54869ae55930",
+                valid.replace("</Stmt>", &format!("{foreign}</Stmt>")),
+                "server-extra-7fb1d378b78d",
+            ),
+            (
+                valid.replace(
+                    "</TxDtls>",
+                    &format!("<SplmtryData>{foreign}</SplmtryData></TxDtls>"),
+                ),
+                "server-extra-7fb1d378b78d",
             ),
         ] {
             assert_eq!(
@@ -595,23 +584,50 @@ mod tests {
     }
 
     #[test]
-    fn statements_keep_their_own_depth_and_element_limits() {
-        let too_complex = invalid(crate::i18n::text("server-extra-d9e6eb8fe144"));
-        let valid = fixture("02");
-        let nested = |levels: usize| {
-            let inside = format!("{}{}", "<X>".repeat(levels), "</X>".repeat(levels));
-            valid.replace("</Stmt>", &format!("{inside}</Stmt>"))
-        };
-        // Document, BkToCstmrStmt and Stmt are the first three levels.
-        assert!(parse(nested(61).as_bytes()).is_ok());
-        assert_eq!(refusal(nested(62).as_bytes()), too_complex.message());
+    fn a_statement_may_have_up_to_8_mib() {
+        let mut xml = fixture("02");
+        xml.push_str(&" ".repeat(MAX_FILE_BYTES - xml.len()));
+        assert!(parse(xml.as_bytes()).is_ok());
+        xml.push(' ');
+        assert_eq!(
+            refusal(xml.as_bytes()),
+            invalid(crate::i18n::text("server-extra-62cc51d41bca")).message(),
+        );
+    }
 
-        let used = valid.matches('<').count() - valid.matches("</").count() - 1;
-        let filled = |elements: usize| {
-            valid.replace("</Stmt>", &format!("{}</Stmt>", "<X/>".repeat(elements - used)))
-        };
-        assert!(parse(filled(200_000).as_bytes()).is_ok());
-        assert_eq!(refusal(filled(200_001).as_bytes()), too_complex.message());
+    #[test]
+    fn what_the_shared_parser_refuses_keeps_its_message() {
+        let valid = fixture("02");
+        for xml in [
+            valid.replace("<Document ", "<!DOCTYPE Document><Document "),
+            valid.replace("A &amp; B", "&external;"),
+            valid.replace("UTF-8", "ISO-8859-1"),
+            valid.replace("Invoice &#49;", "Invoice &#1;"),
+            valid.replace("<Document ", "<Document xsi:schemaLocation=\"urn:a a.xsd\" "),
+            valid.replace("</Document>", ""),
+        ] {
+            let status = crate::modules::xml::parse(&xml).unwrap_err();
+            assert_eq!(refusal(xml.as_bytes()), status.message());
+        }
+    }
+
+    #[test]
+    fn supplementary_data_of_another_standard_is_accepted_and_not_read() {
+        let valid = fixture("08").replace("<Sts>BOOK</Sts>", "<Sts><Cd>BOOK</Cd></Sts>");
+        let statements = parse(valid.as_bytes()).unwrap();
+        for data in [
+            r#"<b:Ntry xmlns:b="urn:bank"><b:Amt Ccy="USD">999.00</b:Amt></b:Ntry>"#,
+            r#"<Stmt xmlns="urn:bank"><Id>other</Id></Stmt>"#,
+            r#"<RmtInf xmlns=""><Ustrd>other</Ustrd></RmtInf>"#,
+        ] {
+            for end in ["</TxDtls>", "</BkToCstmrStmt>"] {
+                let xml = valid.replace(
+                    end,
+                    &format!("<SplmtryData><Envlp>{data}</Envlp></SplmtryData>{end}"),
+                );
+                assert_eq!(parse(xml.as_bytes()).unwrap(), statements);
+            }
+        }
     }
 
     #[test]
@@ -630,58 +646,6 @@ mod tests {
         assert_eq!(
             refusal(prefixed.replace(" Ccy=", " c:Ccy=").as_bytes()),
             invalid(crate::i18n::text("server-extra-336bd04466be")).message()
-        );
-    }
-
-    #[test]
-    fn control_characters_and_undeclared_attribute_prefixes_do_not_refuse_a_statement() {
-        let xml = fixture("02")
-            .replace("Invoice &#49;", "Invoice \u{1}&#2;")
-            .replace("<Document ", "<Document xsi:schemaLocation=\"urn:a a.xsd\" ");
-        let statements = parse(xml.as_bytes()).unwrap();
-        assert_eq!(statements[0].entries[0].description, "Invoice \u{1}\u{2}");
-    }
-
-    #[test]
-    fn a_broken_entity_in_a_namespace_declaration_refuses_a_statement() {
-        let valid = fixture("02");
-        for (value, detail) in [
-            ("http://bank.example/?a=1&b=2", "Cannot find ';' after '&'"),
-            ("&bank;", "unrecognized entity `bank`"),
-            ("&#0;", "invalid character reference"),
-        ] {
-            for element in ["BkToCstmrStmt", "Ntry"] {
-                let with = |attribute: &str| {
-                    valid.replace(
-                        &format!("<{element}>"),
-                        &format!("<{element} {attribute}=\"{value}\">"),
-                    )
-                };
-                let status = parse(with("xmlns:b").as_bytes()).unwrap_err();
-                assert_eq!(status.code(), tonic::Code::InvalidArgument);
-                assert_eq!(
-                    status.metadata().get("kompress-message-key").unwrap().to_str().unwrap(),
-                    "server-template-970c310ce9f3"
-                );
-                assert!(status.message().contains(detail), "{}", status.message());
-                // The same words as for the value of any other attribute.
-                assert_eq!(status.message(), refusal(with("note").as_bytes()));
-            }
-        }
-    }
-
-    #[test]
-    fn an_escaped_namespace_declaration_changes_nothing_in_a_statement() {
-        let valid = fixture("02");
-        let declared = valid
-            .replace(
-                "<BkToCstmrStmt>",
-                "<BkToCstmrStmt xmlns:b=\"http://bank.example/?a=1&amp;b=2\">",
-            )
-            .replace("<Ntry>", "<Ntry xmlns:c=\"http://bank.example/?a=1&#38;b=2\">");
-        assert_eq!(
-            parse(declared.as_bytes()).unwrap(),
-            parse(valid.as_bytes()).unwrap()
         );
     }
 
