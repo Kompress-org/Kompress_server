@@ -334,12 +334,14 @@ async fn serve_and_drain<E>(
 ) -> Result<(), E> {
     // Keep a server error even if the indexer runs out of time.
     let mut server_result = Ok(());
+    #[cfg(feature = "tantivy")]
+    let indexer_abort = indexer_worker.abort_handle();
     let drain = async {
         server_result = serving.await;
         stop();
         drop(indexer_tx);
         #[cfg(feature = "tantivy")]
-        if let Err(error) = (&mut *indexer_worker).await {
+        if let Err(error) = indexer_worker.await {
             tracing::error!(%error, "Search indexer task failed during shutdown");
         }
     };
@@ -353,7 +355,7 @@ async fn serve_and_drain<E>(
             tracing::warn!(limit_seconds = SHUTDOWN_LIMIT.as_secs(), "Server shutdown timed out, aborting remaining work");
             // What it has not written stays marked in the database for the next start.
             #[cfg(feature = "tantivy")]
-            indexer_worker.abort();
+            indexer_abort.abort();
         }
     }
     server_result
