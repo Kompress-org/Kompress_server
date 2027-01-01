@@ -141,5 +141,5 @@ pub async fn assign_user_role(
 }
 
 fn database_error(error: sqlx::Error) -> Status {
-    crate::error::internal(format!("User database operation failed: {error}"))
+    crate::error::internal_with("User database operation failed", error)
 }

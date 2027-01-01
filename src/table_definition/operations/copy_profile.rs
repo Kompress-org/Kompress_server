@@ -251,7 +251,7 @@ async fn execute_copy_profile(
         )
         .execute(&mut **tx)
         .await
-        .map_err(|e| crate::error::internal(format!("Failed to copy table family: {}", e)))?;
+        .map_err(|e| crate::error::internal_with("Failed to copy table family", e))?;
     }
 
     let mut warnings = Vec::new();
@@ -306,7 +306,7 @@ async fn execute_copy_profile(
         )
         .fetch_optional(&mut **tx)
         .await
-        .map_err(|e| crate::error::internal(format!("Failed to find copied link column: {}", e)))?
+        .map_err(|e| crate::error::internal_with("Failed to find copied link column", e))?
         .ok_or_else(|| {
             crate::error::internal(format!(
                 "Copied table '{}' has no column for its link",
@@ -600,14 +600,14 @@ async fn get_or_create_target_schema(
     )
     .fetch_one(&mut **tx)
     .await
-    .map_err(|e| crate::error::internal(format!("Failed to create target profile: {}", e)))?;
+    .map_err(|e| crate::error::internal_with("Failed to create target profile", e))?;
 
     let source_profile_name =
         crate::catalog::repo::profiles::name_by_id(&mut **tx, source_schema_id)
             .await
             .and_then(crate::catalog::repo::required)
             .map_err(|error| {
-                crate::error::internal(format!("Failed to resolve copied module scope: {error}"))
+                crate::error::internal_with("Failed to resolve copied module scope", error)
             })?;
     ensure_physical_schema(tx, target_profile_name).await?;
     crate::search::enqueue_shared_rows_for_new_profile(tx, target_profile_name).await?;
@@ -642,7 +642,7 @@ async fn ensure_physical_schema(
     sqlx::query(sqlx::AssertSqlSafe(create_schema_sql.as_str()))
         .execute(&mut **tx)
         .await
-        .map_err(|e| crate::error::internal(format!("Failed to create target schema: {}", e)))?;
+        .map_err(|e| crate::error::internal_with("Failed to create target schema", e))?;
     Ok(())
 }
 
@@ -652,7 +652,7 @@ async fn get_schema_id(
 ) -> Result<Option<i64>, Status> {
     crate::catalog::repo::profiles::id_by_name(&mut **tx, profile_name)
         .await
-        .map_err(|e| crate::error::internal(format!("Profile lookup failed: {}", e)))
+        .map_err(|e| crate::error::internal_with("Profile lookup failed", e))
 }
 
 async fn load_target_table_ids(
@@ -669,7 +669,7 @@ async fn load_target_table_ids(
     )
     .fetch_all(&mut **tx)
     .await
-    .map_err(|e| crate::error::internal(format!("Failed to load target tables: {}", e)))?;
+    .map_err(|e| crate::error::internal_with("Failed to load target tables", e))?;
 
     Ok(rows
         .into_iter()
@@ -755,7 +755,7 @@ async fn load_source_tables(
     )
     .fetch_all(&mut **tx)
     .await
-    .map_err(|e| crate::error::internal(format!("Failed to load source tables: {}", e)))?;
+    .map_err(|e| crate::error::internal_with("Failed to load source tables", e))?;
 
     Ok(rows
         .into_iter()
@@ -782,7 +782,7 @@ async fn load_column_mappings(
         sqlx::query_scalar!("SELECT columns FROM table_definitions WHERE id = $1", table_id)
             .fetch_one(&mut **tx)
             .await
-            .map_err(|e| crate::error::internal(format!("Failed to load stored columns: {}", e)))
+            .map_err(|e| crate::error::internal_with("Failed to load stored columns", e))
             .and_then(|value: Value| {
                 serde_json::from_value(value).map_err(|e| {
                     crate::error::internal(format!("Failed to parse stored columns: {}", e))
@@ -802,7 +802,7 @@ async fn load_column_mappings(
     )
     .fetch_all(&mut **tx)
     .await
-    .map_err(|e| crate::error::internal(format!("Failed to load column mappings: {}", e)))?;
+    .map_err(|e| crate::error::internal_with("Failed to load column mappings", e))?;
 
     rows.into_iter()
         .enumerate()
@@ -879,7 +879,7 @@ async fn copy_column_option_aliases(
     )
     .execute(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to copy option aliases: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Failed to copy option aliases", error))?;
     Ok(())
 }
 
@@ -908,7 +908,7 @@ async fn load_links(
     )
     .fetch_all(&mut **tx)
     .await
-    .map_err(|e| crate::error::internal(format!("Failed to load table links: {}", e)))?;
+    .map_err(|e| crate::error::internal_with("Failed to load table links", e))?;
 
     Ok(rows
         .into_iter()
@@ -1010,7 +1010,7 @@ async fn copy_link_projections(
         )
         .fetch_all(&mut **tx)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to load copied projections: {error}")))?;
+        .map_err(|error| crate::error::internal_with("Failed to load copied projections", error))?;
         for row in rows {
             let result = sqlx::query!(
                 r#"INSERT INTO table_definition_link_projections
@@ -1034,7 +1034,7 @@ async fn copy_link_projections(
             )
             .execute(&mut **tx)
             .await
-            .map_err(|error| crate::error::internal(format!("Failed to copy link projection: {error}")))?;
+            .map_err(|error| crate::error::internal_with("Failed to copy link projection", error))?;
             if result.rows_affected() != 1 {
                 return Err(crate::error::internal(
                     "Copied projection could not resolve its columns",
@@ -1168,7 +1168,7 @@ async fn copy_scripts(
     )
     .fetch_all(&mut **tx)
     .await
-    .map_err(|e| crate::error::internal(format!("Failed to load scripts: {}", e)))?;
+    .map_err(|e| crate::error::internal_with("Failed to load scripts", e))?;
 
     let mut copied = 0;
     let mut changes = crate::table_script::operations::post::ScriptChanges::default();

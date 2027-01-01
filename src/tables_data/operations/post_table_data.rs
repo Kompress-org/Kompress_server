@@ -490,7 +490,7 @@ async fn prepare_post(
         .execute(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to reserve idempotency key: {}", error))
+            crate::error::internal_with("Failed to reserve idempotency key", error)
         })?
         .rows_affected()
             == 1;
@@ -506,7 +506,7 @@ async fn prepare_post(
             .fetch_one(&mut **tx)
             .await
             .map_err(|error| {
-                crate::error::internal(format!("Failed to read idempotent result: {}", error))
+                crate::error::internal_with("Failed to read idempotent result", error)
             })?;
 
             if previous.profile_name != profile_name
@@ -726,7 +726,7 @@ async fn post_table_data_attempt(
         .execute(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to store idempotent result: {}", error))
+            crate::error::internal_with("Failed to store idempotent result", error)
         })?
         .rows_affected();
         if updated != 1 {

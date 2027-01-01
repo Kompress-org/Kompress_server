@@ -273,7 +273,7 @@ async fn prepare_put(
         .bind(record_id)
         .fetch_optional(&mut **tx)
         .await
-        .map_err(|e| crate::error::internal(format!("Failed to fetch current row state: {}", e)))?
+        .map_err(|e| crate::error::internal_with("Failed to fetch current row state", e))?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-60de363f3674"))?;
 
     let current_row_data =

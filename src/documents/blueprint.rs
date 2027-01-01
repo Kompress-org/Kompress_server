@@ -1405,7 +1405,7 @@ async fn find_display_column_id(
 }
 
 fn internal(prefix: &'static str) -> impl FnOnce(sqlx::Error) -> Status {
-    move |error| crate::error::internal(format!("{prefix}: {error}"))
+    move |error| crate::error::internal_with(prefix, error)
 }
 fn action(
     kind: BlueprintActionKind,

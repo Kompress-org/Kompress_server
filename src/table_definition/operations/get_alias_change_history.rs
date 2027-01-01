@@ -100,7 +100,7 @@ pub async fn get_alias_change_history(
     )
     .fetch_all(db_pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to fetch alias history: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Failed to fetch alias history", error))?;
 
     let entries = rows
         .into_iter()

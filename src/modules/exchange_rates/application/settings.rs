@@ -114,7 +114,7 @@ pub(super) async fn load_configuration(
 }
 
 fn configuration_error(prefix: &'static str) -> impl FnOnce(sqlx::Error) -> Status {
-    move |error| crate::error::internal(format!("{prefix}: {error}"))
+    move |error| crate::error::internal_with(prefix, error)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -314,7 +314,7 @@ pub(in crate::modules::exchange_rates) async fn ensure_coverage_requested(
     .execute(&mut *connection)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to schedule rate coverage: {error}"))
+        crate::error::internal_with("Failed to schedule rate coverage", error)
     })?;
     request_rates(connection).await
 }

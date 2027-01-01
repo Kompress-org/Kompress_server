@@ -66,7 +66,7 @@ pub async fn set_row_display_columns(
     let mut tx = db_pool
         .begin()
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
+        .map_err(|error| crate::error::internal_with("Failed to start transaction", error))?;
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         &mut *tx,
         &profile_name,
@@ -84,7 +84,7 @@ pub async fn set_row_display_columns(
     )
     .fetch_optional(&mut *tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?
+    .map_err(|error| crate::error::internal_with("Table lookup failed", error))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
 
     let source = crate::catalog::shared::table_source::load(&mut *tx, table.id).await?;
@@ -114,7 +114,7 @@ pub async fn set_row_display_columns(
     )
     .fetch_all(&mut *tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Column lookup failed: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Column lookup failed", error))?;
     let mut names = crate::catalog::shared::row_data::ColumnNames::default();
     for column in &columns {
         names.insert(&column.display_name, &column.physical_name)?;
@@ -126,7 +126,7 @@ pub async fn set_row_display_columns(
         .collect::<Result<Vec<_>, _>>()?;
     let response = store_row_display_columns(&mut tx, table.id, physical_display, false).await?;
     schema_change.commit(tx).await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit transaction: {error}"))
+        crate::error::internal_with("Failed to commit transaction", error)
     })?;
 
     Ok(response)
@@ -222,7 +222,7 @@ pub(crate) async fn store_row_display_columns(
         .fetch_one(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to update row display columns: {error}"))
+            crate::error::internal_with("Failed to update row display columns", error)
         })?
     };
 

@@ -311,7 +311,7 @@ impl CapabilityRegistry {
         )
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to load column visibility: {error}"))
+            crate::error::internal_with("Failed to load column visibility", error)
         })?;
         self.column_visibility(table_name, &mappings)
     }

@@ -23,7 +23,7 @@ pub(super) struct Version {
 }
 
 pub(super) fn database_error(error: sqlx::Error) -> Status {
-    crate::error::internal(format!("Report storage failed: {error}"))
+    crate::error::internal_with("Report storage failed", error)
 }
 
 pub(super) fn uuid(value: &str) -> Result<Uuid, Status> {

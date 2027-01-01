@@ -51,9 +51,7 @@ pub(crate) async fn reconcile_effects(
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to load Boolean ledger contributions: {error}"
-        ))
+        crate::error::internal_with("Failed to load Boolean ledger contributions", error)
     })?;
     let mut existing = existing_rows
         .into_iter()
@@ -124,9 +122,7 @@ pub(crate) async fn reconcile_effects(
         .execute(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!(
-                "Failed to store Boolean ledger contribution: {error}"
-            ))
+            crate::error::internal_with("Failed to store Boolean ledger contribution", error)
         })?;
         push_target(&mut touched, target);
     }
@@ -156,9 +152,7 @@ pub(crate) async fn reconcile_effects(
         .execute(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!(
-                "Failed to remove Boolean ledger contribution: {error}"
-            ))
+            crate::error::internal_with("Failed to remove Boolean ledger contribution", error)
         })?;
         push_target(&mut touched, target);
     }
@@ -188,9 +182,7 @@ pub(crate) async fn reverse_row_effects(
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to load Boolean ledger contributions: {error}"
-        ))
+        crate::error::internal_with("Failed to load Boolean ledger contributions", error)
     })?;
     let mut touched = Vec::new();
     for row in rows {
@@ -213,9 +205,7 @@ pub(crate) async fn reverse_row_effects(
     .execute(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to remove Boolean ledger contributions: {error}"
-        ))
+        crate::error::internal_with("Failed to remove Boolean ledger contributions", error)
     })?;
     for target in touched {
         project_target(tx, profile_name, &target, touched_targets).await?;
@@ -308,7 +298,7 @@ async fn resolve_target_metadata(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to resolve Boolean ledger target: {error}"))
+        crate::error::internal_with("Failed to resolve Boolean ledger target", error)
     })?
     .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-e99dd9dcc79f"))?;
     let table_name: String = row.table_name;
@@ -376,7 +366,7 @@ async fn lock_target(
         .fetch_optional(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to lock Boolean ledger target: {error}"))
+            crate::error::internal_with("Failed to lock Boolean ledger target", error)
         })?
         .ok_or_else(|| {
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-004ca52f9455")
@@ -420,7 +410,7 @@ async fn project_target(
         .fetch_one(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to aggregate Boolean ledger: {error}"))
+            crate::error::internal_with("Failed to aggregate Boolean ledger", error)
         })?;
     let update = format!(
         "UPDATE {}.{} SET {} = $1 WHERE id = $2 AND {} IS DISTINCT FROM $1",
@@ -443,7 +433,7 @@ async fn project_target(
         .await
         .map_err(|error| {
             crate::tables_data::row_locks::immutability_status(&error).unwrap_or_else(|| {
-                crate::error::internal(format!("Failed to project Boolean ledger value: {error}"))
+                crate::error::internal_with("Failed to project Boolean ledger value", error)
             })
         })?;
     if updated.rows_affected() == 0 {
@@ -462,9 +452,7 @@ async fn project_target(
     )
     .await
     .map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to persist Boolean target indexing job: {error}"
-        ))
+        crate::error::internal_with("Failed to persist Boolean target indexing job", error)
     })?;
     Ok(())
 }

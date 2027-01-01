@@ -79,7 +79,7 @@ pub(crate) async fn load_column_aliases(
     .fetch_all(db_pool)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to load output option aliases: {error}"))
+        crate::error::internal_with("Failed to load output option aliases", error)
     })?;
 
     let mut columns = HashMap::<i64, ColumnAliases>::new();
@@ -295,7 +295,7 @@ pub(crate) async fn resolve_option_alias_inputs(
     )
     .fetch_all(db_pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load option aliases: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Failed to load option aliases", error))?;
 
     let mut aliases = HashMap::<(String, String), String>::with_capacity(rows.len());
     let mut overrides = HashMap::<(String, String), String>::with_capacity(rows.len());

@@ -23,7 +23,7 @@ pub(super) async fn copy(
         .execute(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to copy profile currency sources: {error}"))
+            crate::error::internal_with("Failed to copy profile currency sources", error)
         })?;
     }
     Ok(())
@@ -47,7 +47,7 @@ pub async fn provision_profile(
     )
     .fetch_one(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(error.to_string()))?;
+    .map_err(crate::error::internal)?;
     if !matches_profile {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,

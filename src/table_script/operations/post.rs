@@ -152,7 +152,7 @@ pub(crate) async fn store_table_script(
     )
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|e| crate::error::internal(format!("Failed to fetch table definition: {}", e)))?
+    .map_err(|e| crate::error::internal_with("Failed to fetch table definition", e))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-93b52574669c"))?;
     crate::catalog::shared::features::require(
         &mut **tx,
@@ -250,7 +250,7 @@ pub(crate) async fn store_table_script(
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to inspect projection target: {error}"))
+        crate::error::internal_with("Failed to inspect projection target", error)
     })?;
     if target_is_projection {
         return Err(crate::i18n::status_args(
@@ -424,7 +424,7 @@ pub(crate) async fn store_table_script(
         {
             crate::i18n::status(tonic::Code::AlreadyExists, "server-38102dbef8da")
         }
-        _ => crate::error::internal(format!("Failed to insert script: {}", e)),
+        _ => crate::error::internal_with("Failed to insert script", e),
     })?;
 
     // A strict script admits no overrides; the stored ones no longer apply.

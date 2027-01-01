@@ -97,7 +97,7 @@ pub async fn list_conversion_evidence(
     )
     .fetch_optional(db_pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?
+    .map_err(|error| crate::error::internal_with("Table lookup failed", error))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
 
     let physical_column_name = crate::table_validation::repo::resolve_column_alias(
@@ -106,7 +106,7 @@ pub async fn list_conversion_evidence(
         &request.column_name,
     )
     .await
-    .map_err(|error| crate::error::internal(format!("Column mapping failed: {error}")))?
+    .map_err(|error| crate::error::internal_with("Column mapping failed", error))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-78845169dedc"))?;
     let Some((_, conversions)) =
         super::storage::source(db_pool, &request.profile_name, super::storage::CONVERSIONS).await?
@@ -140,7 +140,7 @@ pub async fn list_conversion_evidence(
     .fetch_one(db_pool)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Conversion-evidence lookup failed: {error}"))
+        crate::error::internal_with("Conversion-evidence lookup failed", error)
     })?;
 
     let fetch_limit = i64::from(limit) + 1;
@@ -162,7 +162,7 @@ pub async fn list_conversion_evidence(
     .fetch_all(db_pool)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Conversion-evidence history failed: {error}"))
+        crate::error::internal_with("Conversion-evidence history failed", error)
     })?;
 
     let has_more = rows.len() > limit as usize;
@@ -254,5 +254,5 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<ConversionEvidence, Sta
 }
 
 fn row_read_error(error: sqlx::Error) -> Status {
-    crate::error::internal(format!("Invalid stored conversion evidence: {error}"))
+    crate::error::internal_with("Invalid stored conversion evidence", error)
 }

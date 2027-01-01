@@ -582,7 +582,7 @@ pub(crate) async fn linked_table_of(
     )
     .fetch_optional(executor)
     .await
-    .map_err(|error| crate::error::internal(format!("Currency source lookup failed: {error}")))?
+    .map_err(|error| crate::error::internal_with("Currency source lookup failed", error))?
     .ok_or_else(|| {
         crate::i18n::status_args(
             Code::InvalidArgument,
@@ -613,7 +613,7 @@ pub(crate) async fn source_currency(
         .await
         .map(Option::flatten)
         .map_err(|error| {
-            crate::error::internal(format!("Currency source read failed: {error}"))
+            crate::error::internal_with("Currency source read failed", error)
         })?;
     stored
         .filter(|code| !code.is_empty())
@@ -1091,7 +1091,7 @@ pub(crate) async fn guard_source_currency_change(
     )
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Currency source lookup failed: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Currency source lookup failed", error))?;
     for dependent in dependents {
         let (source_column, owner_id, owner_name, link_column, amount_column) = (
             dependent.currency_source_column,
@@ -1162,7 +1162,7 @@ pub(crate) async fn guard_column_removal(
     )
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Currency dependency lookup failed: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Currency dependency lookup failed", error))?;
     match dependent {
         Some(row) => Err(removal_refused(row.removed, row.table_name, row.column_name)),
         None => Ok(()),
@@ -1189,7 +1189,7 @@ pub(crate) async fn guard_table_removal(
     )
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Currency dependency lookup failed: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Currency dependency lookup failed", error))?;
     match dependent {
         Some(row) => Err(removal_refused(table_name.to_string(), row.table_name, row.display_name)),
         None => Ok(()),

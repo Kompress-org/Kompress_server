@@ -60,7 +60,7 @@ async fn apply_invoice_template_table_attempt(
         .execute(&mut *tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to lock document template: {error}"))
+            crate::error::internal_with("Failed to lock document template", error)
         })?;
     let template = load_applicable_template(
         &mut tx, selected_template_name, request.template_version_id,
@@ -168,7 +168,7 @@ async fn apply_invoice_template_table_attempt(
     let schema_id = crate::catalog::repo::profiles::id_by_name(&mut *tx, &profile_name)
         .await
         .and_then(crate::catalog::repo::required)
-        .map_err(|error| crate::error::internal(format!("Failed to resolve profile: {error}")))?;
+        .map_err(|error| crate::error::internal_with("Failed to resolve profile", error))?;
 
     let attachment = TextTemplateAttachment {
         root_table: root_table_name,
@@ -1044,7 +1044,7 @@ async fn load_applicable_template(
     .bind(detach_profile)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load document template: {error}")))?
+    .map_err(|error| crate::error::internal_with("Failed to load document template", error))?
     .ok_or_else(|| {
         crate::i18n::status_args(
             tonic::Code::NotFound,
@@ -1085,7 +1085,7 @@ async fn register_collections(
     .bind(owners.keys().cloned().collect::<Vec<_>>())
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to record table family: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Failed to record table family", error))?;
 
     if children.len() != owners.len() {
         return Err(crate::error::internal(

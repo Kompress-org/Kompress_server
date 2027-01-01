@@ -20,7 +20,7 @@ use crate::catalog::shared::table_source;
 pub(super) async fn profile_exists(pool: &PgPool, profile_name: &str) -> Result<bool, Status> {
     repo::profiles::exists_by_name(pool, profile_name)
         .await
-        .map_err(|e| Status::internal(format!("Profile lookup failed: {}", e)))
+        .map_err(|e| crate::error::internal_with("Profile lookup failed", e))
 }
 
 /// Resolve local names before checking permissions, just as a single-table read does.
@@ -67,7 +67,7 @@ impl SearchedTable {
         .bind(column)
         .fetch_one(pool)
         .await
-        .map_err(|error| Status::internal(format!("Linked value lookup failed: {error}")))?;
+        .map_err(|error| crate::error::internal_with("Linked value lookup failed", error))?;
         if linked {
             Ok(table_source::load(pool, self.id).await?.read_sql())
         } else {
@@ -100,7 +100,7 @@ pub(super) async fn searched_tables(
     .bind(&canonical_names)
     .fetch_all(pool)
     .await
-    .map_err(|error| Status::internal(format!("Table lookup failed: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Table lookup failed", error))?;
     found
         .into_iter()
         .map(|(id, name, schema_id, schema, storage)| {
@@ -147,7 +147,7 @@ pub(super) async fn resolve_link(
     .bind(profile_name)
     .fetch_optional(pool)
     .await
-    .map_err(|error| Status::internal(format!("Search link lookup failed: {error}")))?
+    .map_err(|error| crate::error::internal_with("Search link lookup failed", error))?
     .ok_or_else(|| {
         Status::invalid_argument(format!(
             "Link column '{column}' was not found in '{}'",
@@ -226,7 +226,7 @@ async fn resolve_constraint_targets(
     .bind(&requested_key)
     .fetch_all(pool)
     .await
-    .map_err(|e| Status::internal(format!("Column mapping lookup failed: {e}")))?;
+    .map_err(|e| crate::error::internal_with("Column mapping lookup failed", e))?;
 
     if rows.is_empty() {
         let Some(field_type) = public_search_system_type(&requested_key) else {
@@ -251,7 +251,7 @@ async fn resolve_constraint_targets(
             .fetch_all(pool)
             .await
             .map_err(|error| {
-                Status::internal(format!("System-column search table lookup failed: {error}"))
+                crate::error::internal_with("System-column search table lookup failed", error)
             })?
         };
         let query = if mode == ConstraintMode::Exact {

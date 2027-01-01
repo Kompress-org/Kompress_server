@@ -328,7 +328,7 @@ async fn link_name_mode(
     )
     .fetch_one(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load accounting link mode: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Failed to load accounting link mode", error))?;
     crate::table_definition::models::parse_link_mode(mode)
 }
 
@@ -411,7 +411,7 @@ pub(super) async fn load_source_name_and_date(
         .bind(source_record_id)
         .fetch_optional(&mut **tx)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to load accounting source header: {error}")))?
+        .map_err(|error| crate::error::internal_with("Failed to load accounting source header", error))?
     else {
         return Ok(None);
     };
@@ -459,7 +459,7 @@ async fn load_source_posting(
         .fetch_optional(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to load accounting source row: {error}"))
+            crate::error::internal_with("Failed to load accounting source row", error)
         })?
         .ok_or_else(|| {
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-d9d3478376df")
@@ -568,7 +568,7 @@ async fn resolve_mutable_journal(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to create accounting journal: {error}"))
+        crate::error::internal_with("Failed to create accounting journal", error)
     })?;
     if let Some(journal_id) = inserted_id {
         ensure_journal_period_mutable(tx, relations, journal_id).await?;
@@ -585,7 +585,7 @@ async fn resolve_mutable_journal(
     )
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to lock accounting journal: {error}")))?
+    .map_err(|error| crate::error::internal_with("Failed to lock accounting journal", error))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::Aborted, "server-565fb12bf485"))?;
     let journal_id = journal.id;
     if journal.closed {
@@ -707,7 +707,7 @@ async fn insert_source_line(
     )
     .fetch_one(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to number journal line: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Failed to number journal line", error))?;
 
     sqlx::query!(
         r#"INSERT INTO journal_lines
@@ -748,7 +748,7 @@ async fn insert_source_line(
     )
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to persist journal indexing job: {error}"))
+        crate::error::internal_with("Failed to persist journal indexing job", error)
     })?;
     Ok(())
 }

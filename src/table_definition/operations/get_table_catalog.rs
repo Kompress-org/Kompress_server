@@ -80,7 +80,7 @@ pub async fn get_table_catalog(
                 .fetch_optional(db_pool)
                 .await
                 .map_err(|error| {
-                    crate::error::internal(format!("Failed to fetch profile: {error}"))
+                    crate::error::internal_with("Failed to fetch profile", error)
                 })?
                 .ok_or_else(|| {
                     crate::i18n::status_args(
@@ -131,7 +131,7 @@ pub async fn get_table_catalog(
     )
     .fetch_all(db_pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to fetch table catalog: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Failed to fetch table catalog", error))?;
 
     let table_ids = records
         .iter()
@@ -207,7 +207,7 @@ pub(super) async fn load_column_mappings(
     load_table_column_mappings_by_table(pool, &table_ids)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to load column visibility: {error}"))
+            crate::error::internal_with("Failed to load column visibility", error)
         })
 }
 

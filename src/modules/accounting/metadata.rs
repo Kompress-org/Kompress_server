@@ -138,9 +138,7 @@ pub(super) async fn column_metadata(
     .fetch_all(pool)
     .await
     .map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to load accounting column behavior: {error}"
-        ))
+        crate::error::internal_with("Failed to load accounting column behavior", error)
     })?;
     Ok(columns
         .into_iter()

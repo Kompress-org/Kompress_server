@@ -26,7 +26,7 @@ pub async fn set_timezone(
     )
     .fetch_optional(pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to save timezone: {}", error)))?
+    .map_err(|error| crate::error::internal_with("Failed to save timezone", error))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-4a1793e9900c"))?;
 
     Ok(Response::new(UserPreferences { timezone }))

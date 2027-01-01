@@ -23,7 +23,7 @@ pub async fn resolve_visible_table(
 ) -> Result<ResolvedTable, Status> {
     let table = repo::tables::find_visible(executor, profile_name, table_name)
         .await
-        .map_err(|error| crate::error::internal(format!("Table resolution failed: {error}")))?
+        .map_err(|error| crate::error::internal_with("Table resolution failed", error))?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
 
     Ok(ResolvedTable {
@@ -41,6 +41,6 @@ pub async fn require_data_scope(
 ) -> Result<i64, Status> {
     repo::profiles::id_by_name(executor, profile_name)
         .await
-        .map_err(|error| crate::error::internal(format!("Profile lookup failed: {error}")))?
+        .map_err(|error| crate::error::internal_with("Profile lookup failed", error))?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-999930725d06"))
 }

@@ -60,7 +60,7 @@ impl CurrencyConversion for ExchangeRatesCapability {
         let schema_id = crate::catalog::repo::profiles::id_by_name(&mut **tx, &request.profile_name)
             .await
             .and_then(crate::catalog::repo::required)
-            .map_err(|error| crate::error::internal(error.to_string()))?;
+            .map_err(crate::error::internal)?;
         super::storage::insert(tx, schema_id, request, context, result).await
     }
 

@@ -550,7 +550,7 @@ impl CapabilityRegistry {
         table_definition_id: i64,
     ) -> Result<super::ValueBindings, Status> {
         let mut connection = pool.acquire().await.map_err(|error| {
-            crate::error::internal(format!("Failed to load value bindings: {error}"))
+            crate::error::internal_with("Failed to load value bindings", error)
         })?;
         self.value_bindings(&mut connection, table_definition_id)
             .await

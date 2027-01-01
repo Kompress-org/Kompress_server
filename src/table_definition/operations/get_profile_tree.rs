@@ -41,7 +41,7 @@ pub async fn get_profile_tree(
 
     let schema_records = crate::catalog::repo::profiles::data_profiles(db_pool)
         .await
-        .map_err(|e| crate::error::internal(format!("Failed to fetch schemas: {}", e)))?;
+        .map_err(|e| crate::error::internal_with("Failed to fetch schemas", e))?;
     let schema_ids = schema_records.iter().map(|schema| schema.id).collect::<Vec<_>>();
 
     // Every table any profile below lists: its own and the global ones.
@@ -77,7 +77,7 @@ pub async fn get_profile_tree(
     )
     .fetch_all(db_pool)
     .await
-    .map_err(|e| crate::error::internal(format!("Failed to fetch tables: {}", e)))?;
+    .map_err(|e| crate::error::internal_with("Failed to fetch tables", e))?;
 
     let visible_ids = if sees_every_table {
         None

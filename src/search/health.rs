@@ -52,7 +52,7 @@ impl SearchHealth for SearchHealthService {
         .fetch_one(&self.db_pool)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to inspect search-index queue: {error}"))
+            crate::error::internal_with("Failed to inspect search-index queue", error)
         })?;
         let errors = sqlx::query_as!(
             SearchIndexErrorRow,
@@ -66,7 +66,7 @@ impl SearchHealth for SearchHealthService {
         .fetch_all(&self.db_pool)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to inspect search-index errors: {error}"))
+            crate::error::internal_with("Failed to inspect search-index errors", error)
         })?
         .into_iter()
         .map(|error| SearchIndexError {

@@ -203,7 +203,7 @@ async fn find_user_by_username(pool: &PgPool, username: &str) -> Result<Password
 }
 
 fn database_error(error: sqlx::Error) -> Status {
-    crate::error::internal(format!("Password database operation failed: {error}"))
+    crate::error::internal_with("Password database operation failed", error)
 }
 
 #[cfg(test)]

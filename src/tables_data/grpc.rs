@@ -362,7 +362,7 @@ pub(crate) async fn table_preferences_on(
     )
     .fetch_optional(db_pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load user preferences: {}", error)))?
+    .map_err(|error| crate::error::internal_with("Failed to load user preferences", error))?
     else { return Ok(None) };
     validate_timezone(&preferences.timezone).map_err(|error| {
         crate::error::internal(format!(

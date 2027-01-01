@@ -79,7 +79,7 @@ pub(crate) async fn reconcile_effects(
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to load enum ledger contributions: {error}"))
+        crate::error::internal_with("Failed to load enum ledger contributions", error)
     })?;
     let before = existing_rows
         .iter()
@@ -167,7 +167,7 @@ pub(crate) async fn reconcile_effects(
         .execute(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to store enum ledger contribution: {error}"))
+            crate::error::internal_with("Failed to store enum ledger contribution", error)
         })?;
         push_target(&mut touched, target);
     }
@@ -197,7 +197,7 @@ pub(crate) async fn reconcile_effects(
         .execute(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to remove enum ledger contribution: {error}"))
+            crate::error::internal_with("Failed to remove enum ledger contribution", error)
         })?;
         push_target(&mut touched, target);
     }
@@ -227,7 +227,7 @@ pub(crate) async fn reverse_row_effects(
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to load enum ledger contributions: {error}"))
+        crate::error::internal_with("Failed to load enum ledger contributions", error)
     })?;
     let mut before = Vec::with_capacity(rows.len());
     let mut touched = Vec::new();
@@ -258,7 +258,7 @@ pub(crate) async fn reverse_row_effects(
     .execute(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to remove enum ledger contributions: {error}"))
+        crate::error::internal_with("Failed to remove enum ledger contributions", error)
     })?;
     for target in touched {
         project_target(tx, profile_name, &target, &before, touched_targets).await?;
@@ -339,7 +339,7 @@ async fn resolve_target_metadata(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to resolve enum ledger target: {error}"))
+        crate::error::internal_with("Failed to resolve enum ledger target", error)
     })?
     .ok_or_else(|| {
         crate::i18n::status(
@@ -406,7 +406,7 @@ async fn lock_target(
         .fetch_optional(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to lock enum ledger target: {error}"))
+            crate::error::internal_with("Failed to lock enum ledger target", error)
         })?
         .ok_or_else(|| {
             crate::i18n::status(
@@ -451,7 +451,7 @@ async fn project_target(
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to load enum ledger pushes: {error}"))
+        crate::error::internal_with("Failed to load enum ledger pushes", error)
     })?;
     let value = if target.options.is_final(&target.held) {
         let set_it = before.iter().any(|push| push.reaches(target) && push.option == target.held);
@@ -497,7 +497,7 @@ async fn project_target(
         .await
         .map_err(|error| {
             crate::tables_data::row_locks::immutability_status(&error).unwrap_or_else(|| {
-                crate::error::internal(format!("Failed to project enum ledger value: {error}"))
+                crate::error::internal_with("Failed to project enum ledger value", error)
             })
         })?;
     if updated.rows_affected() == 0 {
@@ -516,9 +516,7 @@ async fn project_target(
     )
     .await
     .map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to persist enum ledger target indexing job: {error}"
-        ))
+        crate::error::internal_with("Failed to persist enum ledger target indexing job", error)
     })?;
     Ok(())
 }

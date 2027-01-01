@@ -18,7 +18,7 @@ pub async fn current_epoch(pool: &PgPool, user_id: Uuid) -> Result<i32, Status> 
     sqlx::query_scalar!("SELECT token_epoch FROM users WHERE id = $1", user_id)
         .fetch_optional(pool)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to read session epoch: {error}")))?
+        .map_err(|error| crate::error::internal_with("Failed to read session epoch", error))?
         .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-bb0bb8377cf2"))
 }
 
@@ -34,7 +34,7 @@ pub async fn revoke_all(pool: &PgPool, user_id: Uuid) -> Result<i32, Status> {
     )
     .fetch_optional(pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to revoke sessions: {error}")))?
+    .map_err(|error| crate::error::internal_with("Failed to revoke sessions", error))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-4a1793e9900c"))
 }
 
@@ -54,7 +54,7 @@ pub async fn revoke_all_if_role(
     )
     .fetch_optional(pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to revoke sessions: {error}")))?
+    .map_err(|error| crate::error::internal_with("Failed to revoke sessions", error))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::Aborted, "server-a52c0bf8dd35"))
 }
 

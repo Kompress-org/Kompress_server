@@ -66,7 +66,7 @@ impl ScriptNaming {
         .fetch_all(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to load column names: {}", error))
+            crate::error::internal_with("Failed to load column names", error)
         })?;
 
         let mut by_table: HashMap<String, ColumnNames> = HashMap::new();

@@ -19,7 +19,7 @@ pub(super) async fn hold_selection(connection: &mut PgConnection) -> Result<(), 
     .bind(SELECTION_LOCK)
     .fetch_one(&mut *connection)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to lock module selection: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Failed to lock module selection", error))?;
     if settled { Ok(()) } else { wait_for_selection(connection).await }
 }
 
@@ -30,7 +30,7 @@ pub(crate) async fn wait_for_selection(connection: &mut PgConnection) -> Result<
         .bind(SELECTION_LOCK)
         .execute(connection)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to lock module selection: {error}")))?;
+        .map_err(|error| crate::error::internal_with("Failed to lock module selection", error))?;
     Ok(())
 }
 
@@ -60,7 +60,7 @@ async fn read_profile(
     )
     .fetch_one(executor)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load profile modules: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Failed to load profile modules", error))?;
     registry().selected(&ids)
 }
 
@@ -88,7 +88,7 @@ pub(crate) async fn for_profiles(
     )
     .fetch_all(pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load profile modules: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Failed to load profile modules", error))?;
     let ids_by_profile = rows.into_iter().map(|row| (row.scope_name, row.module_ids))
         .collect::<std::collections::HashMap<_, _>>();
     profile_names
@@ -133,7 +133,7 @@ async fn read_schema(
     )
     .fetch_optional(executor)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load schema modules: {error}")))?
+    .map_err(|error| crate::error::internal_with("Failed to load schema modules", error))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-999930725d06"))?;
     registry().selected(&ids)
 }
@@ -176,7 +176,7 @@ async fn read_table(
     )
     .fetch_optional(executor)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load table modules: {error}")))?
+    .map_err(|error| crate::error::internal_with("Failed to load table modules", error))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
     registry().selected(&ids)
 }

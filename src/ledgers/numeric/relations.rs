@@ -58,7 +58,7 @@ pub(crate) async fn resolve_quantity_ledger_relation(
     .bind(profile_name)
     .fetch_optional(pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Quantity ledger lookup failed: {error}")))?
+    .map_err(|error| crate::error::internal_with("Quantity ledger lookup failed", error))?
     .ok_or_else(|| {
         crate::i18n::status_args(
             tonic::Code::FailedPrecondition,
@@ -87,7 +87,7 @@ pub(crate) async fn resolve_quantity_ledger_relation_in_transaction(
     .bind(profile_name)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Quantity ledger lookup failed: {error}")))?
+    .map_err(|error| crate::error::internal_with("Quantity ledger lookup failed", error))?
     .ok_or_else(|| {
         crate::i18n::status_args(
             tonic::Code::FailedPrecondition,

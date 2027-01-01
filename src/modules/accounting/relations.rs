@@ -53,7 +53,7 @@ pub(crate) async fn accounting_currency(
     crate::catalog::repo::profiles::accounting_currency_by_id(&mut **tx, relations.schema_id())
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to resolve accounting currency: {error}"))
+        crate::error::internal_with("Failed to resolve accounting currency", error)
     })?
     .flatten()
     .ok_or_else(|| {
@@ -83,7 +83,7 @@ pub(crate) async fn journal_lines_definition_id(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to resolve journal line metadata: {error}"))
+        crate::error::internal_with("Failed to resolve journal line metadata", error)
     })?
     .ok_or_else(|| {
         crate::i18n::status_args(
@@ -116,7 +116,7 @@ pub(super) async fn resolve_accounting_relations(
     )
     .fetch_optional(pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Accounting lookup failed: {error}")))?
+    .map_err(|error| crate::error::internal_with("Accounting lookup failed", error))?
     .ok_or_else(|| {
         crate::i18n::status_args(
             tonic::Code::FailedPrecondition,
@@ -168,7 +168,7 @@ pub(crate) async fn find_accounting_relations_in_transaction(
     )
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Accounting lookup failed: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Accounting lookup failed", error))?;
     Ok(profile.map(|profile| AccountingRelations::new(profile.id, profile.name)))
 }
 
@@ -192,7 +192,7 @@ pub(crate) async fn resolve_accounting_relations_for_schema_id(
     )
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Accounting lookup failed: {error}")))?
+    .map_err(|error| crate::error::internal_with("Accounting lookup failed", error))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-441d755b675f"))?;
     crate::capabilities::runtime::selection::require_enabled_on(
         &mut **tx,

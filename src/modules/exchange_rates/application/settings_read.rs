@@ -111,7 +111,7 @@ pub async fn require_enabled_currency(
         profile_name,
     )
     .await
-    .map_err(|error| crate::error::internal(error.to_string()))?
+    .map_err(crate::error::internal)?
     .flatten()
     .ok_or_else(|| {
         crate::i18n::status_args(
@@ -148,7 +148,7 @@ pub async fn require_enabled_currency(
         )
         .fetch_one(connection)
         .await
-        .map_err(|error| crate::error::internal(error.to_string()))?;
+        .map_err(crate::error::internal)?;
         if !complete {
             return Err(crate::i18n::status_args(
                 tonic::Code::FailedPrecondition,
@@ -187,7 +187,7 @@ async fn profile_currencies(
     )
     .fetch_all(pool)
     .await
-    .map_err(|error| crate::error::internal(error.to_string()))?;
+    .map_err(crate::error::internal)?;
     let mut currencies: Vec<ProfileForeignCurrency> = Vec::new();
     for row in rows {
         let currency: String = row.foreign_currency;
@@ -228,7 +228,7 @@ pub async fn get_profile_settings(
         profile_name,
     )
     .await
-    .map_err(|error| crate::error::internal(error.to_string()))?
+    .map_err(crate::error::internal)?
     .flatten()
     .ok_or_else(|| {
         crate::i18n::status_args(
@@ -245,7 +245,7 @@ pub async fn get_profile_settings(
     )
     .fetch_all(pool)
     .await
-    .map_err(|error| crate::error::internal(error.to_string()))?;
+    .map_err(crate::error::internal)?;
     let foreign_currencies = profile_currencies(pool, profile_name).await?;
     Ok(
         common::proto::kompress::exchange_rates::ProfileExchangeRateSettings {

@@ -163,9 +163,7 @@ async fn validate_deactivation(
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to inspect module-owned structures: {error}"
-        ))
+        crate::error::internal_with("Failed to inspect module-owned structures", error)
     })?;
     for column in columns {
         let table = column.table_name;
@@ -259,7 +257,7 @@ pub(crate) async fn set_configuration(
     crate::db::migrate_modules(db.pool(), &request.enabled_modules)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to migrate selected modules: {error}"))
+            crate::error::internal_with("Failed to migrate selected modules", error)
         })?;
     write_transaction::retry(|| set_profile_configuration(
         db, &scope, profile_name, currency.as_deref(), &request.enabled_modules, &access_updates,
@@ -281,7 +279,7 @@ async fn set_profile_configuration(
         .execute(&mut *tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to lock module configuration: {error}"))
+            crate::error::internal_with("Failed to lock module configuration", error)
         })?;
     let schema_id = profiles::id_by_name_for_update(&mut *tx, profile_name)
         .await
@@ -294,13 +292,13 @@ async fn set_profile_configuration(
     profile_modules::clear_scope(&mut *tx, profile_name)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to replace module selection: {error}"))
+            crate::error::internal_with("Failed to replace module selection", error)
         })?;
     for module in modules {
         profile_modules::insert(&mut *tx, profile_name, module)
             .await
             .map_err(|error| {
-                crate::error::internal(format!("Failed to store module selection: {error}"))
+                crate::error::internal_with("Failed to store module selection", error)
             })?;
     }
     let current = for_profile_on(&mut tx, profile_name).await?;
@@ -354,13 +352,13 @@ async fn enqueue_reindex(
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to list tables for module reindex: {error}"))
+        crate::error::internal_with("Failed to list tables for module reindex", error)
     })?;
     for table in tables {
         crate::search::enqueue_table_search_reindex(tx, profile_name, &table)
             .await
             .map_err(|error| {
-                crate::error::internal(format!("Failed to schedule module reindex: {error}"))
+                crate::error::internal_with("Failed to schedule module reindex", error)
             })?;
     }
     Ok(())
@@ -474,7 +472,7 @@ pub(crate) async fn lock_configuration(tx: &mut Transaction<'_, Postgres>) -> Re
         .execute(&mut **tx)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to lock module configuration: {error}"))
+            crate::error::internal_with("Failed to lock module configuration", error)
         })?;
     Ok(())
 }
@@ -514,7 +512,7 @@ pub(crate) async fn copy_selection(
     let source = profile_modules::module_ids(&mut **tx, source_profile)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to load copied module selection: {error}"))
+            crate::error::internal_with("Failed to load copied module selection", error)
         })?;
     registry().selected(&source)?;
     let target = for_profile_on(&mut **tx, target_profile).await?;
@@ -522,7 +520,7 @@ pub(crate) async fn copy_selection(
         profile_modules::insert_if_missing(&mut **tx, target_profile, &module)
             .await
             .map_err(|error| {
-                crate::error::internal(format!("Failed to copy profile module selection: {error}"))
+                crate::error::internal_with("Failed to copy profile module selection", error)
             })?;
     }
     let current = for_profile_on(&mut **tx, target_profile).await?;
@@ -531,7 +529,7 @@ pub(crate) async fn copy_selection(
         .await
         .and_then(crate::catalog::repo::required)
         .map_err(|error| {
-            crate::error::internal(format!("Failed to find copied module scope: {error}"))
+            crate::error::internal_with("Failed to find copied module scope", error)
         })?;
     let context = ModuleContext {
         schema_id,
@@ -559,9 +557,7 @@ pub(crate) async fn delete_selection(
     profile_modules::clear_scope(&mut **tx, profile_name)
         .await
         .map_err(|error| {
-            crate::error::internal(format!(
-                "Failed to remove profile module selection: {error}"
-            ))
+            crate::error::internal_with("Failed to remove profile module selection", error)
         })?;
     Ok(())
 }

@@ -812,7 +812,7 @@ fn date_param(text: &str) -> Result<Option<jiff_sqlx::Date>, Status> {
 }
 
 fn db(error: sqlx::Error) -> Status {
-    crate::error::internal(error.to_string())
+    crate::error::internal(error)
 }
 
 #[cfg(test)]

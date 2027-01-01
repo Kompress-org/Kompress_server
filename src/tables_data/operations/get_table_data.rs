@@ -467,7 +467,7 @@ pub(crate) async fn load_table_read_plan(
         sqlx::query!(r#"SELECT columns, row_display_columns FROM table_definitions WHERE id = $1 AND deleted = FALSE"#, resolved.table_definition_id)
             .fetch_optional(db_pool)
             .await
-            .map_err(|error| crate::error::internal(format!("Table lookup error: {error}")))?
+            .map_err(|error| crate::error::internal_with("Table lookup error", error))?
             .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
     let stored_columns_json = definition.columns;
     let row_display_columns = definition.row_display_columns;
@@ -484,7 +484,7 @@ pub(crate) async fn load_table_read_plan(
         load_table_column_mappings(db_pool, resolved.table_definition_id, &stored_columns)
             .await
             .map_err(|error| {
-                crate::error::internal(format!("Column mapping lookup error: {error}"))
+                crate::error::internal_with("Column mapping lookup error", error)
             })?;
     let mut all_column_names = LEADING_SYSTEM_COLUMNS
         .iter()
@@ -512,7 +512,7 @@ pub(crate) async fn load_table_read_plan(
     )
     .fetch_all(db_pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Link version lookup error: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Link version lookup error", error))?;
     let link_columns = link_rows
         .into_iter()
         .enumerate()
@@ -573,7 +573,7 @@ pub(crate) async fn load_table_read_plan(
 }
 
 fn plan_row_error(error: sqlx::Error) -> Status {
-    crate::error::internal(format!("Invalid table read metadata: {error}"))
+    crate::error::internal_with("Invalid table read metadata", error)
 }
 
 enum Review {
@@ -755,7 +755,7 @@ pub(crate) async fn load_link_rows_batch(
         .fetch_all(db_pool)
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Batch linked-row lookup failed: {error}"))
+            crate::error::internal_with("Batch linked-row lookup failed", error)
         })?;
     // Script edits do not invalidate cached table read plans. Read the
     // dependency edges once per batch of reviewable ledger references.
@@ -1036,7 +1036,7 @@ async fn load_table_data_payload_with_plan(
                     )));
                 }
             }
-            return Err(crate::error::internal(format!("Database error: {}", e)));
+            return Err(crate::error::internal_with("Database error", e));
         }
     };
 
@@ -1104,7 +1104,7 @@ async fn load_table_data_payload_with_plan(
                 let username: Option<String> = sqlx::query_scalar!("SELECT username FROM users WHERE id = $1", user_id)
                     .fetch_optional(db_pool)
                     .await
-                    .map_err(|error| crate::error::internal(format!("Conversion selector lookup failed: {error}")))?;
+                    .map_err(|error| crate::error::internal_with("Conversion selector lookup failed", error))?;
                 row_display_columns.push(column.display_name.clone());
                 row_display_values.push(username.unwrap_or_else(|| id.clone()));
             }

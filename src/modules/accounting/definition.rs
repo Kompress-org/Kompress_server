@@ -71,7 +71,7 @@ pub async fn register_accounting_definition(
     )
     .execute(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to save accounting definition: {error}")))?;
+    .map_err(|error| crate::error::internal_with("Failed to save accounting definition", error))?;
 
     let schema = crate::catalog::repo::tables::schema_id_by_id(&mut **tx, table_definition_id)
         .await.and_then(crate::catalog::repo::required).map_err(crate::error::internal)?;
@@ -105,7 +105,7 @@ pub(crate) async fn accounting_columns(
     .fetch_optional(connection)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Failed to load accounting definition: {error}"))
+        crate::error::internal_with("Failed to load accounting definition", error)
     })?;
     Ok(row.map(|row| AccountingColumns {
         name: row.name_physical_column,

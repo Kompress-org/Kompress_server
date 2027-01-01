@@ -84,7 +84,7 @@ fn optional_pair(
 }
 
 fn read_error(error: sqlx::Error) -> Status {
-    crate::error::internal(format!("Failed to read stored money: {error}"))
+    crate::error::internal_with("Failed to read stored money", error)
 }
 
 #[cfg(test)]
