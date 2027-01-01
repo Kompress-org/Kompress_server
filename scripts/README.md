@@ -103,9 +103,9 @@ so account paths can resolve. JSON files are staged-import fragments: the caller
 must supply the live `import_id` and, from `GetTableImportDescriptor`, the
 `table_id` and `import_revision` of the table (sent as `expected_import_revision`).
 Every chunk carries both, the first one too. Prepare the import again when the
-table was changed or replaced since. CSV users should match accounts by path. Use empty accounting tables, since importing a fixture
-again would duplicate business events. The generator refuses to overwrite its
-output files.
+table was changed or replaced since. CSV users should match accounts by path. Use
+empty accounting tables, since importing a fixture again would duplicate business
+events. The generator refuses to overwrite its output files.
 
 `Firma` is deliberately omitted because partner IDs depend on the future profile;
 its column must be optional. Named customer/supplier analytical accounts and

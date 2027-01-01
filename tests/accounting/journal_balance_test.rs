@@ -2363,7 +2363,7 @@ async fn closed_journal_correction_atomically_supersedes_both_lines_and_keeps_ev
             source: ExchangeRateSource::SavedCustom as i32,
             specific_rate_date: Some(if rate == "2" { "2026-08-12" } else { "2026-08-11" }.to_string()),
             custom_rate_record_id: Some(if rate == "2" { initial_rate } else { corrected_rate }),
-            custom_rate_row_revision: None,
+            custom_rate_revision: None,
             reason: reason.to_string(),
             rate_source_id: None,
         })

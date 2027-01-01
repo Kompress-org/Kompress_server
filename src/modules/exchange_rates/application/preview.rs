@@ -95,7 +95,7 @@ pub async fn preview_direct_conversion(
         source_endpoint: evidence_text(evidence, "source_endpoint"),
         custom_rate_table_definition_id: evidence["custom_rate_table_definition_id"].as_i64(),
         custom_rate_record_id: evidence["custom_rate_record_id"].as_i64(),
-        custom_rate_row_revision: evidence["custom_rate_row_revision"].as_i64(),
+        custom_rate_revision: evidence["custom_rate_row_revision"].as_i64(),
         custom_rate_note: evidence_text(evidence, "custom_rate_note"),
         applied_date_rule: evidence["applied_date_rule"]
             .as_i64()

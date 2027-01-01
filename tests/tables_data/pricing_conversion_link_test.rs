@@ -56,7 +56,7 @@ fn rate() -> CurrencyConversionOptions {
         source: ExchangeRateSource::SavedCustom.into(),
         specific_rate_date: Some("2026-11-02".into()),
         custom_rate_record_id: None,
-        custom_rate_row_revision: None,
+        custom_rate_revision: None,
         reason: "Contract rate".into(),
         rate_source_id: None,
     })

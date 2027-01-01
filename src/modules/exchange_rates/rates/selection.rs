@@ -15,7 +15,7 @@ pub struct ResolvedExchangeRateSelection {
     pub(in crate::modules::exchange_rates) requested_source_id: Option<String>,
     pub(in crate::modules::exchange_rates) reason: String,
     pub(in crate::modules::exchange_rates) custom_rate_record_id: Option<i64>,
-    pub(in crate::modules::exchange_rates) custom_rate_row_revision: Option<i64>,
+    pub(in crate::modules::exchange_rates) custom_rate_revision: Option<i64>,
 }
 impl ResolvedExchangeRateSelection {
     pub fn previous_publication(basis_date: Date) -> Self {
@@ -28,7 +28,7 @@ impl ResolvedExchangeRateSelection {
             requested_source_id: None,
             reason: String::new(),
             custom_rate_record_id: None,
-            custom_rate_row_revision: None,
+            custom_rate_revision: None,
         }
     }
     pub fn date_rule(&self) -> ExchangeRateDateRule {
@@ -62,8 +62,8 @@ pub fn resolve_exchange_rate_selection(
             crate::i18n::text("server-extra-a0c008b65cdf").as_str(),
         ));
     }
-    if selection.custom_rate_row_revision.is_some_and(|revision| revision <= 0)
-        || (selection.custom_rate_row_revision.is_some() && selection.custom_rate_record_id.is_none())
+    if selection.custom_rate_revision.is_some_and(|revision| revision <= 0)
+        || (selection.custom_rate_revision.is_some() && selection.custom_rate_record_id.is_none())
         || selection.custom_rate_record_id.is_some_and(|id| id <= 0)
         || (selection.custom_rate_record_id.is_some() && source_kind != ExchangeRateSource::SavedCustom)
     {
@@ -129,7 +129,7 @@ pub fn resolve_exchange_rate_selection(
         requested_source_id,
         reason,
         custom_rate_record_id: selection.custom_rate_record_id,
-        custom_rate_row_revision: selection.custom_rate_row_revision,
+        custom_rate_revision: selection.custom_rate_revision,
     })
 }
 

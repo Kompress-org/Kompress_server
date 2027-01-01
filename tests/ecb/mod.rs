@@ -925,7 +925,7 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
         expected_observation_hash
     );
     assert_eq!(evidence.evidence_id, evidence_id);
-    assert_eq!(evidence.row_revision, 7);
+    assert_eq!(evidence.record_revision, 7);
     assert_eq!(evidence.original.as_ref().unwrap().amount, "100.00");
     assert_eq!(evidence.original.as_ref().unwrap().currency, "USD");
     assert_eq!(evidence.converted.as_ref().unwrap().amount, "50.00");

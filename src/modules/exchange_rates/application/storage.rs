@@ -98,7 +98,10 @@ pub(super) async fn insert(
     let usage = serde_json::to_value(&context.target).map_err(json_error)?;
     let selection = serde_json::json!({
         "purpose": request.purpose,
-        "options": request.options,
+        "options": request.options.as_ref().map(|options| serde_json::json!({
+            "module_id": options.module_id,
+            "options_json": options.options_json,
+        })),
     });
     let metadata_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO {} (

@@ -1668,7 +1668,7 @@ async fn evidence_keeps_the_applied_rate_after_the_row_is_edited() {
     assert_eq!(evidence.converted.as_ref().unwrap().amount, "25.00");
     assert_eq!(evidence.rate_date.as_deref(), Some("2026-07-03"));
     assert_eq!(evidence.custom_rate_record_id, Some(rate.inserted_id));
-    assert_eq!(evidence.custom_rate_row_revision, Some(1));
+    assert_eq!(evidence.custom_rate_revision, Some(1));
     assert_eq!(evidence.custom_rate_note.as_deref(), Some("as agreed"));
     assert!(evidence.official_observation_id.is_none());
 }
@@ -1706,7 +1706,7 @@ fn saved_custom_selection() -> ExchangeRateSelection {
         source: ExchangeRateSource::SavedCustom as i32,
         specific_rate_date: None,
         custom_rate_record_id: None,
-        custom_rate_row_revision: None,
+        custom_rate_revision: None,
         reason: String::new(),
         rate_source_id: None,
     }

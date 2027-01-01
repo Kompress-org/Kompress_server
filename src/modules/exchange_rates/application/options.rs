@@ -9,12 +9,59 @@ use jiff::civil::Date;
 use rust_decimal::Decimal;
 use tonic::Status;
 
+/// A rate choice as `options_json` spells it.
+///
+/// The text is saved with the evidence of the conversion and counted into the
+/// hash of its request, so these keys are storage and stay when the contract
+/// renames a field. An unknown key is refused. Ignoring one would drop the
+/// reviewed revision of a saved rate and take the rate as it is today.
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredSelection {
+    date_rule: i32,
+    source: i32,
+    specific_rate_date: Option<String>,
+    reason: String,
+    rate_source_id: Option<String>,
+    custom_rate_record_id: Option<i64>,
+    #[serde(rename = "custom_rate_version")]
+    custom_rate_revision: Option<i64>,
+}
+
+impl From<ExchangeRateSelection> for StoredSelection {
+    fn from(value: ExchangeRateSelection) -> Self {
+        Self {
+            date_rule: value.date_rule,
+            source: value.source,
+            specific_rate_date: value.specific_rate_date,
+            reason: value.reason,
+            rate_source_id: value.rate_source_id,
+            custom_rate_record_id: value.custom_rate_record_id,
+            custom_rate_revision: value.custom_rate_revision,
+        }
+    }
+}
+
+impl From<StoredSelection> for ExchangeRateSelection {
+    fn from(value: StoredSelection) -> Self {
+        Self {
+            date_rule: value.date_rule,
+            source: value.source,
+            specific_rate_date: value.specific_rate_date,
+            reason: value.reason,
+            rate_source_id: value.rate_source_id,
+            custom_rate_record_id: value.custom_rate_record_id,
+            custom_rate_revision: value.custom_rate_revision,
+        }
+    }
+}
+
 pub fn conversion_options(
     selection: ExchangeRateSelection,
 ) -> Result<CurrencyConversionOptions, Status> {
     Ok(CurrencyConversionOptions {
         module_id: "exchange_rates".into(),
-        options_json: serde_json::to_string(&selection)
+        options_json: serde_json::to_string(&StoredSelection::from(selection))
             .map_err(|error| crate::error::internal(error.to_string()))?,
     })
 }
@@ -27,14 +74,14 @@ pub(super) fn selection_for_request(
             .options
             .as_ref()
             .map(|options| {
-                let selection = serde_json::from_str(&options.options_json).map_err(|error| {
+                let selection = serde_json::from_str::<StoredSelection>(&options.options_json).map_err(|error| {
                     crate::i18n::status_args(
                         tonic::Code::InvalidArgument,
                         "server-template-ed84b47f03d9",
                         &[("detail0", format!("{}", error))],
                     )
                 })?;
-                Selection::from_proto(selection).map(|selection| selection.to_proto())
+                Selection::from_proto(selection.into()).map(|selection| selection.to_proto())
             })
             .transpose(),
         ConversionPurpose::ClosingValuation {
@@ -68,7 +115,7 @@ pub struct Selection {
     pub source: ExchangeRateSource,
     pub specific_rate_date: Option<Date>,
     pub custom_rate_record_id: Option<i64>,
-    pub custom_rate_row_revision: Option<i64>,
+    pub custom_rate_revision: Option<i64>,
     pub source_id: Option<String>,
     pub reason: String,
 }
@@ -106,7 +153,7 @@ impl Selection {
             source,
             specific_rate_date,
             custom_rate_record_id: value.custom_rate_record_id,
-            custom_rate_row_revision: value.custom_rate_row_revision,
+            custom_rate_revision: value.custom_rate_revision,
             source_id: value.rate_source_id,
             reason: value.reason,
         })
@@ -118,7 +165,7 @@ impl Selection {
             source: self.source.into(),
             specific_rate_date: self.specific_rate_date.map(|date| date.to_string()),
             custom_rate_record_id: self.custom_rate_record_id,
-            custom_rate_row_revision: self.custom_rate_row_revision,
+            custom_rate_revision: self.custom_rate_revision,
             rate_source_id: self.source_id.clone(),
             reason: self.reason.clone(),
         }
@@ -182,6 +229,62 @@ mod tests {
             selection_for_request(&request).unwrap().unwrap().date_rule,
             i32::from(ExchangeRateDateRule::PreviousPublication)
         );
+    }
+
+    fn reviewed_rate() -> ExchangeRateSelection {
+        ExchangeRateSelection {
+            date_rule: ExchangeRateDateRule::SpecificPublicationDate.into(),
+            source: ExchangeRateSource::SavedCustom.into(),
+            specific_rate_date: Some("2026-12-30".into()),
+            reason: "Agreed rate".into(),
+            rate_source_id: None,
+            custom_rate_record_id: Some(41),
+            custom_rate_revision: Some(3),
+        }
+    }
+
+    fn read(options_json: &str) -> Result<ExchangeRateSelection, Status> {
+        selection_for_request(&ConversionRequest {
+            profile_name: "books".into(),
+            original: crate::column_types::money::IsoMoney::from_decimal(Decimal::ONE, rusty_money::iso::USD),
+            target_currency: rusty_money::iso::EUR,
+            basis_date: jiff::civil::date(2026, 12, 31),
+            rounding: common::proto::kompress::table_definition::MoneyRounding::HalfUp,
+            purpose: ConversionPurpose::Posting,
+            options: Some(CurrencyConversionOptions {
+                module_id: "exchange_rates".into(),
+                options_json: options_json.into(),
+            }),
+        })
+        .map(Option::unwrap)
+    }
+
+    /// The text the released clients and server wrote and evidence holds.
+    #[test]
+    fn a_saved_choice_keeps_its_text_and_the_reviewed_revision_of_its_rate() {
+        let reviewed = concat!(
+            r#"{"date_rule":3,"source":2,"specific_rate_date":"2026-12-30","reason":"Agreed rate","#,
+            r#""rate_source_id":null,"custom_rate_record_id":41,"custom_rate_version":3}"#,
+        );
+        assert_eq!(conversion_options(reviewed_rate()).unwrap().options_json, reviewed);
+        assert_eq!(read(reviewed).unwrap(), reviewed_rate());
+
+        let current = reviewed.replace(r#""custom_rate_version":3"#, r#""custom_rate_version":null"#);
+        let choice = ExchangeRateSelection { custom_rate_revision: None, ..reviewed_rate() };
+        assert_eq!(conversion_options(choice.clone()).unwrap().options_json, current);
+        assert_eq!(read(&current).unwrap(), choice);
+        // Released clients can leave out what they did not choose.
+        let omitted = r#"{"date_rule":1,"source":1,"reason":""}"#;
+        assert_eq!(read(omitted).unwrap().custom_rate_revision, None);
+    }
+
+    #[test]
+    fn a_reviewed_revision_under_another_key_is_refused_instead_of_lost() {
+        let reviewed = conversion_options(reviewed_rate()).unwrap().options_json;
+        for key in ["custom_rate_row_revision", "custom_rate_revision", "customRateVersion"] {
+            let error = read(&reviewed.replace("custom_rate_version", key)).unwrap_err();
+            assert_eq!(error.code(), tonic::Code::InvalidArgument, "{key}");
+        }
     }
 
     #[test]

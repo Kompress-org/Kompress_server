@@ -999,7 +999,7 @@ pub fn official_rate_options() -> common::proto::kompress::common::CurrencyConve
         source: ExchangeRateSource::Official as i32,
         specific_rate_date: None,
         custom_rate_record_id: None,
-        custom_rate_row_revision: None,
+        custom_rate_revision: None,
         reason: String::new(),
         rate_source_id: None,
     })

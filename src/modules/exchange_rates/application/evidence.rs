@@ -204,7 +204,7 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<ConversionEvidence, Sta
         module_id: row.try_get("module_id").map_err(row_read_error)?,
         provider_evidence_json: provider_evidence.to_string(),
         evidence_id: row.try_get("id").map_err(row_read_error)?,
-        row_revision: row.try_get("row_revision").map_err(row_read_error)?,
+        record_revision: row.try_get("row_revision").map_err(row_read_error)?,
         original: Some(common::iso_money::money_to_proto(&original_money)),
         converted: Some(common::iso_money::money_to_proto(&accounting_money)),
         accounting_units: crate::column_types::stored_decimal::read_optional(
@@ -244,7 +244,7 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<ConversionEvidence, Sta
         custom_rate_table_definition_id: provider_evidence["custom_rate_table_definition_id"]
             .as_i64(),
         custom_rate_record_id: provider_evidence["custom_rate_record_id"].as_i64(),
-        custom_rate_row_revision: provider_evidence["custom_rate_row_revision"].as_i64(),
+        custom_rate_revision: provider_evidence["custom_rate_row_revision"].as_i64(),
         custom_rate_note: super::preview::evidence_text(&provider_evidence, "custom_rate_note"),
         selection_reason: row.try_get("selection_reason").map_err(row_read_error)?,
         selected_by_user_id: row
