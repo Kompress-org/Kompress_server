@@ -11,6 +11,7 @@ use tonic::{Code, Status};
 use uuid::Uuid;
 
 use super::{answers, archive, outgoing, service};
+use super::stored::{StoredDraftKind, StoredInvoice, StoredProblem, StoredTemplate, StoredValidation};
 use crate::auth::rbac::{self, action};
 use crate::db::DatabaseContext;
 use crate::digest::sha256_hex;
@@ -60,7 +61,7 @@ struct Original {
 // or either file to display a page of history.
 #[derive(Serialize, Deserialize)]
 struct Summary {
-    invoice: api::PreparedInvoice,
+    invoice: StoredInvoice,
     issued_by: String,
     table_ids: Vec<i64>,
     mapping: String,
@@ -68,7 +69,7 @@ struct Summary {
     pdf: Option<Original>,
     xml_unavailable: String,
     pdf_unavailable: String,
-    draft_kinds: Vec<api::DraftKind>,
+    draft_kinds: Vec<StoredDraftKind>,
 }
 
 struct Archive {
@@ -122,15 +123,6 @@ pub(super) async fn of(db: &mut PgConnection, schema: i64, table: i64, record: i
         .bind(schema).bind(table).bind(record).fetch_optional(db).await.map_err(crate::error::database)
 }
 
-/// Archived metadata is immutable, so every entry keeps the key it always had.
-fn archived(message: &impl Serialize, name: &str, key: &str) -> Value {
-    let mut value = json!(message);
-    if let Some(fields) = value.as_object_mut() && let Some(field) = fields.remove(name) {
-        fields.insert(key.into(), field);
-    }
-    value
-}
-
 pub(super) async fn store(
     tx: &mut Transaction<'_, Postgres>, schema: i64, table: i64, actor: Uuid, input: Issue<'_>,
 ) -> Result<api::IssuedInvoice, Status> {
@@ -164,18 +156,16 @@ pub(super) async fn store(
         "source_profile": invoice.source_profile,
         "review_sha256": preview.review_sha256,
         "data_sha256": sha256_hex(&data),
-        "template": archived(&preview.template, "template_revision_id", "template_version_id"),
+        "template": preview.template.as_ref().map(StoredTemplate::from),
         "mapping": snapshot["mapping"],
     });
     let xml = archive.file(tx, EntryKind::Xml, "application/xml", preview.xml.as_bytes(), &origin).await?;
     let pdf = archive.file(tx, EntryKind::Document, "application/pdf", &preview.pdf, &origin).await?;
     let draft_kinds = xml::parse(&preview.xml).ok().map(|document| {
-        service::draft::choices(&document).into_iter().map(|(kind, _)| kind).collect()
+        service::draft::choices(&document).into_iter().map(|(kind, _)| kind.into()).collect()
     }).unwrap_or_default();
-    let mut header = invoice.clone();
-    header.templates.clear();
     let summary = Summary {
-        invoice: header,
+        invoice: invoice.into(),
         issued_by: answers::username(&mut **tx, actor).await?,
         table_ids,
         mapping: snapshot["mapping"].as_str().unwrap_or_default().into(),
@@ -189,8 +179,8 @@ pub(super) async fn store(
     origin["confirmed_missing_file"] = request.confirm_missing_file.into();
     origin["pdf_render_failed"] = (preview.template.is_some() && preview.pdf.is_empty()).into();
     origin["accepted_validation_errors"] = (preview.requires_validation_override && request.accept_validation_errors).into();
-    origin["official_validation"] = archived(&preview.official_validation, "problems", "issues");
-    origin["issues"] = json!(preview.problems);
+    origin["official_validation"] = json!(preview.official_validation.as_ref().map(StoredValidation::from));
+    origin["issues"] = json!(preview.problems.iter().map(StoredProblem::from).collect::<Vec<_>>());
     let archive_id = archive.save(tx, EntryKind::File, "application/json", data, origin).await?;
     let id = sqlx::query_scalar(
         "INSERT INTO einvoicing_issues (schema_id, source_table_id, record_id, archive_id)
@@ -211,7 +201,7 @@ impl Summary {
         let (sent_at, sent_by) = sent.map(|(at, by)| (at.to_string(), by)).unwrap_or_default();
         api::IssuedInvoice {
             id,
-            invoice: Some(self.invoice.clone()),
+            invoice: Some(self.invoice.clone().into()),
             archive_id,
             issued_at: at.to_string(),
             issued_by: self.issued_by.clone(),
@@ -220,7 +210,7 @@ impl Summary {
             xml_sha256: self.xml.as_ref().map(|file| file.sha256.clone()).unwrap_or_default(),
             pdf_sha256: self.pdf.as_ref().map(|file| file.sha256.clone()).unwrap_or_default(),
             state: state.into(),
-            draft_kinds: self.draft_kinds.iter().copied().map(Into::into).collect(),
+            draft_kinds: self.draft_kinds.iter().map(|&kind| api::DraftKind::from(kind).into()).collect(),
         }
     }
 }

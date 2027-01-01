@@ -102,7 +102,8 @@ async fn store_document_attempt(
                 "template_version": template.version,
                 "template_name": template.template_name,
                 "format": template.format,
-                "source_records": snapshot.source_records,
+                "source_records": crate::documents::stored_sources::to_json(&snapshot.source_records)
+                    .map_err(crate::error::internal)?,
                 "data": snapshot.data,
                 "data_sha256": snapshot.data_sha256,
                 "template_source": template.source_code,

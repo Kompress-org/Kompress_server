@@ -62,19 +62,6 @@ fn confirming_a_missing_xml_does_not_drop_the_reviewed_pdf() {
     assert_eq!(confirm(&request).unwrap_err().code(), Code::FailedPrecondition);
 }
 
-#[test]
-fn archived_metadata_keeps_its_keys() {
-    let template = Some(api::InvoiceTemplate { template_revision_id: 7, ..Default::default() });
-    let saved = archived(&template, "template_revision_id", "template_version_id");
-    assert_eq!(saved["template_version_id"], 7);
-    assert!(saved.get("template_revision_id").is_none());
-    let report = Some(api::OfficialValidation { version: "3.1.0".into(), problems: vec![Default::default()] });
-    let saved = archived(&report, "problems", "issues");
-    assert_eq!(saved["issues"].as_array().unwrap().len(), 1);
-    assert!(saved.get("problems").is_none());
-    assert!(archived(&None::<api::OfficialValidation>, "problems", "issues").is_null());
-}
-
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn original_bytes_and_the_first_manual_send_remain_independent(pool: sqlx::PgPool) {

@@ -18,6 +18,7 @@ use tonic::{Code, Status};
 use uuid::Uuid;
 
 use super::{LocalValidators, issuance, local_validation::LocalCheck, prepared, presets, printed, record_documents::standard, service, storage};
+use super::stored::{StoredPreview, StoredTemplate};
 use crate::auth::rbac::{self, action};
 use crate::capabilities::contracts::{RecordEvent, SealedBy};
 use crate::catalog::shared::table_source;
@@ -103,7 +104,7 @@ impl Review {
         // Bind the entire invoice even when both files are absent. Hash
         // the PDF separately to avoid expanding large byte arrays in JSON.
         preview.review_sha256 = sha256_hex(
-            &serde_json::to_vec(&(&self.snapshot, &preview, sha256_hex(&pdf))).map_err(internal)?,
+            &serde_json::to_vec(&(&self.snapshot, StoredPreview::from(&preview), sha256_hex(&pdf))).map_err(internal)?,
         );
         preview.pdf = pdf;
         Ok(preview)
@@ -349,7 +350,7 @@ async fn review(
         "schema": schema, "profile": profile, "table": table, "record": record,
         "source_profile": invoice.source_profile, "origin": origin, "table_ids": tables,
         "data": data, "mapping": name, "xml_layout": definition,
-        "template": preview.template, "print": bindings,
+        "template": preview.template.as_ref().map(StoredTemplate::from), "print": bindings,
     });
     Ok(Review { schema, table, invoice, snapshot, preview, print, billing })
 }

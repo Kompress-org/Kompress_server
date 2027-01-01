@@ -36,6 +36,7 @@ pub(crate) mod schema;
 mod sending;
 mod service;
 mod storage;
+mod stored;
 mod submission;
 mod transport;
 mod ubl;

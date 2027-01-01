@@ -7,7 +7,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use tonic::Status;
 use uuid::Uuid;
 
-use super::{DocumentFormat, DocumentTemplateRevisionRow, rendering, templates};
+use super::{DocumentFormat, DocumentTemplateRevisionRow, rendering, stored_sources, templates};
 use common::proto::kompress::document_data::{DocumentVersion, DocumentOutput, DocumentPdf, PrepareDocumentRequest, SourceRecord, TextTemplateAttachment};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, sqlx::Type)]
@@ -105,7 +105,7 @@ pub(super) const MAX_COLLECTION_ROWS: usize = 500;
 
 pub(super) fn validate_source_limits(sources: &[SourceRecord]) -> Result<()> {
     if sources.len() > MAX_SOURCE_RECORDS
-        || serde_json::to_vec(sources)?.len() > 4 * 1024 * 1024
+        || stored_sources::to_json(sources)?.to_string().len() > 4 * 1024 * 1024
     {
         return Err(
             crate::i18n::status(tonic::Code::InvalidArgument, "server-6b84561c0fdc").into(),
@@ -530,7 +530,7 @@ async fn mark_issued(
          WHERE schema_id = $1 AND document_run_id = $2 AND last_revision = $3
            AND finalized_at IS NULL AND discarded_at IS NULL RETURNING finalized_at",
     ).bind(context.schema_id).bind(draft.document_run_id).bind(draft.revision)
-        .bind(serde_json::to_value(sources.records)?).bind(&output.content).bind(sha256_hex(&output.content))
+        .bind(stored_sources::to_json(&sources.records)?).bind(&output.content).bind(sha256_hex(&output.content))
         .bind(printable.map(|pdf| pdf.content.as_slice())).bind(printable.map(|pdf| sha256_hex(&pdf.content)))
         .bind(printable.map(|pdf| i32::try_from(pdf.pages)).transpose()?).bind(output.compiler.as_deref()).bind(sources.graph)
         .fetch_one(&mut **tx).await?;
@@ -820,7 +820,7 @@ pub(super) async fn insert_snapshot(
     let hash = sha256_hex(&serde_json::to_vec(data)?);
     let _: i64 = sqlx::query_scalar!(
         "INSERT INTO doc_snapshots (document_run_id, template_version_id, source_records, data, data_sha256, change_kind, version_number, created_by, schema_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
-        run, template, serde_json::to_value(&sources.records)?, data, hash,
+        run, template, stored_sources::to_json(&sources.records)?, data, hash,
         DocumentDataChangeKind::Generated as _, revision, actor, context.schema_id,
     )
         .fetch_one(&mut **tx).await?;
@@ -866,7 +866,7 @@ fn decode_snapshot(
         document_run_id: row.document_run_id,
         schema_id: context.schema_id,
         profile_name: context.profile_name.clone(),
-        source_records: serde_json::from_value(row.source_records)?,
+        source_records: stored_sources::from_json(row.source_records)?,
         template_revision_id: row.template_version_id,
         data: row.data,
         data_sha256: row.data_sha256,
