@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use common::domain::{InvalidValue, Reviewed};
 use common::proto::kompress::posting_templates as api;
 use prost::Message;
 use sha2::{Digest, Sha256};
@@ -22,6 +23,7 @@ use crate::tables_data::write_transaction;
 
 use super::evaluate::{Filled, Generated, generate};
 use super::model::{Template, side_to_proto};
+use super::review::{self, Scope};
 use super::{ID, storage};
 
 /// Who applies a template, with the preferences the generated rows are
@@ -55,7 +57,7 @@ pub(super) async fn describe(
     tx.rollback().await.map_err(crate::error::internal)?;
     Ok(api::PostingTemplateDescription {
         template_id: template.id,
-        template_version: template.version,
+        template_revision: template.revision,
         name: template.name.clone(),
         table_id: template.target.id,
         table_name: template.target.name.clone(),
@@ -84,35 +86,38 @@ pub(super) async fn describe(
 
 pub(super) async fn preview(
     db: &DatabaseContext,
-    request: api::ApplyPostingTemplateRequest,
+    actor: Uuid,
+    request: api::PreviewPostingTemplateRequest,
 ) -> Result<api::PostingTemplatePreview, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    let (_, template) =
+    let (schema_id, template) =
         active_template(&mut tx, &request.profile_name, request.template_id).await?;
-    tx.rollback().await.map_err(crate::error::internal)?;
     let filled = Filled::parse(&template, &request.document, &request.date, &request.inputs)?;
     let generated = generate(&template, &filled).await?;
-    require_chart_accounts(db, &request.profile_name, &template, &generated).await?;
-    Ok(preview_proto(&template, &generated))
+    let scope = Scope { actor, schema_id, profile_name: &request.profile_name };
+    let token = review::token(&mut tx, &scope, &template, &filled, &generated).await?;
+    tx.rollback().await.map_err(crate::error::internal)?;
+    Ok(api::PostingTemplatePreview {
+        review_token: token.into(),
+        ..preview_proto(&template, &generated)
+    })
 }
 
-/// Applying resolves every account when it inserts the rows. The preview does
-/// the same, so an account outside the chart is reported before anyone applies.
-async fn require_chart_accounts(
+/// What this operation posted, or `None` when it is a new one. It is asked
+/// before anything else: the template can be changed or switched off since.
+pub(super) async fn posted(
     db: &DatabaseContext,
-    profile_name: &str,
-    template: &Template,
-    generated: &Generated,
-) -> Result<(), Status> {
-    for row in &generated.rows {
-        crate::modules::accounting::resolve_external_account_id(
-            db,
-            profile_name,
-            &row.line.account().to_string(),
-        )
-        .await?;
-    }
-    Ok(())
+    actor: Uuid,
+    idempotency_key: Uuid,
+    request: &api::ApplyPostingTemplateRequest,
+) -> Result<Option<api::ApplyPostingTemplateResponse>, Status> {
+    let mut connection = db.acquire().await.map_err(crate::error::internal)?;
+    let schema_id = crate::catalog::shared::table_resolution::require_data_scope(
+        &mut *connection,
+        &request.profile_name,
+    )
+    .await?;
+    replay(&mut connection, schema_id, actor, idempotency_key, request).await
 }
 
 pub(super) async fn apply(
@@ -121,8 +126,9 @@ pub(super) async fn apply(
     writer: &Writer,
     request: api::ApplyPostingTemplateRequest,
 ) -> Result<api::ApplyPostingTemplateResponse, Status> {
+    let reviewed = Reviewed::<api::PreviewPostingTemplateRequest>::try_from(request.clone());
     let (response, target) =
-        write_transaction::retry(|| apply_attempt(db, indexer_tx, writer, &request)).await?;
+        write_transaction::retry(|| apply_attempt(db, indexer_tx, writer, &request, &reviewed)).await?;
     if let Some(table_name) = target {
         notify_indexer(
             indexer_tx,
@@ -141,6 +147,7 @@ async fn apply_attempt(
     indexer_tx: &mpsc::Sender<IndexCommand>,
     writer: &Writer,
     request: &api::ApplyPostingTemplateRequest,
+    reviewed: &Result<Reviewed<api::PreviewPostingTemplateRequest>, InvalidValue>,
 ) -> Result<(api::ApplyPostingTemplateResponse, Option<String>), Status> {
     let mut tx = write_transaction::begin(db).await?;
     let schema_id = crate::catalog::shared::table_resolution::require_data_scope(
@@ -149,18 +156,27 @@ async fn apply_attempt(
     )
     .await?;
     // A retry returns what the first request booked, even if the template
-    // has changed since.
-    if let Some(response) = replay(&mut tx, schema_id, writer, request).await? {
+    // has changed since and its preview is no longer current.
+    if let Some(response) =
+        replay(&mut tx, schema_id, writer.actor, writer.idempotency_key, request).await?
+    {
         tx.rollback().await.map_err(crate::error::internal)?;
         return Ok((response, None));
     }
+    let reviewed = reviewed
+        .as_ref()
+        .map_err(|_| crate::i18n::status(Code::InvalidArgument, "server-posting-review-required"))?;
     let (_, template) =
         active_template(&mut tx, &request.profile_name, request.template_id).await?;
+    // The target keeps its definition, scripts and rules until the rows are in.
+    crate::catalog::repo::tables::lock_for_share(&mut *tx, template.target.id)
+        .await
+        .map_err(crate::error::database)?;
     let Some(application_id) =
         reserve(&mut tx, schema_id, &template, writer, request_hash(request)).await?
     else {
         // The same key was committed concurrently.
-        let response = replay(&mut tx, schema_id, writer, request)
+        let response = replay(&mut tx, schema_id, writer.actor, writer.idempotency_key, request)
             .await?
             .ok_or_else(|| crate::error::internal("Posting template application vanished"))?;
         tx.rollback().await.map_err(crate::error::internal)?;
@@ -169,6 +185,12 @@ async fn apply_attempt(
 
     let filled = Filled::parse(&template, &request.document, &request.date, &request.inputs)?;
     let generated = generate(&template, &filled).await?;
+    let scope = Scope { actor: writer.actor, schema_id, profile_name: &request.profile_name };
+    let current = review::token(&mut tx, &scope, &template, &filled, &generated).await?;
+    // Refusing drops the transaction, so the operation stays unused.
+    if !reviewed.is_current(&current) {
+        return Err(crate::i18n::status(Code::FailedPrecondition, "server-posting-review-stale"));
+    }
     let mut link_display_cache = LinkDisplayCache::new();
     let mut inserted_ids = Vec::with_capacity(generated.rows.len());
     for row in &generated.rows {
@@ -245,7 +267,7 @@ async fn reserve(
          ON CONFLICT (actor_id, idempotency_key) DO NOTHING RETURNING id",
         schema_id,
         template.id,
-        template.version,
+        template.revision,
         writer.actor,
         writer.idempotency_key,
         request_hash,
@@ -260,14 +282,15 @@ async fn reserve(
 async fn replay(
     connection: &mut PgConnection,
     schema_id: i64,
-    writer: &Writer,
+    actor: Uuid,
+    idempotency_key: Uuid,
     request: &api::ApplyPostingTemplateRequest,
 ) -> Result<Option<api::ApplyPostingTemplateResponse>, Status> {
     let Some(row) = sqlx::query!(
         "SELECT schema_id, request_hash, response FROM post_runs
          WHERE actor_id = $1 AND idempotency_key = $2",
-        writer.actor,
-        writer.idempotency_key,
+        actor,
+        idempotency_key,
     )
     .fetch_optional(connection)
     .await
@@ -291,7 +314,10 @@ async fn replay(
         .map_err(crate::error::internal)
 }
 
-fn request_hash(request: &api::ApplyPostingTemplateRequest) -> Vec<u8> {
+/// The filled in values, which is what an operation posts. The hash is saved
+/// with it. The review token stays out: an operation that was refused once is
+/// repeated with the token of a new preview, and older ones had none.
+pub(super) fn request_hash(request: &api::ApplyPostingTemplateRequest) -> Vec<u8> {
     fn field(hasher: &mut Sha256, value: &[u8]) {
         hasher.update((value.len() as u64).to_be_bytes());
         hasher.update(value);
@@ -342,7 +368,7 @@ fn physical_row(
 fn preview_proto(template: &Template, generated: &Generated) -> api::PostingTemplatePreview {
     api::PostingTemplatePreview {
         template_id: template.id,
-        template_version: template.version,
+        template_revision: template.revision,
         table_name: template.target.name.clone(),
         currency: template.target.currency.clone(),
         rows: generated
@@ -362,5 +388,7 @@ fn preview_proto(template: &Template, generated: &Generated) -> api::PostingTemp
             .collect(),
         total_debit: Some(money_to_proto(&generated.posting.total_debit())),
         total_credit: Some(money_to_proto(&generated.posting.total_credit())),
+        // Only a preview is confirmed. The saved answer of a posting has none.
+        review_token: String::new(),
     }
 }

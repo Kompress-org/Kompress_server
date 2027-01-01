@@ -2740,6 +2740,9 @@ server-import-unit-characters = characters
 server-import-unit-bytes = bytes
 server-import-unit-width = display units
 
+server-posting-review-required = Check the preview of the posting first.
+server-posting-review-stale = The posting would now differ from the preview you confirmed. Check it again.
+
 server-table-deletion-review-required = Review what is deleted with the table first.
 server-table-deletion-stale = { $table } changed since you opened this page. Review again.
 server-table-deletion-blocked = Cannot delete this table: { $reasons }

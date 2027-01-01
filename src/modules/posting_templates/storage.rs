@@ -211,7 +211,7 @@ pub(super) async fn load(
 
     Ok(Template {
         id: template_id,
-        version: row.row_revision,
+        revision: row.row_revision,
         name: row.name,
         active: row.active,
         target,

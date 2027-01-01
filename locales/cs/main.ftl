@@ -2740,6 +2740,9 @@ server-import-unit-characters = znaků
 server-import-unit-bytes = bajtů
 server-import-unit-width = jednotek šířky zobrazení
 
+server-posting-review-required = Nejprve zkontrolujte náhled zaúčtování.
+server-posting-review-stale = Zaúčtování by se teď lišilo od náhledu, který jste potvrdili. Zkontrolujte ho znovu.
+
 server-table-deletion-review-required = Nejprve zkontrolujte, co se odstraní spolu s tabulkou.
 server-table-deletion-stale = Tabulka { $table } se od otevření této stránky změnila. Zkontrolujte ji znovu.
 server-table-deletion-blocked = Tabulku nelze odstranit: { $reasons }

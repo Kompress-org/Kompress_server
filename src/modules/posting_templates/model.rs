@@ -279,7 +279,9 @@ pub(super) struct ConstantValue {
 #[derive(Clone, Debug)]
 pub(super) struct Template {
     pub id: i64,
-    pub version: i64,
+    /// Advances with the template's own row only, not with its inputs, lines
+    /// or constants.
+    pub revision: i64,
     pub name: String,
     pub active: bool,
     pub target: TargetTable,

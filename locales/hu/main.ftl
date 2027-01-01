@@ -2740,6 +2740,9 @@ server-import-unit-characters = karaktert
 server-import-unit-bytes = bájtot
 server-import-unit-width = megjelenítési egységet
 
+server-posting-review-required = Előbb ellenőrizze a könyvelés előnézetét.
+server-posting-review-stale = A könyvelés most eltérne a megerősített előnézettől. Ellenőrizze újra.
+
 server-table-deletion-review-required = Előbb tekintse át, mi törlődik a táblával együtt.
 server-table-deletion-stale = A(z) { $table } tábla megváltozott az oldal megnyitása óta. Tekintse át újra.
 server-table-deletion-blocked = A tábla nem törölhető: { $reasons }

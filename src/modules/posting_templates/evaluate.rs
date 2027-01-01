@@ -62,7 +62,7 @@ impl InputValue {
     }
 
     /// The value as stored in a target column.
-    fn column_text(&self) -> String {
+    pub(super) fn column_text(&self) -> String {
         match self {
             Self::Money(money) => money_text(&money),
             Self::Decimal(value) => format_decimal(&value),

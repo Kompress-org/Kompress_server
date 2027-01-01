@@ -10,6 +10,7 @@ mod configuration;
 mod evaluate;
 pub mod grpc;
 mod model;
+mod review;
 mod schema;
 mod script;
 mod storage;

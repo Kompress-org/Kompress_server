@@ -80,7 +80,7 @@ fn line(id: i64, account: &str, side: AccountSide, amount: Option<&str>) -> Line
 fn invoice() -> Template {
     Template {
         id: 1,
-        version: 1,
+        revision: 1,
         name: "Received invoice".into(),
         active: true,
         target: target(),
@@ -439,4 +439,120 @@ fn amount_kinds_name_their_fields() {
     assert!(AmountKind::parse("Input").is_err());
     assert_eq!(AmountKind::Rate.fields(), ["amount_input", "amount_rate"]);
     assert!(AmountKind::Rest.fields().is_empty());
+}
+
+mod review {
+    use super::super::evaluate::Generated;
+    use super::super::review::{Scope, Target, digest};
+    use super::*;
+    use uuid::Uuid;
+
+    /// Everything one token is made of.
+    struct Seen {
+        actor: Uuid,
+        schema_id: i64,
+        template: Template,
+        filled: Filled,
+        generated: Generated,
+        target: Target,
+    }
+
+    async fn seen(template: Template, inputs: &[(&str, &str)]) -> Seen {
+        let filled = fill(&template, inputs).unwrap();
+        let generated = generate(&template, &filled).await.unwrap();
+        let accounts = (1..=generated.rows.len() as i64).collect();
+        Seen {
+            actor: Uuid::from_u128(1),
+            schema_id: 3,
+            template,
+            filled,
+            generated,
+            target: Target { table_revision: 5, import_revision: 8, accounts },
+        }
+    }
+
+    fn template() -> Template {
+        let mut template = invoice();
+        template.values.push(ConstantValue {
+            line: None,
+            column: target().column(7).unwrap().clone(),
+            value: "Invoice".into(),
+        });
+        template
+    }
+
+    const INPUTS: &[(&str, &str)] = &[("base", "100"), ("rate", "0.2")];
+
+    fn token(seen: &Seen) -> String {
+        let scope = Scope { actor: seen.actor, schema_id: seen.schema_id, profile_name: "acme" };
+        digest(&scope, &seen.template, &seen.target, &seen.filled, &seen.generated).into()
+    }
+
+    #[tokio::test]
+    async fn the_same_posting_has_the_same_token_however_its_values_were_typed() {
+        let reviewed = token(&seen(template(), INPUTS).await);
+        assert_eq!(token(&seen(template(), INPUTS).await), reviewed);
+        assert_eq!(token(&seen(template(), &[("rate", "0.2"), ("base", " 100.00 ")]).await), reviewed);
+    }
+
+    #[tokio::test]
+    async fn every_part_of_a_review_changes_its_token() {
+        let reviewed = token(&seen(template(), INPUTS).await);
+        let changes: [(&str, fn(&mut Seen)); 22] = [
+            ("actor", |seen| seen.actor = Uuid::from_u128(2)),
+            ("profile", |seen| seen.schema_id = 4),
+            ("template", |seen| seen.template.id = 2),
+            ("template revision", |seen| seen.template.revision = 2),
+            ("template name", |seen| seen.template.name = "Issued invoice".into()),
+            ("input label", |seen| seen.template.inputs[0].label = "Total".into()),
+            ("input requirement", |seen| seen.template.inputs[0].required = false),
+            ("input kind", |seen| seen.template.inputs[1].kind = InputKind::Money),
+            ("input removed", |seen| drop(seen.template.inputs.pop())),
+            ("line account", |seen| {
+                seen.template.lines[0].account = LineAccount::Fixed(AccountNumber::parse("501").unwrap());
+            }),
+            ("line side", |seen| seen.template.lines[0].side = AccountSide::Credit),
+            ("line script", |seen| {
+                seen.template.lines[0].amount = LineAmount::Script(AmountScript::parse("(money-mul $base 1)").unwrap());
+            }),
+            ("line condition", |seen| seen.template.lines[0].when = Some(InputKey::parse("base").unwrap())),
+            ("line removed", |seen| drop(seen.template.lines.pop())),
+            ("constant", |seen| seen.template.values[0].value = "Receipt".into()),
+            ("constant of one line", |seen| seen.template.values[0].line = Some(10)),
+            ("target table", |seen| seen.template.target.id = 2),
+            ("target definition", |seen| seen.target.table_revision = 6),
+            ("target script or rule", |seen| seen.target.import_revision = 9),
+            ("account behind a number", |seen| seen.target.accounts[0] = 70),
+            ("document", |seen| seen.filled.document = "FA002".into()),
+            ("generated row", |seen| drop(seen.generated.rows.pop())),
+        ];
+        for (part, change) in changes {
+            let mut changed = seen(template(), INPUTS).await;
+            change(&mut changed);
+            assert_ne!(token(&changed), reviewed, "{part}");
+        }
+        let other_amount = seen(template(), &[("base", "101"), ("rate", "0.2")]).await;
+        assert_ne!(token(&other_amount), reviewed);
+    }
+
+    /// The hash of postings the released server saved. The token is newer than
+    /// they are and never part of it.
+    #[test]
+    fn a_posted_operation_is_still_found_by_its_saved_hash() {
+        let request = common::proto::kompress::posting_templates::ApplyPostingTemplateRequest {
+            profile_name: "acme".into(),
+            template_id: 7,
+            document: "FA001".into(),
+            date: "2026-10-06".into(),
+            inputs: HashMap::from([("rate".into(), "0.20".into()), ("base".into(), "100".into())]),
+            review_token: String::new(),
+        };
+        let hash = |request| data_encoding::HEXLOWER.encode(&super::super::apply::request_hash(request));
+        assert_eq!(hash(&request), "194b347a084d4701bdc04715a29904e4bb097e8fdf61c930b5d4bb00c668bf44");
+        let mut reviewed = request.clone();
+        reviewed.review_token = "reviewed".into();
+        assert_eq!(hash(&reviewed), hash(&request));
+        reviewed.date = "2026-10-07".into();
+        assert_ne!(hash(&reviewed), hash(&request));
+    }
 }

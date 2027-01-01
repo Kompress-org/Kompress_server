@@ -63,6 +63,11 @@ impl AmountScript {
         Ok(Self { executable: rewritten, inputs })
     }
 
+    /// The script as it runs, which changes whenever its text does.
+    pub(super) fn source(&self) -> &str {
+        &self.executable
+    }
+
     pub(super) fn inputs(&self) -> impl Iterator<Item = &InputKey> {
         self.inputs.iter()
     }
