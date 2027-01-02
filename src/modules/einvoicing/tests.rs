@@ -1753,7 +1753,7 @@ pub(super) mod database {
             &mut connection, schema_id, channel.table_id, record_id,
         ).await.unwrap();
         drop(connection);
-        assert_eq!(events.iter().filter(|e| e.event.event_kind == crate::tables_data::audit_events::AuditEventKind::RecordSealed).count(), 1);
+        assert_eq!(events.iter().filter(|e| e.event.event_kind == crate::tables_data::audit_events::AuditEventKind::RowSealed).count(), 1);
 
         // Another module sealed the record before the provider accepted it.
         let other = fill_invoice(&db, PROFILE, "2020123456").await;

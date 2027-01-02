@@ -72,12 +72,12 @@ async fn row_lifecycle_and_explicit_version_are_audited() {
         .await
         .unwrap();
     for kind in [
-        AuditEventKind::RecordLocked,
-        AuditEventKind::RecordUnlocked,
-        AuditEventKind::RecordRetired,
-        AuditEventKind::RecordRestored,
+        AuditEventKind::RowLocked,
+        AuditEventKind::RowUnlocked,
+        AuditEventKind::RowRetired,
+        AuditEventKind::RowRestored,
         AuditEventKind::VersionSaved,
-        AuditEventKind::RecordSoftDeleted,
+        AuditEventKind::RowSoftDeleted,
     ] {
         assert_eq!(
             events
@@ -89,7 +89,7 @@ async fn row_lifecycle_and_explicit_version_are_audited() {
     }
     let unlocked = events
         .iter()
-        .find(|record| record.event.event_kind == AuditEventKind::RecordUnlocked)
+        .find(|record| record.event.event_kind == AuditEventKind::RowUnlocked)
         .unwrap();
     assert_eq!(unlocked.event.reason, "correct the name");
     assert_eq!(unlocked.event.details["resulting_freeze_state"], "open");
@@ -101,9 +101,9 @@ async fn row_lifecycle_and_explicit_version_are_audited() {
     let version = snapshot.event.version_number.unwrap();
     assert!(unlocked.event.details.get("saved_version").is_none());
     for (kind, state) in [
-        (AuditEventKind::RecordLocked, "frozen"),
-        (AuditEventKind::RecordRetired, "frozen"),
-        (AuditEventKind::RecordRestored, "open"),
+        (AuditEventKind::RowLocked, "frozen"),
+        (AuditEventKind::RowRetired, "frozen"),
+        (AuditEventKind::RowRestored, "open"),
     ] {
         let event = events
             .iter()

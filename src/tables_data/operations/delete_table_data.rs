@@ -329,7 +329,7 @@ async fn delete_table_data_attempt_with_transaction(
                 schema_id: resolved.schema_id,
                 table_definition_id: Some(resolved.table_definition_id),
                 row_id: Some(request.record_id),
-                event_kind: AuditEventKind::RecordSoftDeleted,
+                event_kind: AuditEventKind::RowSoftDeleted,
                 actor_id,
                 row_revision: Some(source_row_revision),
                 version_number: None,

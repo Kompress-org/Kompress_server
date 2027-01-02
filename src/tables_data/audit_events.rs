@@ -8,17 +8,17 @@ pub enum AuditEventKind {
     #[strum(serialize = "version_saved")]
     VersionSaved,
     #[strum(serialize = "row_frozen")]
-    RecordLocked,
+    RowLocked,
     #[strum(serialize = "row_unfrozen")]
-    RecordUnlocked,
+    RowUnlocked,
     #[strum(serialize = "row_sealed")]
-    RecordSealed,
+    RowSealed,
     #[strum(serialize = "row_retired")]
-    RecordRetired,
+    RowRetired,
     #[strum(serialize = "row_unretired")]
-    RecordRestored,
+    RowRestored,
     #[strum(serialize = "row_soft_deleted")]
-    RecordSoftDeleted,
+    RowSoftDeleted,
     #[strum(serialize = "period_closed")]
     PeriodClosed,
     #[strum(serialize = "period_reopened")]
@@ -243,12 +243,12 @@ mod tests {
     fn audit_event_kinds_round_trip() {
         for kind in [
             AuditEventKind::VersionSaved,
-            AuditEventKind::RecordLocked,
-            AuditEventKind::RecordUnlocked,
-            AuditEventKind::RecordSealed,
-            AuditEventKind::RecordRetired,
-            AuditEventKind::RecordRestored,
-            AuditEventKind::RecordSoftDeleted,
+            AuditEventKind::RowLocked,
+            AuditEventKind::RowUnlocked,
+            AuditEventKind::RowSealed,
+            AuditEventKind::RowRetired,
+            AuditEventKind::RowRestored,
+            AuditEventKind::RowSoftDeleted,
             AuditEventKind::PeriodClosed,
             AuditEventKind::PeriodReopened,
             AuditEventKind::ProfileApproved,

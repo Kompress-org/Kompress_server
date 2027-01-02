@@ -94,7 +94,7 @@ async fn add_manual_lock_in_tx(
         },
     )
     .await?;
-    let event = audit_event(source, table, row_id, AuditEventKind::RecordLocked, actor_id, reason);
+    let event = audit_event(source, table, row_id, AuditEventKind::RowLocked, actor_id, reason);
     record_change(tx, source, row_id, event).await
 }
 
@@ -150,7 +150,7 @@ pub async fn retire_record(
             },
         )
         .await?;
-        let event = audit_event(&row.source, row.target.table_definition_id, row_id, AuditEventKind::RecordRetired, actor_id, reason);
+        let event = audit_event(&row.source, row.target.table_definition_id, row_id, AuditEventKind::RowRetired, actor_id, reason);
         finish_retirement(tx, &row, row_id, indexer_tx, event).await
     })
     .await
@@ -190,9 +190,9 @@ pub(crate) async fn unlock(
             if retirement_state(&mut tx, &row, row_id).await?.retired_at.is_none() {
                 return Err(crate::i18n::status(Code::FailedPrecondition, "server-lifecycle-not-retired"));
             }
-            (RETIRED_REF, AuditEventKind::RecordRestored, Some(RetirementChange::Restore))
+            (RETIRED_REF, AuditEventKind::RowRestored, Some(RetirementChange::Restore))
         } else {
-            (LOCK_REF, AuditEventKind::RecordUnlocked, None)
+            (LOCK_REF, AuditEventKind::RowUnlocked, None)
         };
         let schema = row.target.schema_id;
         let table = row.target.table_definition_id;
@@ -364,7 +364,7 @@ pub(crate) async fn record_seal(
     table: i64,
     row_id: i64,
 ) -> Result<(), Status> {
-    let event = audit_event(source, table, row_id, AuditEventKind::RecordSealed, None, "");
+    let event = audit_event(source, table, row_id, AuditEventKind::RowSealed, None, "");
     record_change(tx, source, row_id, event).await.map(|_| ())
 }
 

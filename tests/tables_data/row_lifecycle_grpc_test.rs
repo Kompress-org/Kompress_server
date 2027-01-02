@@ -603,10 +603,10 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
         .into_inner()
         .events;
     let expected = [
-        (AuditEventKind::RecordRestored, restored, "restore"),
-        (AuditEventKind::RecordRetired, retired, "retire"),
-        (AuditEventKind::RecordUnlocked, unlocked, "amend"),
-        (AuditEventKind::RecordLocked, locked, "lock"),
+        (AuditEventKind::RowRestored, restored, "restore"),
+        (AuditEventKind::RowRetired, retired, "retire"),
+        (AuditEventKind::RowUnlocked, unlocked, "amend"),
+        (AuditEventKind::RowLocked, locked, "lock"),
     ];
     assert_eq!(all.len(), expected.len());
     let writer_id = writer.to_string();
@@ -697,7 +697,7 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
         .events;
     assert_eq!(schema_latest, latest);
     let locked_only = ListProfileAuditEventsRequest {
-        event_kind: AuditEventKind::RecordLocked.into(),
+        event_kind: AuditEventKind::RowLocked.into(),
         ..schema_query
     };
     let filtered = service
@@ -797,7 +797,7 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
         .into_inner()
         .events;
     assert_eq!(other.len(), 1);
-    assert_eq!(other[0].event_kind(), AuditEventKind::RecordLocked);
+    assert_eq!(other[0].event_kind(), AuditEventKind::RowLocked);
     assert_eq!(other[0].row_id, Some(id));
     assert_ne!(other[0].table_definition_id, all[3].table_definition_id);
     assert_eq!(other[0].reason, "other profile");
